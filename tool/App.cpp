@@ -2,6 +2,7 @@
 #include "Strings.h"
 
 #include <mkkit/Controls.h>
+#include <mkkit/Fonts.h>
 #include <mkkit/Form.h>
 #include <mkkit/Language.h>
 
@@ -435,12 +436,14 @@ void App::drawStart() {
     ImGui::TextUnformatted(tr("MkAudio"));
     ImGui::TextDisabled(tr("Sound events for a MealKit project (assets/sounds.events)"));
     ImGui::Spacing();
+    ImGui::PushFont(mkkit::fonts().semibold, 0.0f); // Body Strong (TOOL_DESIGN 3.1): buttons of empty states
     if (ImGui::Button(tr("Open Project Folder..."), ImVec2(260, 0)))
         SDL_ShowOpenFolderDialog(
             [](void* user, const char* const* list, int) {
                 if (list && list[0]) static_cast<App*>(user)->setPendingProject(list[0]);
             },
             this, static_cast<SDL_Window*>(window), nullptr, false);
+    ImGui::PopFont();
     ImGui::TextDisabled(tr("The MealKit editor opens this tool from Tools > MkAudio."));
     if (!m_status.empty()) ImGui::TextDisabled("%s", m_status.c_str());
     ImGui::End();

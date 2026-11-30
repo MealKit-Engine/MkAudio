@@ -4,10 +4,11 @@
 #   MKKIT_IMGUI_TARGET    the host's Dear ImGui library (with the SDL3 backend and SDL3); without it only mkkit_strings
 # Targets:
 #   mkkit_strings         string tables and the suite language (no window, for data libraries and tests)
-#   mkkit                 theme, widgets, title bar (Dear ImGui + SDL3)
+#   mkkit                 theme, fonts, widgets, title bar, the Dear ImGui context (Dear ImGui + SDL3)
+#   mkkit_sdl_app         the window and frame loop of apps on SDL_Renderer (also needs imgui_impl_sdlrenderer3)
 # Standalone (the kit's own tests): cmake -S . -B build/linux -G Ninja && cmake --build build/linux && ctest --test-dir build/linux
 cmake_minimum_required(VERSION 3.25)
-project(mkkit VERSION 0.1.0 LANGUAGES CXX)
+project(mkkit VERSION 0.2.0 LANGUAGES CXX)
 
 option(MKKIT_BUILD_TESTS "Build MkKit tests" ${PROJECT_IS_TOP_LEVEL})
 set(MKKIT_IMGUI_VERSION "1.92.9b")
@@ -50,14 +51,21 @@ if(MKKIT_IMGUI_TARGET)
         include/mkkit/ColorPicker.h
         include/mkkit/Controls.h
         include/mkkit/Caption.h
+        include/mkkit/Fonts.h
+        include/mkkit/AppFrame.h
         src/Style.cpp
         src/Controls.cpp
-        src/Caption.cpp)
+        src/Caption.cpp
+        src/Fonts.cpp
+        src/AppFrame.cpp)
     target_link_libraries(mkkit PUBLIC mkkit_strings ${MKKIT_IMGUI_TARGET})
     if(WIN32)
         target_link_libraries(mkkit PRIVATE dwmapi)
     endif()
-    list(APPEND mkkit_targets mkkit)
+    # Built only where it is linked: a host with another renderer has no SDL_Renderer backend
+    add_library(mkkit_sdl_app STATIC EXCLUDE_FROM_ALL include/mkkit/SdlApp.h src/SdlApp.cpp)
+    target_link_libraries(mkkit_sdl_app PUBLIC mkkit)
+    list(APPEND mkkit_targets mkkit mkkit_sdl_app)
 endif()
 
 foreach(target ${mkkit_targets})

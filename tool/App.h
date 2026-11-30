@@ -39,7 +39,7 @@ public:
     void setPendingProject(const std::string& dir);
     void select(const std::string& event); // selects the event with this name (command line --select)
     void* window = nullptr; // SDL_Window* (dialog parent)
-    bool iconFont = false;  // the Segoe icon font merged into the UI font (main.cpp loadFont)
+    bool iconFont = false;  // the icon font merged into the UI font (mkkit/Fonts.h)
     std::string languageOverride; // --lang: used instead of the suite language, which isn't followed then
 
 private:

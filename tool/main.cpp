@@ -5,14 +5,11 @@
 #include "App.h"
 #include "mkaudio/Golden.h"
 
-#include <mkkit/Caption.h>
-#include <mkkit/Style.h>
+
+#include <mkkit/SdlApp.h>
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
-#include <imgui.h>
-#include <imgui_impl_sdl3.h>
-#include <imgui_impl_sdlrenderer3.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -92,53 +89,15 @@ int runGolden(const std::string& project, bool update, const std::string& only) 
     return failed ? 1 : 0;
 }
 
-// Segoe UI + Malgun Gothic (Korean names) + the icon font (engine docs/TOOL_DESIGN.md section 2), all at one size.
-// Returns whether the icon font loaded: without it icon buttons show their names (App::iconButton)
-bool loadFont(float size) {
-    ImGuiIO& io = ImGui::GetIO();
-#if defined(_WIN32)
-    const char* path = "C:\\Windows\\Fonts\\segoeui.ttf";
-#else
-    const char* path = "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"; // Linux: Noto Sans (fonts-noto-core)
-#endif
-    if (!SDL_GetPathInfo(path, nullptr) || !io.Fonts->AddFontFromFileTTF(path, size)) {
-        ImFontConfig config;
-        config.SizePixels = size;
-        io.Fonts->AddFontDefaultVector(&config);
-    }
-    ImFontConfig merge;
-    merge.MergeMode = true;
-#if defined(_WIN32)
-    const char* korean = "C:\\Windows\\Fonts\\malgun.ttf";
-#else
-    const char* korean = "/usr/share/fonts/truetype/nanum/NanumGothic.ttf";
-#endif
-    if (SDL_GetPathInfo(korean, nullptr)) io.Fonts->AddFontFromFileTTF(korean, size, &merge);
-    // Icon font (engine docs/TOOL_DESIGN.md section 2): Fluent UI System Icons beside the executable on every OS
-    // (third_party/fluent-icons, copied there by CMake)
-    {
-        const char* base = SDL_GetBasePath();
-        const std::string icons = std::string(base ? base : "") + "FluentSystemIcons-Regular.ttf";
-        ImFontConfig config;
-        config.MergeMode = true;
-        config.GlyphOffset = ImVec2(0.0f, 2.0f);
-        if (SDL_GetPathInfo(icons.c_str(), nullptr) && io.Fonts->AddFontFromFileTTF(icons.c_str(), size + 1.0f, &config)) return true;
-    }
-    return false;
-}
-
 } // namespace
 
 int main(int argc, char** argv) {
-    std::string project, capture, select, onlyEvent, language;
+    std::string project, onlyEvent;
     bool golden = false, update = false;
-    long frames = 0; // --frames N: quit after N frames (--capture saves the last screen as PNG, for docs/tests)
+    mkkit::CommonArgs common; // --frames, --capture, --lang, --select (mkkit/AppFrame.h)
     for (int i = 1; i < argc; ++i) {
+        if (common.take(i, argc, argv)) continue;
         if (std::strcmp(argv[i], "--project") == 0 && i + 1 < argc) project = argv[++i];
-        else if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc) frames = std::strtol(argv[++i], nullptr, 10);
-        else if (std::strcmp(argv[i], "--capture") == 0 && i + 1 < argc) capture = argv[++i];
-        else if (std::strcmp(argv[i], "--select") == 0 && i + 1 < argc) select = argv[++i];
-        else if (std::strcmp(argv[i], "--lang") == 0 && i + 1 < argc) language = argv[++i]; // this run only (captures)
         else if (std::strcmp(argv[i], "--golden") == 0) golden = true;
         else if (std::strcmp(argv[i], "--update") == 0) update = true;
         else if (std::strcmp(argv[i], "--event") == 0 && i + 1 < argc) onlyEvent = argv[++i];
@@ -155,97 +114,20 @@ int main(int argc, char** argv) {
         }
         return runGolden(project, update, onlyEvent);
     }
-    if (!SDL_Init(SDL_INIT_VIDEO)) {
-        SDL_Log("SDL_Init failed: %s", SDL_GetError());
-        return 1;
-    }
-    const float scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
-    SDL_Window* window = SDL_CreateWindow("MkAudio", static_cast<int>(1400 * scale), static_cast<int>(860 * scale),
-                                          SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
-    SDL_Renderer* renderer = window ? SDL_CreateRenderer(window, nullptr) : nullptr;
-    if (!renderer) {
-        SDL_Log("Cannot create the window: %s", SDL_GetError());
-        return 1;
-    }
-    SDL_SetRenderVSync(renderer, 1);
-    SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
-    mkkit::applyDarkCaption(window);
-    SDL_ShowWindow(window);
-
-    IMGUI_CHECKVERSION();
-    ImGui::CreateContext();
-    ImGuiIO& io = ImGui::GetIO();
-    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_DockingEnable;
-    // Window layout goes in the user folder (not left in the project)
-    static std::string ini;
-    if (char* pref = SDL_GetPrefPath("MealKit", "MealKit Audio") /* kept: settings folder from before the MkAudio rename */) {
-        ini = std::string(pref) + "imgui.ini";
-        SDL_free(pref);
-        io.IniFilename = ini.c_str();
-    }
-    mkkit::applyStyle(scale);
-    const bool iconFont = loadFont(16.0f);
-    ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
-    ImGui_ImplSDLRenderer3_Init(renderer);
-
     mkaudio::tool::App app;
-    app.window = window;
-    app.iconFont = iconFont;
-    app.languageOverride = language;
-    app.init(project);
-    if (!select.empty()) app.select(select);
-
-    Uint64 last = SDL_GetPerformanceCounter();
-    std::string shownTitle;
-    long frame = 0;
-    for (bool running = true; running;) {
-        SDL_Event event;
-        while (SDL_PollEvent(&event)) {
-            ImGui_ImplSDL3_ProcessEvent(&event);
-            if (event.type == SDL_EVENT_QUIT) app.requestQuit();
-            if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && event.window.windowID == SDL_GetWindowID(window)) app.requestQuit();
-        }
-        if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) {
-            SDL_Delay(10);
-            continue;
-        }
-        const Uint64 now = SDL_GetPerformanceCounter();
-        const double dt = static_cast<double>(now - last) / static_cast<double>(SDL_GetPerformanceFrequency());
-        last = now;
-
-        ImGui_ImplSDLRenderer3_NewFrame();
-        ImGui_ImplSDL3_NewFrame();
-        ImGui::NewFrame();
-        app.frame(dt);
-        ImGui::Render();
-        if (app.canQuit()) running = false;
-
-        const std::string title = app.title();
-        if (title != shownTitle) {
-            SDL_SetWindowTitle(window, title.c_str());
-            shownTitle = title;
-        }
-        SDL_SetRenderScale(renderer, io.DisplayFramebufferScale.x, io.DisplayFramebufferScale.y);
-        SDL_SetRenderDrawColorFloat(renderer, 0x11 / 255.0f, 0x11 / 255.0f, 0x11 / 255.0f, 1.0f); // gray 1
-        SDL_RenderClear(renderer);
-        ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer);
-        if (frames > 0 && ++frame >= frames) {
-            if (!capture.empty()) {
-                SDL_Surface* shot = SDL_RenderReadPixels(renderer, nullptr);
-                if (!shot || !SDL_SavePNG(shot, capture.c_str())) SDL_Log("Cannot save %s: %s", capture.c_str(), SDL_GetError());
-                SDL_DestroySurface(shot);
-            }
-            running = false;
-        }
-        SDL_RenderPresent(renderer);
-    }
-
-    app.shutdown();
-    ImGui_ImplSDLRenderer3_Shutdown();
-    ImGui_ImplSDL3_Shutdown();
-    ImGui::DestroyContext();
-    SDL_DestroyRenderer(renderer);
-    SDL_DestroyWindow(window);
-    SDL_Quit();
-    return 0;
+    mkkit::SdlAppHooks hooks;
+    hooks.start = [&](const mkkit::SdlAppHost& host) {
+        app.window = host.window;
+        app.iconFont = host.iconFont;
+        app.languageOverride = common.lang;
+        app.init(project);
+        if (!common.select.empty()) app.select(common.select);
+    };
+    hooks.requestQuit = [&] { app.requestQuit(); };
+    hooks.done = [&] { return app.canQuit(); };
+    hooks.frame = [&](double dt) { app.frame(dt); };
+    hooks.title = [&] { return app.title(); };
+    hooks.stop = [&] { app.shutdown(); };
+    // The layout folder keeps the name from before the MkAudio rename
+    return mkkit::runSdlApp({.title = "MkAudio", .width = 1400, .height = 860, .docking = true, .layoutName = "MealKit Audio"}, common, hooks);
 }

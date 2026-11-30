@@ -28,7 +28,7 @@ set(MKKIT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/mkkit" CACHE PATH "MkK
 add_subdirectory(${MKKIT_DIR} ${CMAKE_CURRENT_BINARY_DIR}/mkkit)
 
 add_executable(MkAudio WIN32 main.cpp App.h App.cpp Strings.h Strings.cpp)
-target_link_libraries(MkAudio PRIVATE mkaudio mkaudio_imgui mkkit mkcontract_client SDL3::SDL3-static)
+target_link_libraries(MkAudio PRIVATE mkaudio mkaudio_imgui mkkit_sdl_app mkcontract_client SDL3::SDL3-static)
 if(MSVC)
     target_compile_options(MkAudio PRIVATE /W4 /permissive- /utf-8)
 else()
