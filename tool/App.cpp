@@ -3,6 +3,7 @@
 
 #include <mkkit/Controls.h>
 #include <mkkit/Fonts.h>
+#include <mkkit/FuzzyMatch.h>
 #include <mkkit/Form.h>
 #include <mkkit/Language.h>
 
@@ -130,7 +131,8 @@ bool knownBus(const EventFile& f, const std::string& name) {
 
 // ---------------------------------------------------------------- Start/end
 
-bool App::init(const std::string& projectDir) {
+bool App::init(const std::string& projectDir, const std::string& userDir) {
+    buildCommands(userDir);
     Desc d;
     d.log = [this](LogLevel, const std::string& text) {
         m_status = trf("Audio: %s", text.c_str());
@@ -334,12 +336,7 @@ void App::frame(double dt) {
     refreshLive(false);
     if (languageOverride.empty()) mkkit::followLanguage(); // MealKit Manager or another Mk tool changed the suite language
 
-    const ImGuiIO& io = ImGui::GetIO();
-    if (!m_project.empty() && io.KeyCtrl && !io.WantTextInput) {
-        if (ImGui::IsKeyPressed(ImGuiKey_S, false)) save();
-        if (ImGui::IsKeyPressed(ImGuiKey_Z, false)) undo(io.KeyShift);
-        if (ImGui::IsKeyPressed(ImGuiKey_Y, false)) undo(true);
-    }
+    m_shell.frame([this](const char* query, const mkkit::Palette::Add& add) { paletteItems(query, add); });
 
     drawMenu();
     const ImGuiID dock = ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
@@ -381,30 +378,125 @@ void App::layoutDocks(unsigned dockspace) {
     ImGui::DockBuilderFinish(dockspace);
 }
 
+void App::buildCommands(const std::string& userDir) {
+    const auto project = [this] { return !m_project.empty(); };
+    const auto event = [this] { return eventSelected(); };
+    const auto window = [project](const char* name, const char* id) {
+        return mkkit::Command{.name = name, .enabled = project, .run = [id] { ImGui::SetWindowFocus(id); }, .section = trn("View")};
+    };
+    using namespace mkkit::keys;
+    m_shell.setup(&tr, userDir, iconFont, {
+        {.name = trn("Open Project Folder..."), .chord = kOpen, .run = [this] { openProjectDialog(); }, .section = trn("File")},
+        {.name = trn("Save"), .chord = kSave, .enabled = project, .run = [this] { save(); }, .section = trn("File"), .flags = mkkit::kWhileTyping},
+        {.name = trn("Reload from Disk"), .enabled = project, .run = [this] { load(); }, .section = trn("File")},
+        {.name = trn("Import assets/sounds.table"),
+         .enabled = [this] {
+             std::error_code ec;
+             return !m_project.empty() && std::filesystem::exists(pathOf(m_project) / "assets" / kOldTable, ec);
+         },
+         .run = [this] { importTable(); }, .section = trn("File")},
+        {.name = trn("Quit"), .run = [this] { requestQuit(); }, .section = trn("File")},
+        {.name = trn("Undo"), .chord = kUndo, .enabled = [this] { return !m_undo.empty(); }, .run = [this] { undo(false); },
+         .section = trn("Edit"), .flags = mkkit::kRepeat},
+        {.name = trn("Redo"), .chord = kRedo, .chord2 = kRedoAlt, .enabled = [this] { return !m_redo.empty(); }, .run = [this] { undo(true); },
+         .section = trn("Edit"), .flags = mkkit::kRepeat},
+        {.name = trn("New event"), .chord = kNew, .enabled = project, .run = [this] { newEvent(); }, .section = trn("Edit")},
+        {.name = trn("Duplicate event"), .chord = kDuplicate, .enabled = event, .run = [this] { duplicateEvent(); }, .section = trn("Edit")},
+        {.name = trn("Delete event"), .chord = kDelete, .enabled = event, .run = [this] { deleteEvent(); }, .section = trn("Edit"),
+         .keysApply = [this] { return m_eventsFocused; }},
+        {.name = trn("Rescan Clips"), .enabled = project, .run = [this] { scanClips(); }, .section = trn("Edit")},
+        {.name = trn("Play preview"), .enabled = event, .run = [this] { playPreview(); }, .section = trn("View")},
+        {.name = trn("Stop all"), .enabled = project, .run = [this] { m_mixer.stopAll(); }, .section = trn("View")},
+        window(trn("Events"), "###Events"),
+        window(trn("Event"), "###Event"),
+        window(trn("Preview"), "###Preview"),
+        window(trn("Buses"), "###Buses"),
+        window(trn("Music"), "###Music"),
+        window(trn("Mix"), "###Mix"),
+        window(trn("Live"), "###Live"),
+    });
+}
+
+bool App::eventSelected() const { return !m_project.empty() && m_selected >= 0 && m_selected < static_cast<int>(m_file.events.size()); }
+
+void App::paletteItems(const char* query, const mkkit::Palette::Add& add) {
+    for (int i = 0; i < static_cast<int>(m_file.events.size()); ++i) {
+        const std::string& name = m_file.events[static_cast<size_t>(i)].name;
+        add(name, tr("Event"),
+            [this, i] {
+                m_selected = i;
+                ImGui::SetWindowFocus("###Event");
+            },
+            mkkit::fuzzyScore(name, query));
+    }
+}
+
+void App::openProjectDialog() {
+    SDL_ShowOpenFolderDialog(
+        [](void* user, const char* const* list, int) {
+            if (list && list[0]) static_cast<App*>(user)->setPendingProject(list[0]);
+        },
+        this, static_cast<SDL_Window*>(window), m_project.empty() ? nullptr : m_project.c_str(), false);
+}
+
+void App::newEvent() {
+    EventDef e;
+    int n = 1;
+    do e.name = "event" + std::to_string(n++);
+    while (std::any_of(m_file.events.begin(), m_file.events.end(), [&](const EventDef& o) { return o.name == e.name; }));
+    m_file.events.push_back(e);
+    m_selected = static_cast<int>(m_file.events.size()) - 1;
+}
+
+void App::duplicateEvent() {
+    if (!eventSelected()) return;
+    EventDef e = m_file.events[static_cast<size_t>(m_selected)];
+    e.name += "_copy";
+    m_file.events.insert(m_file.events.begin() + m_selected + 1, e);
+    ++m_selected;
+}
+
+void App::deleteEvent() {
+    if (!eventSelected()) return;
+    m_file.events.erase(m_file.events.begin() + m_selected);
+    m_selected = std::min(m_selected, static_cast<int>(m_file.events.size()) - 1);
+}
+
+void App::playPreview() {
+    if (!eventSelected()) return;
+    const EventDef& e = m_file.events[static_cast<size_t>(m_selected)];
+    m_preview = m_mixer.play(e.name, {0, 0, m_distance}, {{e.param.c_str(), m_param}});
+    m_mixer.setOcclusion(m_preview, m_occlusion);
+}
+
 void App::drawMenu() {
     if (!ImGui::BeginMainMenuBar()) return;
+    mkkit::Commands& c = m_shell.commands;
     if (ImGui::BeginMenu(tr("File"))) {
-        if (ImGui::MenuItem(tr("Open Project Folder..."))) {
-            SDL_ShowOpenFolderDialog(
-                [](void* user, const char* const* list, int) {
-                    if (list && list[0]) static_cast<App*>(user)->setPendingProject(list[0]);
-                },
-                this, static_cast<SDL_Window*>(window), m_project.empty() ? nullptr : m_project.c_str(), false);
-        }
-        if (ImGui::MenuItem(tr("Save"), "Ctrl+S", false, !m_project.empty())) save();
-        if (ImGui::MenuItem(tr("Reload from Disk"), nullptr, false, !m_project.empty())) load();
-        std::error_code ec;
-        const bool hasTable = !m_project.empty() && std::filesystem::exists(pathOf(m_project) / "assets" / kOldTable, ec);
-        if (ImGui::MenuItem(tr("Import assets/sounds.table"), nullptr, false, hasTable)) importTable();
+        c.menuItem("Open Project Folder...");
+        c.menuItem("Save");
+        c.menuItem("Reload from Disk");
+        c.menuItem("Import assets/sounds.table");
         ImGui::Separator();
-        if (ImGui::MenuItem(tr("Quit"))) requestQuit();
+        c.menuItem("Quit");
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu(tr("Edit"), !m_project.empty())) {
-        if (ImGui::MenuItem(tr("Undo"), "Ctrl+Z", false, !m_undo.empty())) undo(false);
-        if (ImGui::MenuItem(tr("Redo"), "Ctrl+Y", false, !m_redo.empty())) undo(true);
+        c.menuItem("Undo");
+        c.menuItem("Redo");
         ImGui::Separator();
-        if (ImGui::MenuItem(tr("Rescan Clips"))) scanClips();
+        c.menuItem("New event");
+        c.menuItem("Duplicate event");
+        c.menuItem("Delete event");
+        ImGui::Separator();
+        c.menuItem("Rescan Clips");
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu(tr("View"))) {
+        c.menuItem("Command Palette");
+        c.menuItem("Keyboard Shortcuts");
+        ImGui::Separator();
+        for (const char* name : {"Events", "Event", "Preview", "Buses", "Music", "Mix", "Live"}) c.menuItem(name);
         ImGui::EndMenu();
     }
     if (!m_status.empty() && m_time - m_statusTime < 8.0) {
@@ -437,12 +529,7 @@ void App::drawStart() {
     ImGui::TextDisabled(tr("Sound events for a MealKit project (assets/sounds.events)"));
     ImGui::Spacing();
     ImGui::PushFont(mkkit::fonts().semibold, 0.0f); // Body Strong (TOOL_DESIGN 3.1): buttons of empty states
-    if (ImGui::Button(tr("Open Project Folder..."), ImVec2(260, 0)))
-        SDL_ShowOpenFolderDialog(
-            [](void* user, const char* const* list, int) {
-                if (list && list[0]) static_cast<App*>(user)->setPendingProject(list[0]);
-            },
-            this, static_cast<SDL_Window*>(window), nullptr, false);
+    if (ImGui::Button(tr("Open Project Folder..."), ImVec2(260, 0))) openProjectDialog();
     ImGui::PopFont();
     ImGui::TextDisabled(tr("The MealKit editor opens this tool from Tools > MkAudio."));
     if (!m_status.empty()) ImGui::TextDisabled("%s", m_status.c_str());
@@ -453,30 +540,15 @@ void App::drawStart() {
 
 void App::drawEventList() {
     ImGui::Begin(panelTitle(kIconAudio, "Events").c_str());
+    m_eventsFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
     ImGui::SetNextItemWidth(-FLT_MIN);
     ImGui::InputTextWithHint("##filter", tr("Filter"), m_filter, sizeof(m_filter));
-    if (iconButton(kIconAdd, tr("New event"))) {
-        EventDef e;
-        int n = 1;
-        do e.name = "event" + std::to_string(n++);
-        while (std::any_of(m_file.events.begin(), m_file.events.end(), [&](const EventDef& o) { return o.name == e.name; }));
-        m_file.events.push_back(e);
-        m_selected = static_cast<int>(m_file.events.size()) - 1;
-    }
+    if (iconButton(kIconAdd, tr("New event"))) newEvent();
     ImGui::SameLine();
-    const bool has = m_selected >= 0 && m_selected < static_cast<int>(m_file.events.size());
-    ImGui::BeginDisabled(!has);
-    if (iconButton(kIconCopy, tr("Duplicate event"))) {
-        EventDef e = m_file.events[static_cast<size_t>(m_selected)];
-        e.name += "_copy";
-        m_file.events.insert(m_file.events.begin() + m_selected + 1, e);
-        ++m_selected;
-    }
+    ImGui::BeginDisabled(!eventSelected());
+    if (iconButton(kIconCopy, tr("Duplicate event"))) duplicateEvent();
     ImGui::SameLine();
-    if (iconButton(kIconRemove, tr("Delete event"))) {
-        m_file.events.erase(m_file.events.begin() + m_selected);
-        m_selected = std::min(m_selected, static_cast<int>(m_file.events.size()) - 1);
-    }
+    if (iconButton(kIconRemove, tr("Delete event"))) deleteEvent();
     ImGui::EndDisabled();
     ImGui::Separator();
     if (m_externalChange) {
@@ -867,8 +939,7 @@ void App::drawPreview() {
     }
     ImGui::BeginDisabled(!e);
     if (iconButton(kIconPlay, tr("Play  (or double-click an event)")) && e) {
-        m_preview = m_mixer.play(e->name, {0, 0, m_distance}, {{e->param.c_str(), m_param}});
-        m_mixer.setOcclusion(m_preview, m_occlusion);
+        playPreview();
     }
     ImGui::EndDisabled();
     ImGui::SameLine();

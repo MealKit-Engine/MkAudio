@@ -88,6 +88,15 @@ std::string panelTitle(const char* glyph, const char* text, const char* id) {
     return (glyph ? std::string(glyph) + "  " : std::string()) + text + "###" + id;
 }
 
+bool confirmPressed() { return ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false); }
+bool cancelPressed() { return ImGui::IsKeyPressed(ImGuiKey_Escape); }
+
+int digitPressed() {
+    for (int i = 0; i < 9; ++i)
+        if (ImGui::IsKeyPressed(static_cast<ImGuiKey>(ImGuiKey_1 + i), false)) return i + 1;
+    return 0;
+}
+
 LanguagePick languageButton(bool iconFont, const char* translatedName) {
     // The name in English too while another language is on, so someone who can't read it still knows the button
     const std::string name = std::strcmp(language(), "en") == 0 ? std::string("Language") : std::string(translatedName) + " (Language)";

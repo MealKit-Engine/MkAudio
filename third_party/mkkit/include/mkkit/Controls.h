@@ -26,6 +26,11 @@ bool iconButton(const char* glyph, const char* name, const IconButton& options =
 // saved layout survives a language or glyph change
 std::string panelTitle(const char* glyph, const char* text, const char* id);
 
+// Keys a widget or dialog reads itself; an app's shortcuts are commands (Commands.h), never ImGui::IsKeyPressed
+bool confirmPressed(); // Enter, also the keypad's
+bool cancelPressed();  // Esc
+int digitPressed();    // 1..9 pressed this frame, else 0 (camera bookmarks and the like)
+
 enum class LanguagePick { None, Saved, NotSaved };
 
 // The language icon at the right end of the current row, listing the languages by their own names; picking one sets it and

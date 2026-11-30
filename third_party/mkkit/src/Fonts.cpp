@@ -1,7 +1,6 @@
 #include "mkkit/Fonts.h"
 
-#include <SDL3/SDL.h>
-
+#include <filesystem>
 #include <initializer_list>
 #include <string>
 
@@ -20,9 +19,14 @@ Fonts g_fonts;
 // would win the merge
 constexpr ImWchar kPrivateUse[] = {0xE000, 0xF8FF, 0};
 
+bool exists(const std::string& utf8) {
+    std::error_code ec;
+    return std::filesystem::exists(std::filesystem::path(std::u8string(utf8.begin(), utf8.end())), ec);
+}
+
 ImFont* addFirst(Candidates files, float size, bool merge) {
     for (const FontFile& file : files) {
-        if (!SDL_GetPathInfo(file.path, nullptr)) continue;
+        if (!exists(file.path)) continue;
         ImFontConfig config;
         config.MergeMode = merge;
         config.FontNo = static_cast<ImU32>(file.face);
@@ -33,10 +37,8 @@ ImFont* addFirst(Candidates files, float size, bool merge) {
 }
 
 // Merged into the font added last
-bool addIcons(float size) {
-    const char* base = SDL_GetBasePath();
-    const std::string path = std::string(base ? base : "") + "FluentSystemIcons-Regular.ttf";
-    if (!SDL_GetPathInfo(path.c_str(), nullptr)) return false;
+bool addIcons(const std::string& path, float size) {
+    if (path.empty() || !exists(path)) return false;
     ImFontConfig config;
     config.MergeMode = true;
     config.GlyphOffset = ImVec2(0.0f, 2.0f); // centers the 20 px icon grid on Korean text lines
@@ -45,7 +47,7 @@ bool addIcons(float size) {
 
 } // namespace
 
-const Fonts& loadFonts(float size) {
+const Fonts& loadFonts(const std::string& iconFont, float size) {
 #if defined(_WIN32)
     const Candidates latin = {{"C:\\Windows\\Fonts\\segoeui.ttf"}};
     const Candidates korean = {{"C:\\Windows\\Fonts\\malgun.ttf"}};
@@ -73,11 +75,11 @@ const Fonts& loadFonts(float size) {
         g_fonts.regular = ImGui::GetIO().Fonts->AddFontDefaultVector(&config);
     }
     addFirst(korean, size, true);
-    g_fonts.icons = addIcons(size);
+    g_fonts.icons = addIcons(iconFont, size);
     g_fonts.semibold = addFirst(latinStrong, size, false);
     if (g_fonts.semibold) {
         addFirst(koreanStrong, size, true);
-        addIcons(size);
+        addIcons(iconFont, size);
     } else {
         g_fonts.semibold = g_fonts.regular;
     }

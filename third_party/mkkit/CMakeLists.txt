@@ -3,12 +3,13 @@
 #   mkcontract            the host's copy (MealKit-Contract)
 #   MKKIT_IMGUI_TARGET    the host's Dear ImGui library (with the SDL3 backend and SDL3); without it only mkkit_strings
 # Targets:
-#   mkkit_strings         string tables and the suite language (no window, for data libraries and tests)
-#   mkkit                 theme, fonts, widgets, title bar, the Dear ImGui context (Dear ImGui + SDL3)
+#   mkkit_strings         string tables, the suite language, fuzzy matching (no window, for data libraries and tests)
+#   mkkit_core            theme, fonts, widgets, commands and palette (Dear ImGui)
+#   mkkit                 mkkit_core plus the title bar and the Dear ImGui context (SDL3)
 #   mkkit_sdl_app         the window and frame loop of apps on SDL_Renderer (also needs imgui_impl_sdlrenderer3)
 # Standalone (the kit's own tests): cmake -S . -B build/linux -G Ninja && cmake --build build/linux && ctest --test-dir build/linux
 cmake_minimum_required(VERSION 3.25)
-project(mkkit VERSION 0.2.0 LANGUAGES CXX)
+project(mkkit VERSION 0.3.0 LANGUAGES CXX)
 
 option(MKKIT_BUILD_TESTS "Build MkKit tests" ${PROJECT_IS_TOP_LEVEL})
 set(MKKIT_IMGUI_VERSION "1.92.9b")
@@ -19,12 +20,18 @@ if(NOT TARGET mkcontract)
     add_subdirectory(${MKKIT_MKCONTRACT_DIR} ${CMAKE_CURRENT_BINARY_DIR}/mkcontract)
 endif()
 
-add_library(mkkit_strings STATIC
+# STATIC for the tools; the engine takes OBJECT libraries into its own shared library (-> one copy of the language and fonts)
+set(MKKIT_LIBRARY_TYPE STATIC CACHE STRING "Type of mkkit_strings and mkkit_core: STATIC or OBJECT")
+
+add_library(mkkit_strings ${MKKIT_LIBRARY_TYPE}
     include/mkkit/Strings.h
     include/mkkit/Language.h
     include/mkkit/StringsTest.h
+    include/mkkit/FuzzyMatch.h
+    include/mkkit/KitText.h
     src/Strings.cpp
-    src/Language.cpp)
+    src/Language.cpp
+    src/KitText.cpp)
 target_include_directories(mkkit_strings PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(mkkit_strings PUBLIC cxx_std_20)
 target_link_libraries(mkkit_strings PUBLIC mkcontract)
@@ -44,28 +51,35 @@ if(MKKIT_IMGUI_TARGET)
         message(FATAL_ERROR "MkKit needs Dear ImGui ${MKKIT_IMGUI_VERSION}, ${MKKIT_IMGUI_TARGET} has '${mkkit_imgui_found}'")
     endif()
 
-    add_library(mkkit STATIC
+    # Dear ImGui only (no SDL): the engine editor links this one
+    add_library(mkkit_core ${MKKIT_LIBRARY_TYPE}
         include/mkkit/Tokens.h
         include/mkkit/Style.h
         include/mkkit/Form.h
         include/mkkit/ColorPicker.h
         include/mkkit/Controls.h
-        include/mkkit/Caption.h
         include/mkkit/Fonts.h
-        include/mkkit/AppFrame.h
+        include/mkkit/Commands.h
+        include/mkkit/Palette.h
+        include/mkkit/Shell.h
         src/Style.cpp
         src/Controls.cpp
-        src/Caption.cpp
         src/Fonts.cpp
-        src/AppFrame.cpp)
-    target_link_libraries(mkkit PUBLIC mkkit_strings ${MKKIT_IMGUI_TARGET})
+        src/Commands.cpp
+        src/Palette.cpp
+        src/Shell.cpp)
+    target_link_libraries(mkkit_core PUBLIC mkkit_strings ${MKKIT_IMGUI_TARGET})
+
+    # Built only where linked: they need SDL (a host with its own window code links mkkit_core)
+    add_library(mkkit STATIC EXCLUDE_FROM_ALL include/mkkit/AppFrame.h include/mkkit/Caption.h src/AppFrame.cpp src/Caption.cpp)
+    target_link_libraries(mkkit PUBLIC mkkit_core)
     if(WIN32)
         target_link_libraries(mkkit PRIVATE dwmapi)
     endif()
-    # Built only where it is linked: a host with another renderer has no SDL_Renderer backend
+    # A host with another renderer has no SDL_Renderer backend
     add_library(mkkit_sdl_app STATIC EXCLUDE_FROM_ALL include/mkkit/SdlApp.h src/SdlApp.cpp)
     target_link_libraries(mkkit_sdl_app PUBLIC mkkit)
-    list(APPEND mkkit_targets mkkit mkkit_sdl_app)
+    list(APPEND mkkit_targets mkkit_core mkkit mkkit_sdl_app)
 endif()
 
 foreach(target ${mkkit_targets})
@@ -81,6 +95,7 @@ if(MKKIT_BUILD_TESTS)
     enable_testing()
     add_executable(mkkit_tests tests/KitTests.cpp)
     target_link_libraries(mkkit_tests PRIVATE mkkit_strings)
+    target_compile_definitions(mkkit_tests PRIVATE MKKIT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/src")
     if(MSVC)
         target_compile_options(mkkit_tests PRIVATE /W4 /permissive- /utf-8)
         target_compile_definitions(mkkit_tests PRIVATE _CRT_SECURE_NO_WARNINGS)

@@ -3,6 +3,8 @@
 #include "mkaudio/Events.h"
 #include "mkaudio/Mixer.h"
 
+#include <mkkit/Shell.h>
+
 #include <mkcontract/Client.h>
 #include <mkcontract/Json.h>
 
@@ -28,7 +30,8 @@ inline constexpr uint32_t kLiveProtocol = mkcontract::live::kProtocol; // protoc
 
 class App {
 public:
-    bool init(const std::string& projectDir); // project picker screen if empty
+    bool init(const std::string& projectDir, const std::string& userDir); // project picker screen if empty
+    mkkit::Shell& shell() { return m_shell; }                             // command line --command, --palette
     void shutdown();
     // Every frame (between ImGui NewFrame and Render). When the window is about to close, requestQuit(); canQuit() if nothing is edited or the user decides
     void frame(double dt);
@@ -63,6 +66,18 @@ private:
     void applyToMixer();
     void snapshot(); // undo record
     void undo(bool redo);
+
+    // Commands: menus, shortcuts, palette and the shortcuts window (engine docs/TOOL_DESIGN.md section 4 "Commands")
+    void buildCommands(const std::string& userDir);
+    void paletteItems(const char* query, const mkkit::Palette::Add& add);
+    void openProjectDialog();
+    void newEvent();
+    void duplicateEvent();
+    void deleteEvent();
+    bool eventSelected() const;
+    void playPreview();
+    mkkit::Shell m_shell;
+    bool m_eventsFocused = false; // Delete removes the selected event only from the list
 
     // Screen
     void drawMenu();

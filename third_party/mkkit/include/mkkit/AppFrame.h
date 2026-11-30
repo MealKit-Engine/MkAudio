@@ -5,7 +5,9 @@
 #include "Fonts.h"
 #include "Style.h"
 
+#include <optional>
 #include <string>
+#include <vector>
 
 namespace mkkit {
 
@@ -13,11 +15,17 @@ namespace mkkit {
 // --capture <png>     with --frames: save the last frame
 // --lang ko|en        the language of this run only, the suite setting stays as it is
 // --select <name>     what to select on start (each app decides what a name is)
+// --command <name>    run the named command (Commands.h) once the screen is up; may repeat
+// --palette <text>    open the command palette with this text (screen checks)
 struct CommonArgs {
     long frames = 0;
     std::string capture, lang, select;
+    std::vector<std::string> commands;
+    std::optional<std::string> palette;
     // True when argv[i] was one of these (i then points at its value)
     bool take(int& i, int argc, char** argv);
+    // Where the app keeps the user's files (shortcuts, recent picks): prefDir, empty in a --frames run, which reads none
+    std::string userDir(const char* app) const;
 };
 
 // The app's folder for per-user files (SDL_GetPrefPath("MealKit", app), ends with a separator); empty when there is none

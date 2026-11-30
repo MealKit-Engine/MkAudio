@@ -188,6 +188,8 @@ constexpr mkkit::Translation kKorean[] = {
     {"Music", "음악"},
     {"Mix", "믹스"},
     {"Live", "라이브"},
+    {"View", "보기"},
+    {"Play preview", "미리듣기"},
 };
 
 } // namespace

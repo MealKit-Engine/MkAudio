@@ -1,5 +1,6 @@
 // MkAudio executable: SDL3 window + SDL_Renderer + Dear ImGui (docking). The actual screen is App.
-//   MkAudio [--project <MealKit project folder>] [--select <event>] [--lang ko|en] [--frames N --capture <png>]
+//   MkAudio [--project <MealKit project folder>] [--select <event>] [--lang ko|en] [--command <name>] [--palette <text>]
+//           [--frames N --capture <png>]
 //   MkAudio --golden --project <folder> [--update] [--event <name>]   golden render tests of the project's events without a window
 //     (<project>/tests/audio/<event>.golden, mkaudio/Golden.h): "GOLDEN ok|new|updated|FAIL <event> ...", exit code 1 on a failure
 #include "App.h"
@@ -120,7 +121,8 @@ int main(int argc, char** argv) {
         app.window = host.window;
         app.iconFont = host.iconFont;
         app.languageOverride = common.lang;
-        app.init(project);
+        app.init(project, common.userDir("MealKit Audio"));
+        app.shell().commandLine(common.commands, common.palette ? common.palette->c_str() : nullptr);
         if (!common.select.empty()) app.select(common.select);
     };
     hooks.requestQuit = [&] { app.requestQuit(); };

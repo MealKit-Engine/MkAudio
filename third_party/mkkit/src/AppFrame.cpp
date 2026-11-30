@@ -15,9 +15,13 @@ bool CommonArgs::take(int& i, int argc, char** argv) {
     else if (std::strcmp(argv[i], "--capture") == 0) capture = argv[++i];
     else if (std::strcmp(argv[i], "--lang") == 0) lang = argv[++i];
     else if (std::strcmp(argv[i], "--select") == 0) select = argv[++i];
+    else if (std::strcmp(argv[i], "--command") == 0) commands.emplace_back(argv[++i]);
+    else if (std::strcmp(argv[i], "--palette") == 0) palette = argv[++i];
     else return false;
     return true;
 }
+
+std::string CommonArgs::userDir(const char* app) const { return frames == 0 ? prefDir(app) : std::string(); }
 
 std::string prefDir(const char* app) {
     std::string dir;
@@ -42,7 +46,8 @@ const Fonts& createContext(const ContextDesc& desc) {
         io.IniFilename = ini.c_str();
     }
     applyStyle(desc.scale, desc.screen);
-    return loadFonts(tokens::kBody);
+    const char* base = SDL_GetBasePath(); // the host copies the icon font beside the executable
+    return loadFonts(std::string(base ? base : "") + "FluentSystemIcons-Regular.ttf");
 }
 
 } // namespace mkkit

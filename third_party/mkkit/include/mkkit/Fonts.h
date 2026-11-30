@@ -9,6 +9,8 @@
 
 #include <imgui.h>
 
+#include <string>
+
 namespace mkkit {
 
 struct Fonts {
@@ -17,9 +19,10 @@ struct Fonts {
     bool icons = false;         // the icon font loaded: without it icon buttons show their names
 };
 
-// Loads them into the current context; the regular one becomes the default font. Reads FluentSystemIcons-Regular.ttf from
-// beside the executable (the host copies it from its third_party/fluent-icons). size is before the DPI scale
-const Fonts& loadFonts(float size = tokens::kBody);
+// Loads them into the current context; the regular one becomes the default font. iconFont: the path of
+// FluentSystemIcons-Regular.ttf (createContext reads it from beside the executable, where the host copies it from its
+// third_party/fluent-icons; empty: no icons). size is before the DPI scale
+const Fonts& loadFonts(const std::string& iconFont, float size = tokens::kBody);
 const Fonts& fonts(); // what loadFonts loaded
 
 // A size of the type ramp (and the semibold weight) for the lines it is alive for
