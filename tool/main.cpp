@@ -5,6 +5,9 @@
 #include "App.h"
 #include "mkaudio/Golden.h"
 
+#include <mkkit/Caption.h>
+#include <mkkit/Style.h>
+
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include <imgui.h>
@@ -18,13 +21,6 @@
 #include <fstream>
 #include <sstream>
 #include <string>
-
-#if defined(_WIN32)
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#include <dwmapi.h>
-#endif
 
 namespace {
 
@@ -131,119 +127,6 @@ bool loadFont(float size) {
     return false;
 }
 
-// The MealKit editor's look (module-debug src/mealkit/debug/ImGuiLayer.cpp applyStyle), copied since MkAudio doesn't link the engine
-// (engine docs/TOOL_DESIGN.md section 3). Keep it the same as the original.
-void applyEditorStyle(float scale) {
-    ImGui::StyleColorsDark();
-    ImGuiStyle& s = ImGui::GetStyle();
-    // Spectrum 2 shape (engine docs/TOOL_DESIGN.md 3.1): 8 px fields, 10 px panels and popups.
-    // Panels are separated by space and a darker gutter, not by lines
-    s.WindowRounding = 10.0f;
-    s.ChildRounding = 10.0f;
-    s.PopupRounding = 10.0f;
-    s.FrameRounding = 8.0f;
-    s.GrabRounding = 4.0f;
-    s.TabRounding = 8.0f;
-    s.ScrollbarRounding = 6.0f;
-    s.ScrollbarSize = 10.0f;
-    s.WindowBorderSize = 0.0f; // layers are told apart by color, not outlines
-    s.ChildBorderSize = 0.0f;
-    s.FrameBorderSize = 0.0f;
-    s.PopupBorderSize = 1.0f;
-    s.TabBarBorderSize = 0.0f;
-    s.TabBarOverlineSize = 0.0f;
-    s.DockingSeparatorSize = 4.0f;
-    s.DockingNodeHasCloseButton = false; // each tab has its own close button
-    s.TabCloseButtonMinWidthSelected = 0.0f; // tabs show it only while hovered
-    s.TabCloseButtonMinWidthUnselected = 0.0f;
-    s.WindowPadding = ImVec2(10.0f, 10.0f);
-    s.FramePadding = ImVec2(7.0f, 4.0f);
-    s.ItemSpacing = ImVec2(8.0f, 6.0f);
-    s.ItemInnerSpacing = ImVec2(6.0f, 4.0f);
-    s.CellPadding = ImVec2(6.0f, 3.0f);
-    s.IndentSpacing = 16.0f;
-    s.WindowMenuButtonPosition = ImGuiDir_None; // no triangle on every dock tab bar: tabs are all visible and can be dragged
-    // Tokens of engine docs/TOOL_DESIGN.md 3.1: Spectrum 2 dark gray-25..gray-900 (gray 1..12) and blue. Pick a step by its job, never a color by eye
-    const auto rgb = [](unsigned v, float a = 1.0f) {
-        return ImVec4(((v >> 16) & 0xFF) / 255.0f, ((v >> 8) & 0xFF) / 255.0f, (v & 0xFF) / 255.0f, a);
-    };
-    const auto gray = [&](int step) {
-        static constexpr unsigned kGray[13] = {0, 0x111111, 0x1B1B1B, 0x222222, 0x2C2C2C, 0x323232, 0x393939,
-                                          0x444444, 0x6D6D6D, 0x8A8A8A, 0x909090, 0xAFAFAF, 0xEBEBEB};
-        return rgb(kGray[step]);
-    };
-    const ImVec4 clear(0.0f, 0.0f, 0.0f, 0.0f);
-    const ImVec4 focus = rgb(0x5D89FF);  // keyboard focus, hovered splitters
-    const ImVec4 accent = rgb(0x3B63FB); // selection, check marks, active grabs
-    ImVec4* c = s.Colors;
-    c[ImGuiCol_Text] = gray(12);
-    c[ImGuiCol_TextDisabled] = gray(11); // secondary text: paths, dates, hints
-    c[ImGuiCol_TextSelectedBg] = rgb(0x3B63FB, 0.45f);
-    c[ImGuiCol_WindowBg] = gray(2);
-    c[ImGuiCol_ChildBg] = clear;
-    c[ImGuiCol_PopupBg] = gray(3);
-    c[ImGuiCol_Border] = gray(6);
-    c[ImGuiCol_BorderShadow] = clear;
-    c[ImGuiCol_MenuBarBg] = gray(1);
-    c[ImGuiCol_TitleBg] = gray(1);
-    c[ImGuiCol_TitleBgActive] = gray(1);
-    c[ImGuiCol_TitleBgCollapsed] = gray(1);
-    // Hover is one neutral step up, pressed and selected one more; the accent never fills a hovered control
-    c[ImGuiCol_FrameBg] = gray(4); // fields and buttons share a step, so a combo and its arrow read as one control
-    c[ImGuiCol_FrameBgHovered] = gray(5);
-    c[ImGuiCol_FrameBgActive] = gray(6);
-    c[ImGuiCol_Header] = gray(5);
-    c[ImGuiCol_HeaderHovered] = gray(4);
-    c[ImGuiCol_HeaderActive] = gray(6);
-    c[ImGuiCol_Button] = gray(4);
-    c[ImGuiCol_ButtonHovered] = gray(6);
-    c[ImGuiCol_ButtonActive] = gray(7);
-    c[ImGuiCol_CheckMark] = accent;
-    c[ImGuiCol_SliderGrab] = gray(9);
-    c[ImGuiCol_SliderGrabActive] = accent;
-    c[ImGuiCol_Separator] = gray(5);
-    c[ImGuiCol_SeparatorHovered] = focus;
-    c[ImGuiCol_SeparatorActive] = accent;
-    c[ImGuiCol_ResizeGrip] = clear;
-    c[ImGuiCol_ResizeGripHovered] = focus;
-    c[ImGuiCol_ResizeGripActive] = accent;
-    c[ImGuiCol_ScrollbarBg] = clear;
-    c[ImGuiCol_ScrollbarGrab] = gray(6);
-    c[ImGuiCol_ScrollbarGrabHovered] = gray(7);
-    c[ImGuiCol_ScrollbarGrabActive] = gray(8);
-    // The selected tab joins its panel; the others sit on the strip
-    c[ImGuiCol_Tab] = clear;
-    c[ImGuiCol_TabHovered] = gray(4);
-    c[ImGuiCol_TabSelected] = gray(2);
-    c[ImGuiCol_TabSelectedOverline] = clear;
-    c[ImGuiCol_TabDimmed] = clear;
-    c[ImGuiCol_TabDimmedSelected] = gray(2);
-    c[ImGuiCol_TabDimmedSelectedOverline] = clear;
-    c[ImGuiCol_TableHeaderBg] = clear; // no header band: quiet header text over a line
-    c[ImGuiCol_TableBorderStrong] = gray(6);
-    c[ImGuiCol_TableBorderLight] = gray(5);
-    c[ImGuiCol_TableRowBgAlt] = clear; // no zebra rows
-    c[ImGuiCol_DockingPreview] = rgb(0x3B63FB, 0.5f);
-    c[ImGuiCol_DockingEmptyBg] = clear;
-    c[ImGuiCol_NavCursor] = focus;
-    s.ScaleAllSizes(scale);
-    s.FontScaleDpi = scale;
-}
-
-// Dark title bar in gray 1 #111111 (editor kEditorCaptionColor, docs/TOOL_DESIGN.md 3.1). Ignored where Windows doesn't support it
-void applyEditorCaption(SDL_Window* window) {
-#if defined(_WIN32)
-    HWND hwnd = static_cast<HWND>(SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
-    if (!hwnd) return;
-    const BOOL dark = TRUE;
-    DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
-    const COLORREF caption = RGB(0x11, 0x11, 0x11);
-    DwmSetWindowAttribute(hwnd, 35 /* DWMWA_CAPTION_COLOR */, &caption, sizeof(caption));
-#else
-    (void)window;
-#endif
-}
-
 } // namespace
 
 int main(int argc, char** argv) {
@@ -286,7 +169,7 @@ int main(int argc, char** argv) {
     }
     SDL_SetRenderVSync(renderer, 1);
     SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
-    applyEditorCaption(window);
+    mkkit::applyDarkCaption(window);
     SDL_ShowWindow(window);
 
     IMGUI_CHECKVERSION();
@@ -300,7 +183,7 @@ int main(int argc, char** argv) {
         SDL_free(pref);
         io.IniFilename = ini.c_str();
     }
-    applyEditorStyle(scale);
+    mkkit::applyStyle(scale);
     const bool iconFont = loadFont(16.0f);
     ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
     ImGui_ImplSDLRenderer3_Init(renderer);

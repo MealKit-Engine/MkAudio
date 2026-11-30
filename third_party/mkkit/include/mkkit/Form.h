@@ -1,13 +1,12 @@
 #pragma once
 
-// Form pieces shared by the MealKit tools (the same file in MkAudio, MkUI, MkRender and MkQA tool/Form.h; engine docs/TOOL_DESIGN.md 3.2).
+// Form pieces shared by the MealKit tools (engine docs/TOOL_DESIGN.md 3.2).
 // They replace the habits that make a tool read as a stock Dear ImGui window:
 //   label()   the name in a left column and the control filling the rest, so values line up ("Volume [====  0.90]",
 //             not ImGui's "[0.90] Volume" with the name after the field)
 //   slider()  a bar that fills up to the value instead of a knob drawn over the number
 //   section() a title with space above instead of ImGui's "--- Title -------" separator line
 //   chip()    a pill that toggles a filter instead of a row of checkboxes
-// Keep the copies the same: change one, copy it to the other three.
 #include <imgui.h>
 #include <imgui_internal.h>
 

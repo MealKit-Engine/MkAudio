@@ -101,6 +101,7 @@ The library includes no engine headers, so it can be used outside MealKit. MealK
 | [SDL](https://github.com/libsdl-org/SDL) | 3.4.18 | Zlib | tool only: window, input, drawing |
 | [Dear ImGui](https://github.com/ocornut/imgui) | v1.92.9b-docking (b48d1af) | MIT | tool only: user interface |
 | [mkcontract](https://github.com/MealKit-Engine/MealKit-Contract) | see `third_party/mkcontract/VERSION.txt` | MIT | tool only: MealKit tool contract (live connection), copied with that repo's `tools/vendor.ps1` |
+| [MkKit](https://github.com/MealKit-Engine/MkKit) | see `third_party/mkkit/VERSION.txt` | MIT | tool only: suite theme, widgets, strings, copied with that repo's `tools/vendor.ps1` |
 
 ## License
 

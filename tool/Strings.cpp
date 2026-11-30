@@ -1,26 +1,11 @@
 #include "Strings.h"
 
-#include <mkcontract/User.h>
-
-#include <chrono>
-#include <cstdarg>
-#include <cstdio>
-#include <cstring>
-#include <filesystem>
-#include <string_view>
-#include <unordered_map>
-
 namespace mkaudio::tool {
 namespace {
 
-struct Pair {
-    const char* en;
-    const char* ko;
-};
-
 // When new text is shown on screen, add its Korean here: mkaudio_strings_test fails on tr("...") text without a line.
 // Korean follows engine docs/TOOL_DESIGN.md section 4: short, plain words, sentences in 해요체, buttons and menu items a verb noun
-constexpr Pair kKorean[] = {
+constexpr mkkit::Translation kKorean[] = {
     {"Audio: %s", "오디오: %s"},
     {"No audio output device: preview is off", "오디오 출력 장치가 없어서 미리 듣기를 쓸 수 없어요"},
     {"Not a MealKit project (no assets folder): %s", "MealKit 프로젝트가 아니에요 (assets 폴더 없음): %s"},
@@ -205,74 +190,8 @@ constexpr Pair kKorean[] = {
     {"Live", "라이브"},
 };
 
-bool g_korean = true;
-
-const std::unordered_map<std::string_view, const char*>& koreanMap() {
-    static const std::unordered_map<std::string_view, const char*> map = [] {
-        std::unordered_map<std::string_view, const char*> m;
-        for (const Pair& p : kKorean) m.emplace(p.en, p.ko);
-        return m;
-    }();
-    return map;
-}
-
-std::filesystem::file_time_type g_settingsTime{};
-std::chrono::steady_clock::time_point g_nextCheck{};
-
-std::filesystem::file_time_type settingsTime() {
-    std::error_code ec;
-    const std::string path = mkcontract::userPath(mkcontract::kEditorSettings);
-    if (path.empty()) return {};
-    const auto t = std::filesystem::last_write_time(std::filesystem::path(std::u8string(path.begin(), path.end())), ec);
-    return ec ? std::filesystem::file_time_type{} : t;
-}
-
 } // namespace
 
-void setLanguage(const std::string& code) { g_korean = code != "en"; }
-
-const char* language() { return g_korean ? "ko" : "en"; }
-
-const char* tr(const char* english) {
-    if (!g_korean) return english;
-    const auto& map = koreanMap();
-    const auto it = map.find(english);
-    return it == map.end() ? english : it->second;
-}
-
-std::string trf(const char* english, ...) {
-    char buffer[2048];
-    va_list args;
-    va_start(args, english);
-    std::vsnprintf(buffer, sizeof(buffer), tr(english), args);
-    va_end(args);
-    return buffer;
-}
-
-bool hasTranslation(const char* english) { return koreanMap().count(english) != 0; }
-
-void loadLanguage() {
-    const std::string code = mkcontract::editorSetting("language");
-    setLanguage(code.empty() ? "ko" : code);
-    g_settingsTime = settingsTime();
-}
-
-bool saveLanguage(const std::string& code) {
-    if (!mkcontract::setEditorSetting("language", code)) return false;
-    setLanguage(code);
-    g_settingsTime = settingsTime();
-    return true;
-}
-
-bool followLanguage() {
-    const auto now = std::chrono::steady_clock::now();
-    if (now < g_nextCheck) return false;
-    g_nextCheck = now + std::chrono::seconds(1);
-    const auto t = settingsTime();
-    if (t == g_settingsTime) return false;
-    const std::string before = language();
-    loadLanguage();
-    return before != language();
-}
+const mkkit::Strings kStrings(kKorean);
 
 } // namespace mkaudio::tool
