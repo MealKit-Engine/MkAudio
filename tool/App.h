@@ -4,12 +4,13 @@
 #include "mkaudio/Mixer.h"
 
 #include <mkkit/Shell.h>
+#include <mkkit/Status.h>
+#include <mkkit/UndoStack.h>
 
 #include <mkcontract/Client.h>
 #include <mkcontract/Json.h>
 
 #include <cstdint>
-#include <deque>
 #include <filesystem>
 #include <mutex>
 #include <string>
@@ -106,15 +107,16 @@ private:
     bool m_externalChange = false;
     std::vector<ParseMessage> m_messages;
     std::vector<std::string> m_clipFiles; // paths relative to assets (.wav .ogg)
-    std::string m_status;
-    double m_statusTime = 0.0;
+    mkkit::Notices m_notices; // what just happened, bottom right (a failure stays until closed)
+    void notify(std::string text, bool failed = false) { m_notices.add(std::move(text), failed); }
 
-    std::deque<std::string> m_undo, m_redo;
+    mkkit::History<std::string> m_history; // snapshots of the file's text
     std::string m_lastSnapshot;
 
     int m_selected = -1;
     int m_previewFor = -1; // event the preview parameters were set for (reset to the range start when the selection changes)
     char m_filter[64] = {};
+    bool m_focusFilter = false; // the "Search" command
     char m_rename[64] = {};
     int m_renaming = -1;
 

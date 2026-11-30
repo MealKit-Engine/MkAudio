@@ -22,6 +22,11 @@ constexpr Translation kKorean[] = {
     {"Reset to the default shortcut", "기본 단축키로 되돌리기"},
     {"No shortcut matches", "맞는 단축키가 없어요"},
     {"Command", "명령"},
+    // Search, notices and jobs
+    {"Nothing matches", "맞는 것이 없어요"},
+    {"%d s", "%d초"},
+    {"Hide", "숨기기"},
+    {"Copy", "복사"},
     {"File", "파일"},
     {"Edit", "편집"},
     {"View", "보기"},

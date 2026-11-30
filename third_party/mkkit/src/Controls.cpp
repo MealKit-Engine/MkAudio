@@ -1,6 +1,9 @@
 #include "mkkit/Controls.h"
 
+#include "mkkit/Fonts.h"
+#include "mkkit/KitText.h"
 #include "mkkit/Language.h"
+#include "mkkit/Strings.h"
 #include "mkkit/Style.h"
 
 #include <algorithm>
@@ -95,6 +98,69 @@ int digitPressed() {
     for (int i = 0; i < 9; ++i)
         if (ImGui::IsKeyPressed(static_cast<ImGuiKey>(ImGuiKey_1 + i), false)) return i + 1;
     return 0;
+}
+
+bool searchField(const char* id, const char* hint, char* buffer, std::size_t size, const SearchOptions& options) {
+    const std::string count = buffer[0] && options.total >= 0 ? std::to_string(options.shown) + " / " + std::to_string(options.total) : std::string();
+    const float countWidth = count.empty() ? 0.0f : ImGui::CalcTextSize(count.c_str()).x + ImGui::GetStyle().ItemSpacing.x;
+    const float width = options.width > 0.0f ? options.width : ImGui::GetContentRegionAvail().x;
+    ImGui::SetNextItemWidth(std::max(ImGui::GetFrameHeight(), width - countWidth));
+    if (options.focus) ImGui::SetKeyboardFocusHere();
+    const bool changed = ImGui::InputTextWithHint(id, hint, buffer, size, ImGuiInputTextFlags_EscapeClearsAll);
+    if (!count.empty()) {
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("%s", count.c_str());
+    }
+    return changed;
+}
+
+void noMatches() { ImGui::TextDisabled("%s", kitText(trn("Nothing matches"))); }
+
+bool actionButton(const char* glyph, const char* label, const ActionButton& options) {
+    const ImGuiStyle& style = ImGui::GetStyle();
+    // A work screen's tight padding is too narrow for a pill: twice as wide there
+    const float padding = style.FramePadding.x < 10.0f * style.FontScaleDpi ? style.FramePadding.x * 2.0f : style.FramePadding.x;
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(padding, style.FramePadding.y));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, tokens::kPillRounding); // Spectrum 2 buttons are pills
+    if (options.primary) {
+        ImGui::PushStyleColor(ImGuiCol_Button, accent());
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, accentHover());
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, accentDown());
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
+    }
+    const std::string text = (options.iconFont && glyph ? std::string(glyph) + "  " : std::string()) + label + "##" + label;
+    ImGui::PushFont(fonts().semibold, 0.0f);
+    const bool pressed = ImGui::Button(text.c_str());
+    ImGui::PopFont();
+    if (options.primary) ImGui::PopStyleColor(4);
+    ImGui::PopStyleVar(2);
+    if (options.tooltip && *options.tooltip) ImGui::SetItemTooltip("%s", options.tooltip);
+    return pressed;
+}
+
+void emptyState(const char* sentence, const std::function<void()>& buttons) {
+    // Dear ImGui has no layout pass: the button row's width from the last frame centers it (kept in the window)
+    ImGuiStorage* storage = ImGui::GetStateStorage();
+    const ImGuiID key = ImGui::GetID(sentence);
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const ImVec2 start = ImGui::GetCursorPos();
+    ImGui::PushFont(nullptr, tokens::kBodyLarge); // before the DPI scale
+    const float wrap = std::min(avail.x, ImGui::GetFontSize() * 24.0f);
+    const ImVec2 textSize = ImGui::CalcTextSize(sentence, nullptr, false, wrap);
+    const float height = textSize.y + (buttons ? ImGui::GetStyle().ItemSpacing.y * 3.0f + ImGui::GetFrameHeight() : 0.0f);
+    ImGui::SetCursorPos({start.x + std::max(0.0f, (avail.x - textSize.x) * 0.5f), start.y + std::max(0.0f, (avail.y - height) * 0.5f)});
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + wrap);
+    ImGui::TextUnformatted(sentence);
+    ImGui::PopTextWrapPos();
+    ImGui::PopFont();
+    if (!buttons) return;
+    ImGui::Dummy({0.0f, ImGui::GetStyle().ItemSpacing.y * 2.0f});
+    ImGui::SetCursorPosX(start.x + std::max(0.0f, (avail.x - storage->GetFloat(key)) * 0.5f));
+    ImGui::BeginGroup();
+    buttons();
+    ImGui::EndGroup();
+    storage->SetFloat(key, ImGui::GetItemRectSize().x);
 }
 
 LanguagePick languageButton(bool iconFont, const char* translatedName) {

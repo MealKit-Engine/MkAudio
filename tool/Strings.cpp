@@ -29,7 +29,6 @@ constexpr mkkit::Translation kKorean[] = {
     {"MkAudio", "MkAudio"},
     {"Sound events for a MealKit project (assets/sounds.events)", "MealKit 프로젝트의 사운드 이벤트 (assets/sounds.events)"},
     {"The MealKit editor opens this tool from Tools > MkAudio.", "MealKit 에디터의 도구 > MkAudio에서도 이 도구를 열 수 있어요."},
-    {"Filter", "필터"},
     {"New event", "새 이벤트"},
     {"Duplicate event", "이벤트 복제"},
     {"Delete event", "이벤트 삭제"},
@@ -190,6 +189,10 @@ constexpr mkkit::Translation kKorean[] = {
     {"Live", "라이브"},
     {"View", "보기"},
     {"Play preview", "미리듣기"},
+    {"Search (%s)", "검색 (%s)"},
+    {"No events yet.", "아직 이벤트가 없어요."},
+    {"Search", "검색"},
+    {"Filter", "필터"},
 };
 
 } // namespace

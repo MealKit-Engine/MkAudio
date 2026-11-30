@@ -9,7 +9,7 @@
 #   mkkit_sdl_app         the window and frame loop of apps on SDL_Renderer (also needs imgui_impl_sdlrenderer3)
 # Standalone (the kit's own tests): cmake -S . -B build/linux -G Ninja && cmake --build build/linux && ctest --test-dir build/linux
 cmake_minimum_required(VERSION 3.25)
-project(mkkit VERSION 0.3.0 LANGUAGES CXX)
+project(mkkit VERSION 0.4.0 LANGUAGES CXX)
 
 option(MKKIT_BUILD_TESTS "Build MkKit tests" ${PROJECT_IS_TOP_LEVEL})
 set(MKKIT_IMGUI_VERSION "1.92.9b")
@@ -28,6 +28,7 @@ add_library(mkkit_strings ${MKKIT_LIBRARY_TYPE}
     include/mkkit/Language.h
     include/mkkit/StringsTest.h
     include/mkkit/FuzzyMatch.h
+    include/mkkit/UndoStack.h
     include/mkkit/KitText.h
     src/Strings.cpp
     src/Language.cpp
@@ -62,12 +63,14 @@ if(MKKIT_IMGUI_TARGET)
         include/mkkit/Commands.h
         include/mkkit/Palette.h
         include/mkkit/Shell.h
+        include/mkkit/Status.h
         src/Style.cpp
         src/Controls.cpp
         src/Fonts.cpp
         src/Commands.cpp
         src/Palette.cpp
-        src/Shell.cpp)
+        src/Shell.cpp
+        src/Status.cpp)
     target_link_libraries(mkkit_core PUBLIC mkkit_strings ${MKKIT_IMGUI_TARGET})
 
     # Built only where linked: they need SDL (a host with its own window code links mkkit_core)
