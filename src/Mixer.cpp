@@ -327,7 +327,45 @@ float distanceOf(Vec3 a, Vec3 b) {
 
 } // namespace
 
+// A mono float PCM stream played through a miniaudio data source (voice chat): one writer (game thread), one reader (audio thread)
+struct PcmStream {
+    ma_data_source_base base;
+    ma_sound sound;
+    bool soundOk = false;
+    uint32_t rate = 48000;
+    uint32_t id = 0;
+    static constexpr uint32_t kRing = 1u << 16;
+    std::vector<float> ring = std::vector<float>(kRing, 0.0f);
+    std::atomic<uint64_t> write{0};
+    std::atomic<uint64_t> readPos{0};
+};
+ma_result pcmRead(ma_data_source* source, void* out, ma_uint64 frames, ma_uint64* got) {
+    PcmStream& s = *reinterpret_cast<PcmStream*>(source);
+    float* dst = static_cast<float*>(out);
+    const uint64_t w = s.write.load(std::memory_order_acquire);
+    uint64_t r = s.readPos.load(std::memory_order_relaxed);
+    ma_uint64 n = 0;
+    for (; n < frames && r < w; ++n, ++r) dst[n] = s.ring[r % PcmStream::kRing];
+    s.readPos.store(r, std::memory_order_release);
+    for (; n < frames; ++n) dst[n] = 0.0f; // dry: silence, never "end of data"
+    *got = frames;
+    return MA_SUCCESS;
+}
+ma_result pcmSeek(ma_data_source*, ma_uint64) { return MA_NOT_IMPLEMENTED; }
+ma_result pcmFormat(ma_data_source* source, ma_format* format, ma_uint32* channels, ma_uint32* rate, ma_channel* map, size_t mapCap) {
+    *format = ma_format_f32;
+    *channels = 1;
+    *rate = reinterpret_cast<PcmStream*>(source)->rate;
+    if (map && mapCap > 0) map[0] = MA_CHANNEL_MONO;
+    return MA_SUCCESS;
+}
+ma_result pcmCursor(ma_data_source*, ma_uint64*) { return MA_NOT_IMPLEMENTED; }
+ma_result pcmLength(ma_data_source*, ma_uint64*) { return MA_NOT_IMPLEMENTED; }
+const ma_data_source_vtable kPcmVtable = {pcmRead, pcmSeek, pcmFormat, pcmCursor, pcmLength, nullptr, 0};
+
 struct Mixer::Impl {
+    std::vector<std::unique_ptr<PcmStream>> streams;
+    uint32_t nextStream = 1;
     ma_engine engine;
     ReaderVfs vfs; // with Desc::readFile
     bool ready = false;
@@ -1086,6 +1124,11 @@ void Mixer::shutdown() {
         if (m->voices[i].used) m->release(m->voices[i]);
     for (auto& t : m->tracks) m->freeTrack(*t);
     m->tracks.clear();
+    for (auto& st : m->streams) {
+        if (st->soundOk) ma_sound_uninit(&st->sound);
+        ma_data_source_uninit(&st->base);
+    }
+    m->streams.clear();
     for (auto& c : m->clips)
         if (c->decoded) ma_sound_uninit(&c->source);
     m->clips.clear();
@@ -1098,6 +1141,57 @@ void Mixer::shutdown() {
     ma_engine_uninit(&m->engine);
     m->voices.reset();
     m->ready = false;
+}
+
+uint32_t Mixer::openStream(std::string_view bus, uint32_t sampleRate) {
+    if (!m->ready || m->streams.size() >= 16 || sampleRate < 8000 || sampleRate > 192000) return 0;
+    auto s = std::make_unique<PcmStream>();
+    s->rate = sampleRate;
+    ma_data_source_config config = ma_data_source_config_init();
+    config.vtable = &kPcmVtable;
+    if (ma_data_source_init(&config, &s->base) != MA_SUCCESS) return 0;
+    Bus& b = *m->buses[m->bus(bus)];
+    if (ma_sound_init_from_data_source(&m->engine, &s->base, MA_SOUND_FLAG_NO_SPATIALIZATION, &b.group, &s->sound) != MA_SUCCESS) {
+        ma_data_source_uninit(&s->base);
+        return 0;
+    }
+    s->soundOk = true;
+    ma_sound_start(&s->sound);
+    s->id = m->nextStream++;
+    const uint32_t id = s->id;
+    m->streams.push_back(std::move(s));
+    return id;
+}
+
+uint32_t Mixer::pushStream(uint32_t stream, const float* mono, uint32_t frames) {
+    if (!mono) return 0;
+    for (auto& s : m->streams) {
+        if (s->id != stream) continue;
+        const uint64_t w = s->write.load(std::memory_order_relaxed);
+        const uint64_t r = s->readPos.load(std::memory_order_acquire);
+        const uint32_t room = static_cast<uint32_t>(PcmStream::kRing - (w - r));
+        const uint32_t n = std::min(frames, room);
+        for (uint32_t i = 0; i < n; ++i) s->ring[(w + i) % PcmStream::kRing] = mono[i];
+        s->write.store(w + n, std::memory_order_release);
+        return n;
+    }
+    return 0;
+}
+
+uint32_t Mixer::streamBuffered(uint32_t stream) const {
+    for (const auto& s : m->streams)
+        if (s->id == stream) return static_cast<uint32_t>(s->write.load(std::memory_order_acquire) - s->readPos.load(std::memory_order_acquire));
+    return 0;
+}
+
+void Mixer::closeStream(uint32_t stream) {
+    for (size_t i = 0; i < m->streams.size(); ++i) {
+        if (m->streams[i]->id != stream) continue;
+        if (m->streams[i]->soundOk) ma_sound_uninit(&m->streams[i]->sound);
+        ma_data_source_uninit(&m->streams[i]->base);
+        m->streams.erase(m->streams.begin() + static_cast<std::ptrdiff_t>(i));
+        return;
+    }
 }
 
 bool Mixer::ready() const { return m->ready; }

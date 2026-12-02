@@ -261,6 +261,13 @@ public:
     bool muted() const;
     const std::vector<Subtitle>& subtitles() const;
 
+    // PCM streams for sound the game makes itself, voice chat above all: a mono float stream that plays on a bus (the "voice" bus, so music
+    // ducks under it). push from the game thread; when the stream runs dry it plays silence. Returns 0 if it can't be opened
+    uint32_t openStream(std::string_view bus, uint32_t sampleRate = 48000);
+    uint32_t pushStream(uint32_t stream, const float* mono, uint32_t frames); // frames accepted (the ring holds about 1.4 s)
+    uint32_t streamBuffered(uint32_t stream) const;                          // frames waiting to be played
+    void closeStream(uint32_t stream);
+
     // Once per frame: handles play requests, manages voices, cleans up finished sounds (dt in seconds)
     void update(double dt);
     // When Desc::noDevice: writes frames frames of mixed sound into out (frames × channels() floats). Returns the number of frames written

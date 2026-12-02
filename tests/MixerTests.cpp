@@ -1,4 +1,5 @@
 // mkaudio tests: mixes without a device (Desc::noDevice) and pulls output with render(). Clips are WAV files made by the test.
+#include "mkaudio/Capture.h"
 #include "mkaudio/Events.h"
 #include "mkaudio/Golden.h"
 #include "mkaudio/Mixer.h"
@@ -511,6 +512,54 @@ void testFileLimitAndBrokenFiles() {
     std::remove(fuzz.c_str());
 }
 
+// PCM streams (voice chat) play on a bus and respect its volume; the microphone ring buffer works without a device
+void testStreamAndCapture() {
+    mkaudio::Desc desc;
+    desc.noDevice = true;
+    mkaudio::Mixer mixer;
+    CHECK(mixer.init(desc));
+    const uint32_t stream = mixer.openStream("voice");
+    CHECK(stream != 0);
+    std::vector<float> tone(9600);
+    for (size_t i = 0; i < tone.size(); ++i) tone[i] = 0.5f * std::sin(static_cast<float>(i) * 0.1f);
+    CHECK(mixer.pushStream(stream, tone.data(), static_cast<uint32_t>(tone.size())) == tone.size());
+    CHECK(mixer.streamBuffered(stream) == tone.size());
+    std::vector<float> out(2 * 4800);
+    auto peak = [&] {
+        float p = 0.0f;
+        for (float v : out) p = std::max(p, std::fabs(v));
+        return p;
+    };
+    CHECK(mixer.render(out.data(), 4800) == 4800);
+    CHECK(peak() > 0.2f); // heard on both channels
+    CHECK(mixer.streamBuffered(stream) < tone.size());
+    mixer.setBusVolume("voice", 0.0f);
+    mixer.render(out.data(), 4800); // pull what is left with the bus off
+    mixer.setBusVolume("voice", 1.0f);
+    for (int i = 0; i < 4; ++i) mixer.render(out.data(), 4800); // whatever the pipeline had read ahead plays out
+    CHECK(mixer.streamBuffered(stream) == 0 && peak() == 0.0f); // dry stream: silence
+    CHECK(mixer.openStream("voice", 100) == 0);
+    mixer.closeStream(stream);
+    CHECK(mixer.pushStream(stream, tone.data(), 10) == 0);
+    mixer.shutdown();
+
+    mkaudio::Capture cap;
+    mkaudio::CaptureDesc cd;
+    cd.noDevice = true;
+    CHECK(!cap.ready() && cap.available() == 0);
+    CHECK(cap.open(cd) && cap.ready());
+    cap.inject(tone.data(), 1000);
+    CHECK(cap.available() == 1000);
+    float buf[400];
+    CHECK(cap.read(buf, 400) == 400 && buf[10] == tone[10]);
+    CHECK(cap.available() == 600 && cap.read(buf, 400) == 400 && buf[0] == tone[400]);
+    std::vector<float> many(70000, 0.25f);
+    cap.inject(many.data(), 70000); // more than the ring holds: the oldest is dropped
+    CHECK(cap.available() <= 65536);
+    cap.close();
+    CHECK(!cap.ready());
+}
+
 int main() {
     testGolden();
     testEventFile();
@@ -518,6 +567,7 @@ int main() {
     testSpatialMixMusic();
     testReadFile();
     testFileLimitAndBrokenFiles();
+    testStreamAndCapture();
     testAudition();
     const std::string beepFile = "mkaudio_test_beep.wav", humFile = "mkaudio_test_hum.wav";
     CHECK(writeWav(beepFile, 0.3, 440.0));
