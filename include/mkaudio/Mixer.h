@@ -263,7 +263,9 @@ public:
 
     // PCM streams for sound the game makes itself, voice chat above all: a mono float stream that plays on a bus (the "voice" bus, so music
     // ducks under it). push from the game thread; when the stream runs dry it plays silence. Returns 0 if it can't be opened
-    uint32_t openStream(std::string_view bus, uint32_t sampleRate = 48000);
+    // spatial = placed in the world with setStreamPosition (pan and distance attenuation through the listener), like a 3D sound
+    uint32_t openStream(std::string_view bus, uint32_t sampleRate = 48000, bool spatial = false);
+    void setStreamPosition(uint32_t stream, Vec3 position, float minDistance = 1.0f, float maxDistance = 25.0f); // spatial streams only
     uint32_t pushStream(uint32_t stream, const float* mono, uint32_t frames); // frames accepted (the ring holds about 1.4 s)
     uint32_t streamBuffered(uint32_t stream) const;                          // frames waiting to be played
     void closeStream(uint32_t stream);

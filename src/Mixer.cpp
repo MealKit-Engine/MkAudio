@@ -1143,7 +1143,7 @@ void Mixer::shutdown() {
     m->ready = false;
 }
 
-uint32_t Mixer::openStream(std::string_view bus, uint32_t sampleRate) {
+uint32_t Mixer::openStream(std::string_view bus, uint32_t sampleRate, bool spatial) {
     if (!m->ready || m->streams.size() >= 16 || sampleRate < 8000 || sampleRate > 192000) return 0;
     auto s = std::make_unique<PcmStream>();
     s->rate = sampleRate;
@@ -1151,7 +1151,7 @@ uint32_t Mixer::openStream(std::string_view bus, uint32_t sampleRate) {
     config.vtable = &kPcmVtable;
     if (ma_data_source_init(&config, &s->base) != MA_SUCCESS) return 0;
     Bus& b = *m->buses[m->bus(bus)];
-    if (ma_sound_init_from_data_source(&m->engine, &s->base, MA_SOUND_FLAG_NO_SPATIALIZATION, &b.group, &s->sound) != MA_SUCCESS) {
+    if (ma_sound_init_from_data_source(&m->engine, &s->base, spatial ? 0 : MA_SOUND_FLAG_NO_SPATIALIZATION, &b.group, &s->sound) != MA_SUCCESS) {
         ma_data_source_uninit(&s->base);
         return 0;
     }
@@ -1182,6 +1182,17 @@ uint32_t Mixer::streamBuffered(uint32_t stream) const {
     for (const auto& s : m->streams)
         if (s->id == stream) return static_cast<uint32_t>(s->write.load(std::memory_order_acquire) - s->readPos.load(std::memory_order_acquire));
     return 0;
+}
+
+void Mixer::setStreamPosition(uint32_t stream, Vec3 position, float minDistance, float maxDistance) {
+    for (auto& s : m->streams) {
+        if (s->id != stream || !s->soundOk) continue;
+        ma_sound_set_position(&s->sound, position.x, position.y, -position.z); // left-handed → miniaudio right-handed, as for events
+        ma_sound_set_min_distance(&s->sound, std::max(minDistance, 0.01f));
+        ma_sound_set_max_distance(&s->sound, std::max(maxDistance, minDistance + 0.01f));
+        ma_sound_set_attenuation_model(&s->sound, ma_attenuation_model_linear);
+        return;
+    }
 }
 
 void Mixer::closeStream(uint32_t stream) {

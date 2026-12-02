@@ -560,6 +560,39 @@ void testStreamAndCapture() {
     CHECK(!cap.ready());
 }
 
+// A spatial stream is panned and attenuated through the listener: left of the listener is louder on the left, right on the right, far is quiet
+void testSpatialStream() {
+    mkaudio::Desc desc;
+    desc.noDevice = true;
+    mkaudio::Mixer mixer;
+    CHECK(mixer.init(desc));
+    mixer.setListener({0, 0, 0}, {0, 0, -1});
+    auto energy = [&](float x, float z, float& left, float& right) {
+        const uint32_t stream = mixer.openStream("voice", 48000, true);
+        CHECK(stream != 0);
+        mixer.setStreamPosition(stream, {x, 0, z}, 1.0f, 20.0f);
+        std::vector<float> tone(4800);
+        for (size_t i = 0; i < tone.size(); ++i) tone[i] = 0.5f * std::sin(static_cast<float>(i) * 0.2f);
+        mixer.pushStream(stream, tone.data(), static_cast<uint32_t>(tone.size()));
+        std::vector<float> out(2 * 4800);
+        mixer.render(out.data(), 4800);
+        left = right = 0.0f;
+        for (size_t i = 0; i + 1 < out.size(); i += 2) {
+            left += out[i] * out[i];
+            right += out[i + 1] * out[i + 1];
+        }
+        mixer.closeStream(stream);
+    };
+    float aL, aR, bL, bR, farL, farR;
+    energy(-5.0f, -1.0f, aL, aR);
+    energy(5.0f, -1.0f, bL, bR);
+    energy(-5.0f, -15.0f, farL, farR);
+    CHECK(aL > 0.0f && bR > 0.0f);
+    CHECK((aL > aR * 1.5f) != (bL > bR * 1.5f)); // the two sides are opposite: one favours left, the other right
+    CHECK(aL + aR > farL + farR); // a talker farther away is quieter
+    mixer.shutdown();
+}
+
 int main() {
     testGolden();
     testEventFile();
@@ -568,6 +601,7 @@ int main() {
     testReadFile();
     testFileLimitAndBrokenFiles();
     testStreamAndCapture();
+    testSpatialStream();
     testAudition();
     const std::string beepFile = "mkaudio_test_beep.wav", humFile = "mkaudio_test_hum.wav";
     CHECK(writeWav(beepFile, 0.3, 440.0));
