@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 
 namespace mkaudio {
@@ -29,11 +30,13 @@ struct MemoryFile {
 struct ReaderVfs {
     ma_vfs_callbacks cb{}; // first member: miniaudio casts the ma_vfs* to ma_vfs_callbacks*
     const std::function<bool(const std::string&, std::vector<uint8_t>&)>* read = nullptr;
+    uint64_t maxBytes = 0; // Desc::maxFileBytes
 };
 ma_result vfsOpen(ma_vfs* vfs, const char* path, ma_uint32 mode, ma_vfs_file* file) {
     if (!path || !file || (mode & MA_OPEN_MODE_WRITE)) return MA_INVALID_ARGS;
     auto f = std::make_unique<MemoryFile>();
     if (!(*static_cast<ReaderVfs*>(vfs)->read)(path, f->bytes)) return MA_DOES_NOT_EXIST;
+    if (const uint64_t cap = static_cast<ReaderVfs*>(vfs)->maxBytes; cap && f->bytes.size() > cap) return MA_TOO_BIG;
     *file = f.release();
     return MA_SUCCESS;
 }
@@ -430,9 +433,20 @@ struct Mixer::Impl {
         return static_cast<uint32_t>(clips.size() - 1);
     }
 
+    // Disk files bigger than Desc::maxFileBytes are refused (files from a pack are checked when they are read)
+    bool tooBig(const std::string& path) {
+        if (desc.readFile || desc.maxFileBytes == 0) return false;
+        std::error_code ec;
+        const auto size = std::filesystem::file_size(path, ec);
+        if (ec || size <= desc.maxFileBytes) return false;
+        log(LogLevel::Warn, "file too big (" + std::to_string(size >> 20) + " MiB, limit " + std::to_string(desc.maxFileBytes >> 20) + " MiB): " + path);
+        return true;
+    }
+
     // Sound effects are decoded into memory when definitions are received (no disk reads at playback)
     void decode(Clip& c) {
         if (c.decoded) return;
+        if (tooBig(c.file)) return;
         if (ma_sound_init_from_file(&engine, c.file.c_str(), MA_SOUND_FLAG_DECODE | MA_SOUND_FLAG_NO_SPATIALIZATION, nullptr, nullptr,
                                     &c.source) != MA_SUCCESS) {
             log(LogLevel::Warn, "cannot decode " + c.file);
@@ -571,6 +585,8 @@ struct Mixer::Impl {
             const ma_uint32 flags = d.spatial ? 0 : MA_SOUND_FLAG_NO_SPATIALIZATION;
             if (c.decoded && !d.stream)
                 r = ma_sound_init_copy(&engine, &c.source, flags, nullptr, &l.sound);
+            else if (tooBig(c.file))
+                r = MA_TOO_BIG;
             else
                 r = ma_sound_init_from_file(&engine, c.file.c_str(), flags | MA_SOUND_FLAG_STREAM, nullptr, nullptr, &l.sound);
             if (r != MA_SUCCESS) {
@@ -955,7 +971,7 @@ struct Mixer::Impl {
         const uint32_t count = static_cast<uint32_t>(std::min<size_t>(d.stems.size(), kMaxStems));
         for (uint32_t i = 0; i < count; ++i) {
             ma_sound& s = t->stems[t->stemCount];
-            if (d.stems[i].file.empty() ||
+            if (d.stems[i].file.empty() || tooBig(d.stems[i].file) ||
                 ma_sound_init_from_file(&engine, d.stems[i].file.c_str(), MA_SOUND_FLAG_STREAM | MA_SOUND_FLAG_NO_SPATIALIZATION, nullptr, nullptr,
                                         &s) != MA_SUCCESS) {
                 log(LogLevel::Warn, "music " + d.name + ": cannot open stem " + d.stems[i].name);
@@ -1048,6 +1064,7 @@ bool Mixer::init(const Desc& desc) {
     if (m->desc.readFile) {
         m->vfs.cb = {vfsOpen, vfsOpenW, vfsClose, vfsRead, vfsWrite, vfsSeek, vfsTell, vfsInfo};
         m->vfs.read = &m->desc.readFile;
+        m->vfs.maxBytes = m->desc.maxFileBytes;
         config.pResourceManagerVFS = &m->vfs;
     }
     if (ma_engine_init(&config, &m->engine) != MA_SUCCESS) {
@@ -1302,7 +1319,7 @@ Handle Mixer::playFile(const std::string& file, float volume) {
 bool Mixer::peaks(const std::string& file, uint32_t bins, std::vector<float>& out, double& seconds) const {
     out.clear();
     seconds = 0.0;
-    if (bins == 0 || file.empty()) return false;
+    if (bins == 0 || file.empty() || m->tooBig(file)) return false;
     ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 1, 0);
     ma_decoder decoder;
     const ma_result opened = m->desc.readFile ? ma_decoder_init_vfs(const_cast<ReaderVfs*>(&m->vfs), file.c_str(), &config, &decoder)

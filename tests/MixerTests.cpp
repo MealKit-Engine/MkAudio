@@ -432,12 +432,92 @@ void testGolden() {
     std::remove(file.c_str());
 }
 
+// Files bigger than Desc::maxFileBytes are refused (disk and pack), and damaged or hostile Ogg/WAV files fail cleanly (the stb_vorbis review)
+void testFileLimitAndBrokenFiles() {
+    const std::string wav = "mkaudio_test_big.wav";
+    CHECK(writeWav(wav, 1.0, 330.0)); // about 94 KB
+    std::vector<std::string> log;
+    mkaudio::Desc desc;
+    desc.noDevice = true;
+    desc.log = [&](mkaudio::LogLevel, const std::string& text) { log.push_back(text); };
+    std::vector<float> bins;
+    double seconds = 0.0;
+    {
+        desc.maxFileBytes = 1 << 20; // fits
+        mkaudio::Mixer mixer;
+        CHECK(mixer.init(desc) && mixer.peaks(wav, 16, bins, seconds));
+    }
+    {
+        desc.maxFileBytes = 50000; // does not fit
+        mkaudio::Mixer mixer;
+        CHECK(mixer.init(desc) && !mixer.peaks(wav, 16, bins, seconds));
+        bool warned = false;
+        for (const auto& l : log) warned = warned || l.find("too big") != std::string::npos;
+        CHECK(warned);
+    }
+    {
+        desc.maxFileBytes = 50000; // the same limit for a file read from a pack
+        desc.readFile = [&](const std::string&, std::vector<uint8_t>& out) {
+            out.assign(100000, 0);
+            return true;
+        };
+        mkaudio::Mixer mixer;
+        CHECK(mixer.init(desc) && !mixer.peaks("pack/clip.wav", 16, bins, seconds));
+    }
+    std::remove(wav.c_str());
+
+    // Fuzz: random bytes, an Ogg page header followed by random bytes, and a truncated or flipped real WAV. Only "does not crash" and
+    // "returns false or sane numbers" are checked
+    desc.maxFileBytes = 1 << 20;
+    desc.readFile = nullptr;
+    mkaudio::Mixer mixer;
+    CHECK(mixer.init(desc));
+    unsigned rng = 12345u;
+    auto next = [&] {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        return rng;
+    };
+    const std::string fuzz = "mkaudio_test_fuzz.ogg";
+    int opened = 0;
+    for (int i = 0; i < 400; ++i) {
+        std::vector<unsigned char> data;
+        const unsigned kind = next() % 3;
+        if (kind == 0) {
+            data.resize(next() % 4000);
+        } else if (kind == 1) {
+            const unsigned char head[] = {'O', 'g', 'g', 'S', 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 30,
+                                          1, 'v', 'o', 'r', 'b', 'i', 's', 0, 0, 0, 0, 1, 0x44, 0xAC, 0, 0};
+            data.assign(head, head + sizeof(head));
+            data.resize(sizeof(head) + next() % 3000);
+        } else {
+            data.assign(4096, 0);
+            data[0] = 'R'; data[1] = 'I'; data[2] = 'F'; data[3] = 'F';
+        }
+        for (size_t k = (kind == 1 ? 44 : 0); k < data.size(); ++k)
+            if (kind != 2 || (next() & 7) == 0) data[k] = static_cast<unsigned char>(next());
+        FILE* f = std::fopen(fuzz.c_str(), "wb");
+        CHECK(f != nullptr);
+        if (!f) break;
+        std::fwrite(data.data(), 1, data.size(), f);
+        std::fclose(f);
+        if (mixer.peaks(fuzz, 8, bins, seconds)) {
+            ++opened;
+            CHECK(seconds >= 0.0 && seconds < 3600.0);
+        }
+    }
+    (void)opened;
+    std::remove(fuzz.c_str());
+}
+
 int main() {
     testGolden();
     testEventFile();
     testEventFile2();
     testSpatialMixMusic();
     testReadFile();
+    testFileLimitAndBrokenFiles();
     testAudition();
     const std::string beepFile = "mkaudio_test_beep.wav", humFile = "mkaudio_test_hum.wav";
     CHECK(writeWav(beepFile, 0.3, 440.0));

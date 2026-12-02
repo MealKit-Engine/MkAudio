@@ -136,6 +136,9 @@ struct Desc {
     // Reads a whole clip file (path from resolveClips) into out; false if missing. Absent = clips are opened from disk.
     // Set when clips live in a pack file (MealKit pack files): streamed music is read whole too
     std::function<bool(const std::string& path, std::vector<uint8_t>& out)> readFile;
+    // Largest sound or music file that is opened, in bytes (0 = no limit). A bigger file is refused with a log warning: the file
+    // is decoded by stb_vorbis/dr_libs, and an oversized or crafted one must not take all memory. Sound effects are decoded whole
+    uint64_t maxFileBytes = 256ull << 20;
 };
 
 struct VoiceInfo {
