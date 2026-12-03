@@ -117,12 +117,22 @@ bool searchField(const char* id, const char* hint, char* buffer, std::size_t siz
 
 void noMatches() { ImGui::TextDisabled("%s", kitText(trn("Nothing matches"))); }
 
+void selectionBar(const ImVec2& min, const ImVec2& max) {
+    const float width = std::max(2.0f, 2.0f * ImGui::GetStyle().FontScaleDpi);
+    ImGui::GetWindowDrawList()->AddRectFilled(min, ImVec2(min.x + width, max.y), ImGui::GetColorU32(accent()));
+}
+
 bool actionButton(const char* glyph, const char* label, const ActionButton& options) {
     const ImGuiStyle& style = ImGui::GetStyle();
-    // A work screen's tight padding is too narrow for a pill: twice as wide there
+    // A work screen's tight padding is too narrow for a labelled button: twice as wide there
     const float padding = style.FramePadding.x < 10.0f * style.FontScaleDpi ? style.FramePadding.x * 2.0f : style.FramePadding.x;
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(padding, style.FramePadding.y));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, tokens::kPillRounding); // Spectrum 2 buttons are pills
+    // Buttons are boxed explicitly: the style's Button color is clear so toolbar icons, chips and badges stay flat
+    if (!options.primary) {
+        ImGui::PushStyleColor(ImGuiCol_Button, gray(4));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, gray(6));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, gray(7));
+    }
     if (options.primary) {
         ImGui::PushStyleColor(ImGuiCol_Button, accent());
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, accentHover());
@@ -133,8 +143,8 @@ bool actionButton(const char* glyph, const char* label, const ActionButton& opti
     ImGui::PushFont(fonts().semibold, 0.0f);
     const bool pressed = ImGui::Button(text.c_str());
     ImGui::PopFont();
-    if (options.primary) ImGui::PopStyleColor(4);
-    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(options.primary ? 4 : 3);
+    ImGui::PopStyleVar(1);
     if (options.tooltip && *options.tooltip) ImGui::SetItemTooltip("%s", options.tooltip);
     return pressed;
 }

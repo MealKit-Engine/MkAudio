@@ -1,1 +1,1 @@
-mkkit v0.5.0 (e270e15) from https://github.com/MealKit-Engine/MkKit
+mkkit v0.6.0 (085f9a7) from https://github.com/MealKit-Engine/MkKit

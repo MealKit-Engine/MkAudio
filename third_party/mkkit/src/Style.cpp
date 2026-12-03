@@ -7,13 +7,13 @@ namespace mkkit {
 void applyStyle(float scale, Screen screen) {
     ImGuiStyle& s = ImGui::GetStyle();
     ImGui::StyleColorsDark();
-    // Spectrum 2 shape (engine docs/TOOL_DESIGN.md 3.1): 8 px fields, 10 px panels and popups.
+    // Shape (engine docs/TOOL_DESIGN.md 3.1): nearly square, 4 px fields, 3 px panels and popups.
     // Panels are separated by space and a darker gutter, not by lines
     s.WindowRounding = tokens::kCardRounding;
     s.ChildRounding = tokens::kCardRounding;
     s.PopupRounding = tokens::kCardRounding;
     s.FrameRounding = tokens::kFieldRounding;
-    s.GrabRounding = 4.0f;
+    s.GrabRounding = 2.0f;
     s.TabRounding = tokens::kFieldRounding;
     s.ScrollbarRounding = 6.0f;
     s.ScrollbarSize = 10.0f;
@@ -22,7 +22,7 @@ void applyStyle(float scale, Screen screen) {
     s.FrameBorderSize = 0.0f;
     s.PopupBorderSize = 1.0f;
     s.TabBarBorderSize = 0.0f;
-    s.TabBarOverlineSize = 0.0f;
+    s.TabBarOverlineSize = 2.0f; // the active tab's accent underline
     s.IndentSpacing = 16.0f;
     // Tokens of TOOL_DESIGN 3.1. Pick a step by its job, never a color by eye
     const ImVec4 clear(0.0f, 0.0f, 0.0f, 0.0f);
@@ -33,6 +33,7 @@ void applyStyle(float scale, Screen screen) {
     c[ImGuiCol_WindowBg] = gray(2);
     c[ImGuiCol_ChildBg] = clear;
     c[ImGuiCol_PopupBg] = gray(3);
+    c[ImGuiCol_ModalWindowDimBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.45f); // the ImGui default is a light gray that washes the screen out
     c[ImGuiCol_Border] = gray(6);
     c[ImGuiCol_BorderShadow] = clear;
     c[ImGuiCol_MenuBarBg] = gray(1);
@@ -46,9 +47,10 @@ void applyStyle(float scale, Screen screen) {
     c[ImGuiCol_Header] = gray(5);
     c[ImGuiCol_HeaderHovered] = gray(4);
     c[ImGuiCol_HeaderActive] = gray(6);
-    c[ImGuiCol_Button] = gray(4);
-    c[ImGuiCol_ButtonHovered] = gray(6);
-    c[ImGuiCol_ButtonActive] = gray(7);
+    // Buttons have no box at rest (toolbar icons, chips, badges); hover and press fill. A real button fills itself (actionButton)
+    c[ImGuiCol_Button] = clear;
+    c[ImGuiCol_ButtonHovered] = gray(4);
+    c[ImGuiCol_ButtonActive] = gray(5);
     c[ImGuiCol_CheckMark] = accent();
     c[ImGuiCol_SliderGrab] = gray(9);
     c[ImGuiCol_SliderGrabActive] = accent();
@@ -66,10 +68,10 @@ void applyStyle(float scale, Screen screen) {
     c[ImGuiCol_Tab] = clear;
     c[ImGuiCol_TabHovered] = gray(4);
     c[ImGuiCol_TabSelected] = gray(2);
-    c[ImGuiCol_TabSelectedOverline] = clear;
+    c[ImGuiCol_TabSelectedOverline] = accent(); // the one place the accent marks "where you are", with the selected row's bar
     c[ImGuiCol_TabDimmed] = clear;
     c[ImGuiCol_TabDimmedSelected] = gray(2);
-    c[ImGuiCol_TabDimmedSelectedOverline] = clear;
+    c[ImGuiCol_TabDimmedSelectedOverline] = rgb(tokens::kAccent, 0.5f);
     c[ImGuiCol_TableHeaderBg] = clear; // no header band: quiet header text over a line
     c[ImGuiCol_TableBorderStrong] = gray(6);
     c[ImGuiCol_TableBorderLight] = gray(5);

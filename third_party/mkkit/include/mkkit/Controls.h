@@ -2,6 +2,8 @@
 
 // Controls every suite app draws the same way (engine docs/TOOL_DESIGN.md sections 1, 3.2 and 4). Form rows and pills are in
 // Form.h, the color field in ColorPicker.h.
+#include <imgui.h>
+
 #include <cstddef>
 #include <functional>
 #include <string>
@@ -23,6 +25,9 @@ struct IconButton {
 
 // An icon button, flat like the editor's: clear until hovered. The name is its tooltip (also while disabled) and its ID
 bool iconButton(const char* glyph, const char* name, const IconButton& options = {});
+
+// The accent bar at the left edge of a selected row (2 px at scale): call with the row's item rect after its Selectable
+void selectionBar(const ImVec2& min, const ImVec2& max);
 
 // A dock panel's window title: glyph (nullptr without the icon font) + the translated text, with a fixed id after "###" so the
 // saved layout survives a language or glyph change

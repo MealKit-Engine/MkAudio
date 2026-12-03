@@ -13,6 +13,7 @@ inline ImVec4 rgb(unsigned v, float a = 1.0f) {
     return ImVec4(((v >> 16) & 0xFF) / 255.0f, ((v >> 8) & 0xFF) / 255.0f, (v & 0xFF) / 255.0f, a);
 }
 inline ImVec4 gray(int step) { return rgb(tokens::kGray[step < 1 ? 1 : step > 12 ? 12 : step]); }
+inline ImVec4 textStrong() { return rgb(tokens::kTextStrong); } // active tab, selected row, panel title
 inline ImVec4 accent() { return rgb(tokens::kAccent); }
 inline ImVec4 accentHover() { return rgb(tokens::kAccentHover); }
 inline ImVec4 accentDown() { return rgb(tokens::kAccentDown); }
