@@ -22,7 +22,16 @@ constexpr const char* kIconReset = "\xEF\x86\x99"; // arrow_undo
 
 std::filesystem::path pathOf(const std::string& utf8) { return std::filesystem::path(std::u8string(utf8.begin(), utf8.end())); }
 
-// "Ctrl+Shift+S" (the names ImGui::GetKeyChordName writes) -> chord; 0 if a part is not known
+// Punctuation keys are shown as the symbol on the key ("Ctrl+,") instead of ImGui's key name ("Ctrl+Comma"); both are read back
+struct SymbolKey {
+    const char* name;
+    const char* symbol;
+};
+constexpr SymbolKey kSymbolKeys[] = {{"Apostrophe", "'"}, {"Comma", ","},      {"Minus", "-"},        {"Period", "."},
+                                     {"Slash", "/"},      {"Semicolon", ";"}, {"Equal", "="},        {"LeftBracket", "["},
+                                     {"Backslash", "\\"}, {"RightBracket", "]"}, {"GraveAccent", "`"}};
+
+// "Ctrl+Shift+S" (the names ImGui::GetKeyChordName writes, or the symbol of a punctuation key) -> chord; 0 if a part is not known
 ImGuiKeyChord parseChord(const std::string& text) {
     ImGuiKeyChord chord = 0;
     size_t pos = 0;
@@ -40,6 +49,8 @@ ImGuiKeyChord parseChord(const std::string& text) {
         else if (part == "Super") chord |= ImGuiMod_Super;
         else {
             ImGuiKey found = ImGuiKey_None;
+            for (const SymbolKey& symbolKey : kSymbolKeys)
+                if (part == symbolKey.symbol) part = symbolKey.name;
             for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_NamedKey_END; ++k) {
                 const ImGuiKey key = static_cast<ImGuiKey>(k);
                 if (ImGui::IsGamepadKey(key) || ImGui::IsMouseKey(key) || ImGui::IsLRModKey(key)) continue;
@@ -85,7 +96,14 @@ const char* Commands::label(const char* english) const {
     return std::strcmp(text, english) == 0 ? kitText(english) : text;
 }
 
-std::string Commands::chordText(ImGuiKeyChord chord) { return chord ? ImGui::GetKeyChordName(chord) : std::string(); }
+std::string Commands::chordText(ImGuiKeyChord chord) {
+    if (!chord) return std::string();
+    std::string text = ImGui::GetKeyChordName(chord);
+    const size_t keyAt = text.rfind('+') == std::string::npos ? 0 : text.rfind('+') + 1;
+    for (const SymbolKey& symbolKey : kSymbolKeys)
+        if (text.compare(keyAt, std::string::npos, symbolKey.name) == 0) return text.substr(0, keyAt) + symbolKey.symbol;
+    return text;
+}
 
 std::string Commands::shortcutOf(const char* name) {
     const Command* c = find(name);

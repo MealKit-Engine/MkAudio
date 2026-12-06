@@ -29,8 +29,8 @@ bool iconButton(const char* glyph, const char* name, const IconButton& options =
 // The accent bar at the left edge of a selected row (2 px at scale): call with the row's item rect after its Selectable
 void selectionBar(const ImVec2& min, const ImVec2& max);
 
-// A dock panel's window title: glyph (nullptr without the icon font) + the translated text, with a fixed id after "###" so the
-// saved layout survives a language or glyph change
+// A dock panel's window title: the translated text with a fixed id after "###" so the saved layout survives a language change.
+// Text only: a glyph on every tab made the strip busy (glyph stays in the signature so callers and the strings check keep working)
 std::string panelTitle(const char* glyph, const char* text, const char* id);
 
 // Keys a widget or dialog reads itself; an app's shortcuts are commands (Commands.h), never ImGui::IsKeyPressed

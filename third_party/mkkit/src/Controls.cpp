@@ -87,8 +87,8 @@ bool iconButton(const char* glyph, const char* name, const IconButton& options) 
     return pressed;
 }
 
-std::string panelTitle(const char* glyph, const char* text, const char* id) {
-    return (glyph ? std::string(glyph) + "  " : std::string()) + text + "###" + id;
+std::string panelTitle(const char*, const char* text, const char* id) {
+    return std::string(text) + "###" + id;
 }
 
 bool confirmPressed() { return ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false); }
