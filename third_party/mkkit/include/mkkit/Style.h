@@ -25,7 +25,8 @@ inline ImVec4 good() { return rgb(tokens::kGood); }
 // The two kinds of screens of TOOL_DESIGN section 1
 enum class Screen {
     Work,       // the editor and the tools: docked panels over the gutter, tight spacing
-    Occasional, // MealKit Manager: one window that is the gutter, pages on panel-colored children, roomier spacing
+    Occasional, // MealKit Manager: one window that is the gutter, pages on panel-colored children, roomier frames; pages and
+                // dialogs push their own WindowPadding (the style keeps it tooltip-tight)
 };
 
 // Resets the style to the suite theme at the given DPI scale
