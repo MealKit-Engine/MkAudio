@@ -122,10 +122,28 @@ void selectionBar(const ImVec2& min, const ImVec2& max) {
     ImGui::GetWindowDrawList()->AddRectFilled(min, ImVec2(min.x + width, max.y), ImGui::GetColorU32(accent()));
 }
 
+namespace {
+// A work screen's tight padding is too narrow for a labelled button: twice as wide there
+float actionPadding() {
+    const ImGuiStyle& style = ImGui::GetStyle();
+    return style.FramePadding.x < 10.0f * style.FontScaleDpi ? style.FramePadding.x * 2.0f : style.FramePadding.x;
+}
+std::string actionText(const char* glyph, const char* label, bool iconFont) {
+    return (iconFont && glyph ? std::string(glyph) + "  " : std::string()) + label;
+}
+} // namespace
+
+float actionButtonWidth(const char* glyph, const char* label, const ActionButton& options) {
+    const std::string text = actionText(glyph, label, options.iconFont);
+    ImGui::PushFont(fonts().semibold, 0.0f);
+    const float width = ImGui::CalcTextSize(text.c_str()).x;
+    ImGui::PopFont();
+    return width + actionPadding() * 2.0f;
+}
+
 bool actionButton(const char* glyph, const char* label, const ActionButton& options) {
     const ImGuiStyle& style = ImGui::GetStyle();
-    // A work screen's tight padding is too narrow for a labelled button: twice as wide there
-    const float padding = style.FramePadding.x < 10.0f * style.FontScaleDpi ? style.FramePadding.x * 2.0f : style.FramePadding.x;
+    const float padding = actionPadding();
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(padding, style.FramePadding.y));
     // Buttons are boxed explicitly: the style's Button color is clear so toolbar icons, chips and badges stay flat
     if (!options.primary) {
@@ -139,7 +157,7 @@ bool actionButton(const char* glyph, const char* label, const ActionButton& opti
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, accentDown());
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
     }
-    const std::string text = (options.iconFont && glyph ? std::string(glyph) + "  " : std::string()) + label + "##" + label;
+    const std::string text = actionText(glyph, label, options.iconFont) + "##" + label;
     ImGui::PushFont(fonts().semibold, 0.0f);
     const bool pressed = ImGui::Button(text.c_str());
     ImGui::PopFont();

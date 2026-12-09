@@ -60,12 +60,30 @@ const Fonts& loadFonts(const std::string& iconFont, float size) {
     const Candidates koreanStrong = {{"/System/Library/Fonts/AppleSDGothicNeo.ttc"}};
 #else
     // Noto Sans CJK is a collection: face 1 is its Korean one
-    const Candidates latin = {{"/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"}, {"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"}};
-    const Candidates korean = {{"/usr/share/fonts/truetype/nanum/NanumGothic.ttf"}, {"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 1}};
+    // Debian/Ubuntu paths first, then Arch (noto-fonts: /usr/share/fonts/noto, noto-fonts-cjk: /usr/share/fonts/noto-cjk,
+    // ttf-dejavu: /usr/share/fonts/TTF) and Fedora (/usr/share/fonts/google-noto*)
+    const Candidates latin = {{"/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"},
+                              {"/usr/share/fonts/noto/NotoSans-Regular.ttf"},
+                              {"/usr/share/fonts/google-noto/NotoSans-Regular.ttf"},
+                              {"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"},
+                              {"/usr/share/fonts/TTF/DejaVuSans.ttf"}};
+    const Candidates korean = {{"/usr/share/fonts/truetype/nanum/NanumGothic.ttf"},
+                               {"/usr/share/fonts/nanum/NanumGothic.ttf"},
+                               {"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 1},
+                               {"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", 1},
+                               {"/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc", 1}};
     const Candidates latinStrong = {{"/usr/share/fonts/truetype/noto/NotoSans-SemiBold.ttf"},
+                                    {"/usr/share/fonts/noto/NotoSans-SemiBold.ttf"},
                                     {"/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf"},
-                                    {"/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"}};
-    const Candidates koreanStrong = {{"/usr/share/fonts/truetype/nanum/NanumGothicBold.ttf"}, {"/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", 1}};
+                                    {"/usr/share/fonts/noto/NotoSans-Bold.ttf"},
+                                    {"/usr/share/fonts/google-noto/NotoSans-Bold.ttf"},
+                                    {"/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"},
+                                    {"/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"}};
+    const Candidates koreanStrong = {{"/usr/share/fonts/truetype/nanum/NanumGothicBold.ttf"},
+                                     {"/usr/share/fonts/nanum/NanumGothicBold.ttf"},
+                                     {"/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", 1},
+                                     {"/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc", 1},
+                                     {"/usr/share/fonts/google-noto-cjk/NotoSansCJK-Bold.ttc", 1}};
 #endif
     g_fonts = {};
     g_fonts.regular = addFirst(latin, size, false);

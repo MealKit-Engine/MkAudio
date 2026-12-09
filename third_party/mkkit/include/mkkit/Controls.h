@@ -54,6 +54,8 @@ struct ActionButton {
 };
 // An icon + label pill of an occasional screen or an empty state, in Body Strong (glyph may be nullptr)
 bool actionButton(const char* glyph, const char* label, const ActionButton& options = {});
+// The width actionButton draws with (text in Body Strong plus both paddings): use it to right-align or size a row, never FramePadding by hand
+float actionButtonWidth(const char* glyph, const char* label, const ActionButton& options = {});
 // One sentence saying what is missing, and the buttons that fix it, in the middle of the space that is left
 void emptyState(const char* sentence, const std::function<void()>& buttons = {});
 
