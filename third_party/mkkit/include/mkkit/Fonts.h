@@ -1,7 +1,8 @@
 #pragma once
 
-// The suite's fonts (engine docs/TOOL_DESIGN.md sections 2 and 3.1): a system UI font with Korean merged in, in the two
-// weights of the type ramp, and Fluent UI System Icons merged into both. One list of files per OS for every app:
+// The suite's fonts (engine docs/TOOL_DESIGN.md sections 2 and 3.1): Pretendard Regular and SemiBold, which the host ships
+// (third_party/pretendard), in the two weights of the type ramp, and Fluent UI System Icons merged into both. Without the
+// files (and behind them, for characters they lack) the system's fonts, one list per OS for every app:
 //   Windows   Segoe UI + Malgun Gothic (Semibold: Segoe UI Semibold + Malgun Gothic Bold)
 //   macOS     Arial + Apple SD Gothic Neo
 //   Linux     Noto Sans, else DejaVu Sans + Nanum Gothic, else Noto Sans CJK KR (Semibold: their bold faces)

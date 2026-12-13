@@ -1,1 +1,1 @@
-mkkit v0.7.2 (f9bc4eb) from https://github.com/MealKit-Engine/MkKit
+mkkit v0.8.0 (365de0d) from https://github.com/MealKit-Engine/MkKit

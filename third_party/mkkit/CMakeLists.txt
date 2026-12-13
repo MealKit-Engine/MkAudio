@@ -9,7 +9,7 @@
 #   mkkit_sdl_app         the window and frame loop of apps on SDL_Renderer (also needs imgui_impl_sdlrenderer3)
 # Standalone (the kit's own tests): cmake -S . -B build/linux -G Ninja && cmake --build build/linux && ctest --test-dir build/linux
 cmake_minimum_required(VERSION 3.25)
-project(mkkit VERSION 0.7.2 LANGUAGES CXX)
+project(mkkit VERSION 0.8.0 LANGUAGES CXX)
 
 option(MKKIT_BUILD_TESTS "Build MkKit tests" ${PROJECT_IS_TOP_LEVEL})
 set(MKKIT_IMGUI_VERSION "1.92.9b")
@@ -104,6 +104,19 @@ if(MKKIT_BUILD_TESTS)
         target_compile_definitions(mkkit_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
     endif()
     add_test(NAME mkkit_tests COMMAND mkkit_tests)
+
+    # The fonts need Dear ImGui: a sibling tool's copy (its core sources only, no window)
+    set(MKKIT_TEST_IMGUI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../MkAudio/third_party/imgui" CACHE PATH "Dear ImGui sources for the font test")
+    if(EXISTS "${MKKIT_TEST_IMGUI_DIR}/imgui.cpp")
+        add_executable(mkkit_font_tests tests/FontTests.cpp src/Fonts.cpp ${MKKIT_TEST_IMGUI_DIR}/imgui.cpp
+            ${MKKIT_TEST_IMGUI_DIR}/imgui_draw.cpp ${MKKIT_TEST_IMGUI_DIR}/imgui_tables.cpp ${MKKIT_TEST_IMGUI_DIR}/imgui_widgets.cpp)
+        target_include_directories(mkkit_font_tests PRIVATE include ${MKKIT_TEST_IMGUI_DIR})
+        target_compile_features(mkkit_font_tests PRIVATE cxx_std_20)
+        if(MSVC)
+            target_compile_options(mkkit_font_tests PRIVATE /utf-8)
+        endif()
+        add_test(NAME mkkit_font_tests COMMAND mkkit_font_tests)
+    endif()
 endif()
 
 # In a vendored copy: the host's tests check that nobody edited it (added at the end of the host's top CMakeLists.txt, so
