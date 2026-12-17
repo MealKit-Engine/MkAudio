@@ -10,6 +10,11 @@
 namespace mkkit {
 
 int runSdlApp(const SdlAppDesc& desc, const CommonArgs& args, const SdlAppHooks& hooks) {
+#if defined(__linux__)
+    // Prefer X11/XWayland on Linux, matching MkRender's Vulkan surface and giving window
+    // managers a consistent native decoration path on Wayland desktops, while keeping Wayland fallback.
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11,wayland");
+#endif
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         SDL_Log("SDL_Init failed: %s", SDL_GetError());
         return 1;
