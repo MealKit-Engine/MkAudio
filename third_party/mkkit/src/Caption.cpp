@@ -13,6 +13,20 @@
 
 namespace mkkit {
 
+bool setWindowIcon(SDL_Window* window, const void* png, size_t size) {
+#if defined(_WIN32)
+    (void)window, (void)png, (void)size;
+    return false;
+#else
+    if (!window || !png || size == 0) return false;
+    SDL_Surface* surface = SDL_LoadPNG_IO(SDL_IOFromConstMem(png, size), true);
+    if (!surface) return false;
+    const bool ok = SDL_SetWindowIcon(window, surface);
+    SDL_DestroySurface(surface);
+    return ok;
+#endif
+}
+
 void applyDarkCaption(SDL_Window* window) {
 #if defined(_WIN32)
     HWND hwnd = static_cast<HWND>(SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));

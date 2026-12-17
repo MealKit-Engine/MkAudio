@@ -24,6 +24,7 @@ int runSdlApp(const SdlAppDesc& desc, const CommonArgs& args, const SdlAppHooks&
     }
     SDL_SetRenderVSync(renderer, 1);
     SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+    setWindowIcon(window, desc.iconPng, desc.iconPngSize);
     if (hooks.beforeShow) hooks.beforeShow(window);
     applyDarkCaption(window);
     SDL_ShowWindow(window);

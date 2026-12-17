@@ -19,6 +19,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include "kAppIconPng.h" // the app icon PNG (CMakeLists.txt mkkit_embed_file)
 
 namespace {
 
@@ -131,5 +132,5 @@ int main(int argc, char** argv) {
     hooks.title = [&] { return app.title(); };
     hooks.stop = [&] { app.shutdown(); };
     // The layout folder keeps the name from before the MkAudio rename
-    return mkkit::runSdlApp({.title = "MkAudio", .width = 1400, .height = 860, .docking = true, .layoutName = "MealKit Audio"}, common, hooks);
+    return mkkit::runSdlApp({.title = "MkAudio", .width = 1400, .height = 860, .docking = true, .layoutName = "MealKit Audio", .iconPng = kAppIconPng, .iconPngSize = sizeof(kAppIconPng)}, common, hooks);
 }

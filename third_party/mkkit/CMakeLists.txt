@@ -7,12 +7,14 @@
 #   mkkit_core            theme, fonts, widgets, commands and palette (Dear ImGui)
 #   mkkit                 mkkit_core plus the title bar and the Dear ImGui context (SDL3)
 #   mkkit_sdl_app         the window and frame loop of apps on SDL_Renderer (also needs imgui_impl_sdlrenderer3)
+# Functions: mkkit_embed_file(<target> <file> <symbol>) (cmake/EmbedFile.cmake), for the app icon PNG
 # Standalone (the kit's own tests): cmake -S . -B build/linux -G Ninja && cmake --build build/linux && ctest --test-dir build/linux
 cmake_minimum_required(VERSION 3.25)
-project(mkkit VERSION 0.8.0 LANGUAGES CXX)
+project(mkkit VERSION 0.9.0 LANGUAGES CXX)
 
 option(MKKIT_BUILD_TESTS "Build MkKit tests" ${PROJECT_IS_TOP_LEVEL})
 set(MKKIT_IMGUI_VERSION "1.92.9b")
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedFile.cmake)
 
 if(NOT TARGET mkcontract)
     set(MKKIT_MKCONTRACT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../MealKit-Contract" CACHE PATH "mkcontract sources (standalone builds)")

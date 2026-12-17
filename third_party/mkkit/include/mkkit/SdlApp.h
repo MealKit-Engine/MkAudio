@@ -18,6 +18,8 @@ struct SdlAppDesc {
     Screen screen = Screen::Work;
     bool docking = false;
     const char* layoutName = nullptr;  // prefDir folder of the saved window layout; nullptr: no layout to save
+    const void* iconPng = nullptr;     // app icon PNG for the window outside Windows (Caption.h setWindowIcon); nullptr: none
+    size_t iconPngSize = 0;
 };
 
 struct SdlAppHost {

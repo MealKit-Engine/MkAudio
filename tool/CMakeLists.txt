@@ -74,6 +74,10 @@ install(FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/pretendard/Pretendard-SemiBold.ttf DESTINATION .)
 install(FILES ${CMAKE_BINARY_DIR}/bin/mealkit-tool.txt DESTINATION .)
 
+# App icon on the window outside Windows, and beside the exe for the Linux .desktop entry (engine docs/TOOL_DESIGN.md section 5)
+mkkit_embed_file(MkAudio res/MkAudio.png kAppIconPng)
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/res/MkAudio.png DESTINATION .)
+add_custom_command(TARGET MkAudio POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/res/MkAudio.png $<TARGET_FILE_DIR:MkAudio>) # in the packaged bin folder
 if(WIN32)
     target_sources(MkAudio PRIVATE res/MkAudio.rc) # app icon (engine docs/TOOL_DESIGN.md section 5)
     # rc.exe reports no dependencies: without this a regenerated icon never reaches the exe
