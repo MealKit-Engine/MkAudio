@@ -1,6 +1,7 @@
 #include "App.h"
 #include "Strings.h"
 
+#include <mkkit/Style.h>
 #include <mkkit/Controls.h>
 #include <mkkit/Fonts.h>
 #include <mkkit/FuzzyMatch.h>
@@ -40,6 +41,7 @@ constexpr const char* kIconStop = "\xEF\x9C\xAA";   // stop
 constexpr const char* kIconLaunch = "\xEF\x96\x82"; // open open in its program
 // Panel tabs (engine docs/TOOL_DESIGN.md section 2 "Panels")
 constexpr const char* kIconAudio = "\xEE\xAD\x82";     // speaker_2 Events
+constexpr const char* kIconFolder = "\xEF\x90\x98";    // folder: open a project folder
 constexpr const char* kIconInspector = "\xEE\xA2\xBD"; // panel_right Event
 constexpr const char* kIconLayers = "\xEF\x93\x8B";    // layer MapLayers: Buses
 constexpr const char* kIconPreview = "\xEF\x8D\x99";   // desktop
@@ -526,7 +528,7 @@ void App::drawStart() {
     ImGui::TextDisabled(tr("Sound events for a MealKit project (assets/sounds.events)"));
     ImGui::Spacing();
     ImGui::PushFont(mkkit::fonts().semibold, 0.0f); // Body Strong (TOOL_DESIGN 3.1): buttons of empty states
-    if (ImGui::Button(tr("Open Project Folder..."), ImVec2(260, 0))) openProjectDialog();
+    if (mkkit::actionButton(kIconFolder, tr("Open Project Folder..."), {.primary = true, .iconFont = iconFont})) openProjectDialog();
     ImGui::PopFont();
     ImGui::TextDisabled(tr("The MealKit editor opens this tool from Tools > MkAudio."));
     ImGui::End();
@@ -551,7 +553,7 @@ void App::drawEventList() {
     ImGui::EndDisabled();
     ImGui::Separator();
     if (m_externalChange) {
-        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), tr("sounds.events changed on disk"));
+        ImGui::TextColored(mkkit::warning(), tr("sounds.events changed on disk"));
         if (ImGui::SmallButton(tr("Reload (lose my changes)"))) load();
         ImGui::Separator();
     }
@@ -567,7 +569,7 @@ void App::drawEventList() {
         if (!matches(e)) continue;
         bool missing = false;
         for (const ClipRef& c : e.clips) missing = missing || resolveClip(c.name).empty();
-        if (missing || e.clips.empty()) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.55f, 0.45f, 1.0f));
+        if (missing || e.clips.empty()) ImGui::PushStyleColor(ImGuiCol_Text, mkkit::danger());
         if (ImGui::Selectable(e.name.c_str(), i == m_selected)) m_selected = i;
         if (missing || e.clips.empty()) ImGui::PopStyleColor();
         if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) {
@@ -641,7 +643,7 @@ void App::drawEventEditor() {
         std::snprintf(index, sizeof(index), "%zu", i);
         form::label(index);
         ImGui::AlignTextToFramePadding();
-        if (missing) ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.45f, 1.0f), tr("%s (missing)"), e.clips[i].name.c_str());
+        if (missing) ImGui::TextColored(mkkit::danger(), tr("%s (missing)"), e.clips[i].name.c_str());
         else ImGui::TextUnformatted(e.clips[i].name.c_str());
         // Row actions at the right end
         const float buttons = ImGui::GetFrameHeight() * 2.0f + ImGui::GetStyle().ItemSpacing.x;
@@ -732,7 +734,7 @@ void App::drawEventEditor() {
     }
     if (!knownBus(m_file, e.bus)) {
         form::label("");
-        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), tr("not defined (made under master)"));
+        ImGui::TextColored(mkkit::warning(), tr("not defined (made under master)"));
     }
     form::label("");
     checkbox(tr("Loop"), &e.loop);
@@ -1036,7 +1038,7 @@ void App::drawMusic() {
         form::label(index);
         ImGui::AlignTextToFramePadding();
         const bool missing = resolveClip(d.stems[i].name).empty();
-        if (missing) ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.45f, 1.0f), tr("%s (missing)"), d.stems[i].name.c_str());
+        if (missing) ImGui::TextColored(mkkit::danger(), tr("%s (missing)"), d.stems[i].name.c_str());
         else ImGui::Text("%s%s", d.stems[i].name.c_str(), i == 0 ? tr("  (always on)") : "");
         ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - ImGui::GetFrameHeight());
         if (iconButton(kIconRemove, tr("Remove"), true)) removeAt = static_cast<int>(i);
@@ -1263,7 +1265,7 @@ void App::drawLive() {
         if (checkbox(label.c_str(), &on)) m_liveOn[i] = on;
         if (in.protocol != kLiveProtocol) {
             ImGui::SameLine();
-            ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.45f, 1.0f), tr("protocol %u (tool %u)"), in.protocol, kLiveProtocol);
+            ImGui::TextColored(mkkit::danger(), tr("protocol %u (tool %u)"), in.protocol, kLiveProtocol);
         }
     }
     const EventDef* e = (m_selected >= 0 && m_selected < static_cast<int>(m_file.events.size())) ? &m_file.events[static_cast<size_t>(m_selected)] : nullptr;
@@ -1278,7 +1280,7 @@ void App::drawLive() {
         ImGui::SameLine();
         ImGui::TextDisabled(tr("(saves first)"));
     }
-    if (!m_liveError.empty()) ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.45f, 1.0f), "%s", m_liveError.c_str());
+    if (!m_liveError.empty()) ImGui::TextColored(mkkit::danger(), "%s", m_liveError.c_str());
 
     if (!m_liveState.empty()) {
         const Json& j = m_liveJson;
