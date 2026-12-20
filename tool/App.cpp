@@ -304,7 +304,14 @@ void App::undo(bool redo) {
 // ---------------------------------------------------------------- Every frame
 
 bool App::iconButton(const char* glyph, const char* name, bool small) {
-    return mkkit::iconButton(glyph, name, {.iconFont = iconFont, .small = small});
+    const bool clicked = mkkit::iconButton(glyph, name, {.iconFont = iconFont, .small = small});
+    // Every icon action has a second way in: a right-click item with its name (TOOL_DESIGN section 1)
+    bool picked = false;
+    if (ImGui::BeginPopupContextItem()) {
+        picked = ImGui::MenuItem(iconFont ? (std::string(glyph) + "  " + name).c_str() : name);
+        ImGui::EndPopup();
+    }
+    return clicked || picked;
 }
 
 void App::frame(double dt) {
@@ -567,6 +574,15 @@ void App::drawEventList() {
             m_selected = m_previewFor = i;
             m_param = e.paramMin;
             m_preview = m_mixer.play(e.name, {0, 0, m_distance}, {{e.param.c_str(), m_param}});
+        }
+        if (ImGui::BeginPopupContextItem()) {
+            m_selected = i; // the commands act on the selected event
+            mkkit::Commands& c = m_shell.commands;
+            c.menuItem("Play preview", false, kIconPlay);
+            c.menuItem("Duplicate event", false, kIconCopy);
+            c.menuItem("Delete event", false, kIconRemove);
+            ImGui::EndPopup();
+            if (m_file.events.size() != static_cast<size_t>(total)) break; // the list changed under us
         }
     }
     ImGui::EndChild();
