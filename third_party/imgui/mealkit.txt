@@ -1,0 +1,2 @@
+# Local patch of this Dear ImGui copy (the same as the engine's third_party/imgui); reapply after an update.
+patched RenderArrow (imgui_draw.cpp, "MealKit patch") draws a chevron

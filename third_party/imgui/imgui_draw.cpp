@@ -6041,33 +6041,19 @@ begin:
 // Render an arrow aimed to be aligned with text (p_min is a position in the same space text would be positioned). To e.g. denote expanded/collapsed state
 void ImGui::RenderArrow(ImDrawList* draw_list, ImVec2 pos, ImU32 col, ImGuiDir dir, float scale)
 {
+    // MealKit patch: a chevron outline instead of a filled triangle (third_party/imgui/mealkit.txt)
     const float h = draw_list->_Data->FontSize * 1.00f;
-    float r = h * 0.40f * scale;
-    ImVec2 center = pos + ImVec2(h * 0.50f, h * 0.50f * scale);
+    const float r = h * 0.40f * scale;
+    const ImVec2 center = pos + ImVec2(h * 0.50f, h * 0.50f * scale);
+    IM_ASSERT(dir > ImGuiDir_None && dir < ImGuiDir_COUNT);
 
-    ImVec2 a, b, c;
-    switch (dir)
-    {
-    case ImGuiDir_Up:
-    case ImGuiDir_Down:
-        if (dir == ImGuiDir_Up) r = -r;
-        a = ImVec2(+0.000f, +0.750f) * r;
-        b = ImVec2(-0.866f, -0.750f) * r;
-        c = ImVec2(+0.866f, -0.750f) * r;
-        break;
-    case ImGuiDir_Left:
-    case ImGuiDir_Right:
-        if (dir == ImGuiDir_Left) r = -r;
-        a = ImVec2(+0.750f, +0.000f) * r;
-        b = ImVec2(-0.750f, +0.866f) * r;
-        c = ImVec2(-0.750f, -0.866f) * r;
-        break;
-    case ImGuiDir_None:
-    case ImGuiDir_COUNT:
-        IM_ASSERT(0);
-        break;
-    }
-    draw_list->AddTriangleFilled(center + a, center + b, center + c, col);
+    // Pointing right, then turned: 'along' is the way it points
+    const ImVec2 along = dir == ImGuiDir_Right ? ImVec2(1, 0) : dir == ImGuiDir_Left ? ImVec2(-1, 0) : dir == ImGuiDir_Down ? ImVec2(0, 1) : ImVec2(0, -1);
+    const ImVec2 across(-along.y, along.x);
+    const ImVec2 tip = center + along * (r * 0.35f);
+    const ImVec2 back = center - along * (r * 0.35f);
+    const ImVec2 points[3] = { back + across * (r * 0.70f), tip, back - across * (r * 0.70f) };
+    draw_list->AddPolyline(points, 3, col, ImMax(1.0f, h * 0.09f * scale));
 }
 
 void ImGui::RenderBullet(ImDrawList* draw_list, ImVec2 pos, ImU32 col)
