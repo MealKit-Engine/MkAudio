@@ -634,10 +634,9 @@ void App::drawEventEditor() {
     const char* containers[] = {tr("random"), tr("switch"), tr("blend")};
     form::label(tr("Container"));
     if (ImGui::Combo("##container", &container, containers, 3)) e.container = static_cast<Container>(container);
-    form::label("");
-    ImGui::TextDisabled("%s", e.container == Container::Random   ? tr("one clip at random, never the same twice")
-                              : e.container == Container::Switch ? tr("the parameter picks clip 0, 1, 2...")
-                                                                 : tr("all clips crossfaded along the parameter"));
+    ImGui::SetItemTooltip("%s", e.container == Container::Random   ? tr("one clip at random, never the same twice")
+                                : e.container == Container::Switch ? tr("the parameter picks clip 0, 1, 2...")
+                                                                   : tr("all clips crossfaded along the parameter"));
     int removeAt = -1, moveUp = -1;
     for (size_t i = 0; i < e.clips.size(); ++i) {
         ImGui::PushID(static_cast<int>(i));
@@ -694,13 +693,12 @@ void App::drawEventEditor() {
     std::snprintf(param, sizeof(param), "%s", e.param.c_str());
     form::label(tr("Name"));
     if (ImGui::InputTextWithHint("##param", tr("e.g. speed"), param, sizeof(param))) e.param = param;
+    ImGui::SetItemTooltip(tr("No parameter: the curves below are not used. Game code passes it as {{\"name\", value}}."));
     form::label(tr("Range"));
     ImGui::DragFloatRange2("##range", &e.paramMin, &e.paramMax, 0.05f);
     const float lo = std::min(e.paramMin, e.paramMax), hi = std::max(e.paramMin, e.paramMax);
     const float t = (e.param.empty() || hi == lo) ? 0.0f : std::clamp((m_param - e.paramMin) / (e.paramMax - e.paramMin), 0.0f, 1.0f);
-    if (e.param.empty()) {
-        ImGui::TextDisabled(tr("No parameter: the curves below are not used. Game code passes it as {{\"name\", value}}."));
-    } else {
+    if (!e.param.empty()) {
         ImGui::Text(tr("Volume curve (%.2f -> %.2f)"), e.volumeAtMin, e.volumeAtMax);
         curveEditor("vol", e.volumeAtMin, e.volumeAtMax, 0.0f, 2.0f, t, "%.2f");
         ImGui::Text(tr("Pitch curve (%.2f -> %.2f)"), e.pitchAtMin, e.pitchAtMax);
@@ -928,6 +926,7 @@ void App::drawBuses() {
     static char name[48] = {};
     ImGui::SetNextItemWidth(160);
     ImGui::InputTextWithHint("##newbus", tr("bus name"), name, sizeof(name));
+    ImGui::SetItemTooltip(tr("Standard buses can be added by name to change their mix volume or parent."));
     ImGui::SameLine();
     const bool exists = std::any_of(m_file.buses.begin(), m_file.buses.end(), [&](const BusDef& b) { return b.name == name; });
     ImGui::BeginDisabled(!validName(name) || exists);
@@ -938,7 +937,6 @@ void App::drawBuses() {
         name[0] = 0;
     }
     ImGui::EndDisabled();
-    ImGui::TextDisabled(tr("Standard buses can be added by name to change their mix volume or parent."));
     ImGui::End();
 }
 
@@ -1080,11 +1078,11 @@ void App::drawMusic() {
     std::snprintf(param, sizeof(param), "%s", d.stemParam.c_str());
     form::label(tr("Name"));
     if (ImGui::InputTextWithHint("##stemparam", tr("e.g. tension"), param, sizeof(param))) d.stemParam = param;
+    ImGui::SetItemTooltip(tr("No parameter: every stem plays. With one, stems after the first come in one by one as it rises."));
     form::label(tr("Range"));
     ImGui::DragFloatRange2("##stem", &d.paramMin, &d.paramMax, 0.05f);
     form::label(tr("Stem fade"));
     ImGui::DragFloat("##stemfade", &d.stemFade, 0.01f, 0.0f, 10.0f, "%.2f s");
-    if (d.stemParam.empty()) ImGui::TextDisabled(tr("No parameter: every stem plays. With one, stems after the first come in one by one as it rises."));
 
     form::section(tr("Output"));
     form::label(tr("Volume"));
@@ -1125,7 +1123,6 @@ void App::drawMix() {
     dockWithEvent();
     ImGui::Begin(panelTitle(kIconVolume, "Mix").c_str());
     form::section(tr("Snapshots"));
-    ImGui::TextDisabled(tr("Bus values applied while a snapshot is on (game code: ctx.audio.setSnapshot(\"pause\", true))."));
     int removeAt = -1;
     std::vector<SnapshotInfo> live;
     if (m_audio) m_mixer.snapshots(live);
@@ -1190,13 +1187,14 @@ void App::drawMix() {
         while (std::any_of(m_file.snapshots.begin(), m_file.snapshots.end(), [&](const SnapshotDef& o) { return o.name == s.name; }));
         m_file.snapshots.push_back(s);
     }
+    ImGui::SetItemTooltip("%s\n%s", tr("New snapshot"), tr("Bus values applied while a snapshot is on (game code: ctx.audio.setSnapshot(\"pause\", true))."));
 
     if (m_audio) {
         form::section(tr("Reverb preview"));
-        ImGui::TextDisabled(tr("Reverb values come from reverb zones in the scene. Try them here on buses with reverb on (Buses window)."));
         bool changed = false;
         form::label(tr("Room size"));
         changed |= form::slider("##room", &m_reverb.roomSize, 0.0f, 1.0f, "%.2f");
+        ImGui::SetItemTooltip(tr("Reverb values come from reverb zones in the scene. Try them here on buses with reverb on (Buses window)."));
         form::label(tr("Damping"));
         changed |= form::slider("##damping", &m_reverb.damping, 0.0f, 1.0f, "%.2f");
         form::label(tr("Wet"));
@@ -1256,8 +1254,8 @@ void App::reloadInGames() {
 void App::drawLive() {
     ImGui::Begin(panelTitle(kIconConnect, "Live").c_str());
     if (m_live.empty()) {
-        ImGui::TextDisabled(tr("No running game or editor for this project."));
-        ImGui::TextWrapped(tr("Run a development build of the game (or the MealKit editor) for this project: it appears here. Saving updates it at once."));
+        mkkit::emptyState(tr("No running game or editor for this project."));
+        ImGui::SetItemTooltip(tr("Run a development build of the game (or the MealKit editor) for this project: it appears here. Saving updates it at once."));
         ImGui::End();
         return;
     }
@@ -1278,11 +1276,8 @@ void App::drawLive() {
         if (dirty) save(); // the game hears the saved file
         playInGame(*e);
     }
+    if (dirty) ImGui::SetItemTooltip("%s\n%s", tr("Play in game"), tr("(saves first)"));
     ImGui::EndDisabled();
-    if (dirty) {
-        ImGui::SameLine();
-        ImGui::TextDisabled(tr("(saves first)"));
-    }
     if (!m_liveError.empty()) ImGui::TextColored(mkkit::danger(), "%s", m_liveError.c_str());
 
     if (!m_liveState.empty()) {
