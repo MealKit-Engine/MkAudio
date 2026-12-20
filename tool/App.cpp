@@ -42,6 +42,9 @@ constexpr const char* kIconLaunch = "\xEF\x96\x82"; // open open in its program
 // Panel tabs (engine docs/TOOL_DESIGN.md section 2 "Panels")
 constexpr const char* kIconAudio = "\xEE\xAD\x82";     // speaker_2 Events
 constexpr const char* kIconFolder = "\xEF\x90\x98";    // folder: open a project folder
+constexpr const char* kIconSave = "\xEF\x99\xBF"; // save
+constexpr const char* kIconCancel = "\xEF\x8D\xA9"; // dismiss
+constexpr const char* kIconDiscard = "\xEF\x86\x99"; // arrow_undo don't save
 constexpr const char* kIconInspector = "\xEE\xA2\xBD"; // panel_right Event
 constexpr const char* kIconLayers = "\xEF\x93\x8B";    // layer MapLayers: Buses
 constexpr const char* kIconPreview = "\xEF\x8D\x99";   // desktop
@@ -1309,13 +1312,13 @@ void App::drawQuitDialog() {
     ImGui::OpenPopup("###unsaved");
     if (ImGui::BeginPopupModal((std::string(tr("Unsaved changes")) + "###unsaved").c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextUnformatted(tr("Save the changes to assets/sounds.events?"));
-        if (ImGui::Button(tr("Save"))) {
+        if (mkkit::actionButton(kIconSave, tr("Save"), {.primary = true, .iconFont = iconFont})) {
             if (save()) m_quitConfirmed = true;
         }
         ImGui::SameLine();
-        if (ImGui::Button(tr("Don't save"))) m_quitConfirmed = true;
+        if (mkkit::actionButton(kIconDiscard, tr("Don't save"), {.iconFont = iconFont})) m_quitConfirmed = true;
         ImGui::SameLine();
-        if (ImGui::Button(tr("Cancel"))) {
+        if (mkkit::actionButton(kIconCancel, tr("Cancel"), {.iconFont = iconFont})) {
             m_quitAsked = false;
             ImGui::CloseCurrentPopup();
         }
