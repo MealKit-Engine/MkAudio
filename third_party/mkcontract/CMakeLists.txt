@@ -1,11 +1,11 @@
 # mkcontract: the contract between MealKit tools (MealKit-Contract). Built standalone it includes tests; added by another project with
 # add_subdirectory, only the libraries.
-#   cmake -S . -B build && cmake --build build && ctest --test-dir build
+#   cmake -S . -B build/linux && cmake --build build/linux && ctest --test-dir build/linux   (build/<os>: windows, linux, macos)
 # Targets:
-#   mkcontract          text files, user folder, tool manifests, live connection info, module list (standard library only)
+#   mkcontract          text files, user folder, tool manifests, live connection info, module list, co-edit ops (standard library only)
 #   mkcontract_client   live connection client (sockets). Tools link it; the engine doesn't
 cmake_minimum_required(VERSION 3.25)
-project(mkcontract VERSION 0.5.0 LANGUAGES CXX)
+project(mkcontract VERSION 0.13.0 LANGUAGES CXX)
 
 option(MKCONTRACT_BUILD_TESTS "Build mkcontract tests" ${PROJECT_IS_TOP_LEVEL})
 
@@ -13,22 +13,28 @@ add_library(mkcontract STATIC
     include/mkcontract/Text.h
     include/mkcontract/Files.h
     include/mkcontract/User.h
+    include/mkcontract/Project.h
     include/mkcontract/Tool.h
     include/mkcontract/Json.h
     include/mkcontract/Live.h
     include/mkcontract/Modules.h
+    include/mkcontract/Coedit.h
+    include/mkcontract/CoeditSession.h
     src/Text.cpp
     src/Files.cpp
     src/User.cpp
+    src/Project.cpp
     src/Tool.cpp
     src/Json.cpp
     src/Live.cpp
-    src/Modules.cpp)
+    src/Modules.cpp
+    src/Coedit.cpp
+    src/CoeditSession.cpp)
 target_include_directories(mkcontract PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
 target_compile_features(mkcontract PUBLIC cxx_std_20)
 target_compile_definitions(mkcontract PUBLIC MKCONTRACT_VERSION="${PROJECT_VERSION}")
 
-add_library(mkcontract_client STATIC include/mkcontract/Client.h src/Client.cpp)
+add_library(mkcontract_client STATIC include/mkcontract/Client.h src/Client.cpp include/mkcontract/CoeditNet.h src/CoeditNet.cpp)
 target_link_libraries(mkcontract_client PUBLIC mkcontract)
 if(WIN32)
     target_link_libraries(mkcontract_client PRIVATE ws2_32)
@@ -45,6 +51,14 @@ endforeach()
 
 if(MKCONTRACT_BUILD_TESTS)
     enable_testing()
+    add_executable(mkcoedit_server tools/CoeditServer.cpp)
+    target_link_libraries(mkcoedit_server PRIVATE mkcontract mkcontract_client)
+    if(MSVC)
+        target_compile_options(mkcoedit_server PRIVATE /W4 /permissive- /utf-8)
+        target_compile_definitions(mkcoedit_server PRIVATE _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(mkcoedit_server PRIVATE -Wall -Wextra)
+    endif()
     add_executable(mkcontract_tests tests/ContractTests.cpp)
     target_link_libraries(mkcontract_tests PRIVATE mkcontract mkcontract_client)
     if(MSVC)

@@ -10,7 +10,7 @@
 # Functions: mkkit_embed_file(<target> <file> <symbol>) (cmake/EmbedFile.cmake), for the app icon PNG
 # Standalone (the kit's own tests): cmake -S . -B build/linux -G Ninja && cmake --build build/linux && ctest --test-dir build/linux
 cmake_minimum_required(VERSION 3.25)
-project(mkkit VERSION 0.9.1 LANGUAGES CXX)
+project(mkkit VERSION 0.10.1 LANGUAGES CXX)
 
 option(MKKIT_BUILD_TESTS "Build MkKit tests" ${PROJECT_IS_TOP_LEVEL})
 set(MKKIT_IMGUI_VERSION "1.92.9b")
@@ -20,6 +20,11 @@ if(NOT TARGET mkcontract)
     set(MKKIT_MKCONTRACT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../MealKit-Contract" CACHE PATH "mkcontract sources (standalone builds)")
     set(MKCONTRACT_BUILD_TESTS OFF)
     add_subdirectory(${MKKIT_MKCONTRACT_DIR} ${CMAKE_CURRENT_BINARY_DIR}/mkcontract)
+endif()
+# Projects.h reads projects through mkcontract/Project.h (0.13.0)
+get_target_property(mkkit_contract_dir mkcontract SOURCE_DIR)
+if(NOT EXISTS "${mkkit_contract_dir}/include/mkcontract/Project.h")
+    message(FATAL_ERROR "MkKit needs mkcontract 0.13.0 or later (MealKit-Contract tools/vendor.ps1)")
 endif()
 
 # STATIC for the tools; the engine takes OBJECT libraries into its own shared library (-> one copy of the language and fonts)
@@ -66,23 +71,32 @@ if(MKKIT_IMGUI_TARGET)
         include/mkkit/Palette.h
         include/mkkit/Shell.h
         include/mkkit/Status.h
+        include/mkkit/List.h
+        include/mkkit/Projects.h
+        include/mkkit/StatusBar.h
+        include/mkkit/Dialogs.h
+        src/MealKitLogo.h
         src/Style.cpp
         src/Controls.cpp
         src/Fonts.cpp
         src/Commands.cpp
         src/Palette.cpp
         src/Shell.cpp
-        src/Status.cpp)
+        src/Status.cpp
+        src/List.cpp
+        src/Projects.cpp
+        src/StatusBar.cpp
+        src/Dialogs.cpp)
     target_link_libraries(mkkit_core PUBLIC mkkit_strings ${MKKIT_IMGUI_TARGET})
 
     # Built only where linked: they need SDL (a host with its own window code links mkkit_core)
-    add_library(mkkit STATIC EXCLUDE_FROM_ALL include/mkkit/AppFrame.h include/mkkit/Caption.h src/AppFrame.cpp src/Caption.cpp)
+    add_library(mkkit STATIC EXCLUDE_FROM_ALL include/mkkit/AppFrame.h include/mkkit/Caption.h include/mkkit/Launch.h src/AppFrame.cpp src/Caption.cpp src/Launch.cpp)
     target_link_libraries(mkkit PUBLIC mkkit_core)
     if(WIN32)
         target_link_libraries(mkkit PRIVATE dwmapi)
     endif()
     # A host with another renderer has no SDL_Renderer backend
-    add_library(mkkit_sdl_app STATIC EXCLUDE_FROM_ALL include/mkkit/SdlApp.h src/SdlApp.cpp)
+    add_library(mkkit_sdl_app STATIC EXCLUDE_FROM_ALL include/mkkit/SdlApp.h include/mkkit/ProjectIcons.h src/SdlApp.cpp src/ProjectIcons.cpp)
     target_link_libraries(mkkit_sdl_app PUBLIC mkkit)
     list(APPEND mkkit_targets mkkit_core mkkit mkkit_sdl_app)
 endif()

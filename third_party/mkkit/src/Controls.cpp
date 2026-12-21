@@ -76,9 +76,15 @@ bool iconButton(const char* glyph, const char* name, const IconButton& options) 
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::GetStyleColorVec4(ImGuiCol_FrameBgHovered));
     }
+    if (options.active) {
+        ImGui::PushStyleColor(ImGuiCol_Button, gray(5));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, gray(6));
+        ImGui::PushStyleColor(ImGuiCol_Text, textStrong());
+    }
     const bool square = options.square && options.iconFont;
     const bool pressed = options.small ? ImGui::SmallButton(label.c_str())
                                        : ImGui::Button(label.c_str(), ImVec2(square ? ImGui::GetFrameHeight() : 0.0f, 0.0f));
+    if (options.active) ImGui::PopStyleColor(3);
     if (options.iconFont) ImGui::PopStyleColor(2);
     if ((options.iconFont || options.detail) && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled)) {
         if (options.detail) ImGui::SetTooltip("%s\n%s", name, options.detail);

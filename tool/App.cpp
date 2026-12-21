@@ -6,7 +6,10 @@
 #include <mkkit/Fonts.h>
 #include <mkkit/FuzzyMatch.h>
 #include <mkkit/Form.h>
+#include <mkkit/Dialogs.h>
 #include <mkkit/Language.h>
+#include <mkkit/List.h>
+#include <mkkit/StatusBar.h>
 
 #include <mkcontract/User.h>
 
@@ -41,10 +44,6 @@ constexpr const char* kIconStop = "\xEF\x9C\xAA";   // stop
 constexpr const char* kIconLaunch = "\xEF\x96\x82"; // open open in its program
 // Panel tabs (engine docs/TOOL_DESIGN.md section 2 "Panels")
 constexpr const char* kIconAudio = "\xEE\xAD\x82";     // speaker_2 Events
-constexpr const char* kIconFolder = "\xEF\x90\x98";    // folder: open a project folder
-constexpr const char* kIconSave = "\xEF\x99\xBF"; // save
-constexpr const char* kIconCancel = "\xEF\x8D\xA9"; // dismiss
-constexpr const char* kIconDiscard = "\xEF\x86\x99"; // arrow_undo don't save
 constexpr const char* kIconInspector = "\xEE\xA2\xBD"; // panel_right Event
 constexpr const char* kIconLayers = "\xEF\x93\x8B";    // layer MapLayers: Buses
 constexpr const char* kIconPreview = "\xEF\x8D\x99";   // desktop
@@ -146,16 +145,43 @@ bool App::init(const std::string& projectDir, const std::string& userDir) {
     if (!languageOverride.empty()) setLanguage(languageOverride);
     m_audio = m_mixer.init(d);
     if (!m_audio) notify(tr("No audio output device: preview is off"), true);
+    m_remember = !userDir.empty();
+    m_icons.setRenderer(renderer);
+    m_picker.icon = [this](const mkcontract::ProjectInfo& p) { return m_icons.get(p); };
+    m_picker.iconFont = iconFont;
+    m_picker.self = "MkAudio";
+    m_picker.launch = [this](const std::string& name, const std::vector<std::string>& args) {
+        std::string error;
+        if (!mkkit::launch(args, error)) notify(trf("Cannot start %s: %s", name.c_str(), error.c_str()), true);
+    };
     if (!projectDir.empty()) openProject(projectDir);
     return true;
 }
 
-void App::shutdown() { m_mixer.shutdown(); }
+void App::shutdown() {
+    m_mixer.shutdown();
+    m_icons.clear();
+}
+
+bool App::dirty() const { return !m_project.empty() && writeEvents(m_file) != m_savedText; }
+
+bool App::broken(const EventDef& e) const {
+    return e.clips.empty() || std::any_of(e.clips.begin(), e.clips.end(), [this](const ClipRef& c) { return resolveClip(c.name).empty(); });
+}
+
+void App::takePick(mkkit::ProjectPick pick) {
+    if (pick == mkkit::ProjectPick::Browse) openProjectDialog();
+    if (pick == mkkit::ProjectPick::Open) requestProject(m_picker.directory());
+}
+
+void App::requestProject(const std::string& dir) {
+    if (dirty()) m_nextProject = dir; // drawUnsavedDialog
+    else openProject(std::string(dir));
+}
 
 std::string App::title() const {
     if (m_project.empty()) return "MkAudio";
-    const bool dirty = writeEvents(m_file) != m_savedText;
-    return std::string(dirty ? "* " : "") + utf8Of(pathOf(m_project).filename()) + " - MkAudio";
+    return std::string(dirty() ? "* " : "") + utf8Of(pathOf(m_project).filename()) + " - MkAudio";
 }
 
 void App::setPendingProject(const std::string& dir) {
@@ -175,8 +201,12 @@ bool App::openProject(const std::string& dir) {
         notify(trf("Not a MealKit project (no assets folder): %s", dir.c_str()), true);
         return false;
     }
+    m_mixer.stopAll();
     m_project = utf8Of(std::filesystem::absolute(root, ec));
-    m_selected = -1;
+    mkcontract::readProject(m_project, m_info); // without mealkit.project the folder's name is shown
+    if (m_remember && m_info.valid) mkcontract::addRecentProject(m_project);
+    m_selected = m_previewFor = m_musicSelected = -1;
+    m_renaming = m_musicRenaming = m_snapRenaming = -1;
     m_history.clear();
     load();
     scanClips();
@@ -327,7 +357,7 @@ void App::frame(double dt) {
             std::lock_guard<std::mutex> lock(m_pendingMutex);
             pending.swap(m_pendingProject);
         }
-        if (!pending.empty()) openProject(pending);
+        if (!pending.empty()) requestProject(pending);
     }
     if (m_audio) m_mixer.update(dt);
     checkExternalChange();
@@ -337,11 +367,12 @@ void App::frame(double dt) {
     m_shell.frame([this](const char* query, const mkkit::Palette::Add& add) { paletteItems(query, add); });
 
     drawMenu();
+    if (!m_project.empty()) drawStatusBar(); // before the dock space: it takes its height off the work area
     const ImGuiID dock = ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
     if (m_project.empty()) {
         drawStart();
     } else {
-        if (!m_layoutDone) layoutDocks(dock);
+        if (!m_layoutDone || m_resetLayout) layoutDocks(dock);
         drawEventList();
         drawEventEditor();
         drawBuses();
@@ -352,7 +383,7 @@ void App::frame(double dt) {
         applyToMixer();
         snapshot();
     }
-    drawQuitDialog();
+    drawUnsavedDialog();
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const float gap = 12.0f * ImGui::GetStyle().FontScaleDpi;
     m_notices.drawToast(ImVec2(vp->WorkPos.x + vp->WorkSize.x - gap, vp->WorkPos.y + vp->WorkSize.y - gap), iconFont);
@@ -360,7 +391,7 @@ void App::frame(double dt) {
 
 void App::layoutDocks(unsigned dockspace) {
     m_layoutDone = true;
-    if (ImGui::DockBuilderGetNode(dockspace) && ImGui::DockBuilderGetNode(dockspace)->IsSplitNode() && ImGui::FindWindowSettingsByID(ImHashStr("###Events")))
+    if (!std::exchange(m_resetLayout, false) && ImGui::DockBuilderGetNode(dockspace) && ImGui::DockBuilderGetNode(dockspace)->IsSplitNode() && ImGui::FindWindowSettingsByID(ImHashStr("###Events")))
         return; // imgui.ini has a layout (one saved before the ### panel ids is laid out again)
     ImGui::DockBuilderRemoveNode(dockspace);
     ImGui::DockBuilderAddNode(dockspace, ImGuiDockNodeFlags_DockSpace);
@@ -421,6 +452,7 @@ void App::buildCommands(const std::string& userDir) {
         window(trn("Music"), "###Music"),
         window(trn("Mix"), "###Mix"),
         window(trn("Live"), "###Live"),
+        {.name = trn("Reset layout"), .enabled = project, .run = [this] { m_resetLayout = true; }, .section = trn("View")},
     });
 }
 
@@ -504,8 +536,11 @@ void App::drawMenu() {
         c.menuItem("Keyboard Shortcuts");
         ImGui::Separator();
         for (const char* name : {"Events", "Event", "Preview", "Buses", "Music", "Mix", "Live"}) c.menuItem(name);
+        ImGui::Separator();
+        c.menuItem("Reset layout");
         ImGui::EndMenu();
     }
+    if (!m_project.empty()) takePick(m_picker.menu(m_info, ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x));
     drawLanguageButton();
     ImGui::EndMainMenuBar();
 }
@@ -525,16 +560,33 @@ std::string App::panelTitle(const char* glyph, const char* name) const {
 
 void App::drawStart() {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.4f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::Begin("##start", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
-    ImGui::TextUnformatted(tr("MkAudio"));
-    ImGui::TextDisabled(tr("Sound events for a MealKit project (assets/sounds.events)"));
-    ImGui::Spacing();
-    ImGui::PushFont(mkkit::fonts().semibold, 0.0f); // Body Strong (TOOL_DESIGN 3.1): buttons of empty states
-    if (mkkit::actionButton(kIconFolder, tr("Open Project Folder..."), {.primary = true, .iconFont = iconFont})) openProjectDialog();
-    ImGui::PopFont();
-    ImGui::TextDisabled(tr("The MealKit editor opens this tool from Tools > MkAudio."));
+    ImGui::SetNextWindowPos(vp->WorkPos);
+    ImGui::SetNextWindowSize(vp->WorkSize);
+    if (ImGui::Begin("##startscreen", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoMove |
+                                                    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus))
+        takePick(m_picker.startScreen("MkAudio", tr("Make a game's sound events and hear them the way the game plays them. Open a project to start.")));
     ImGui::End();
+}
+
+void App::drawStatusBar() {
+    const int total = static_cast<int>(m_file.events.size());
+    const int bad = static_cast<int>(std::count_if(m_file.events.begin(), m_file.events.end(), [this](const EventDef& e) { return broken(e); }));
+    mkkit::StatusItem problems = mkkit::problemsStatus(bad, [this, total] { // the next event the game can't play
+        for (int i = 1; i <= total; ++i) {
+            const int at = (m_selected + i + total) % total;
+            if (!broken(m_file.events[static_cast<size_t>(at)])) continue;
+            m_selected = at;
+            ImGui::SetWindowFocus("###Event");
+            return;
+        }
+    });
+    problems.tooltip = tr("Events with no clip or a missing clip file. Click for the next one.");
+    mkkit::StatusItem live;
+    if (!m_live.empty())
+        live = {.text = trf("%d connected", static_cast<int>(m_live.size())), .tooltip = tr("Running games and editors of this project"),
+                .click = [] { ImGui::SetWindowFocus("###Live"); }};
+    mkkit::statusBar({mkkit::unsavedStatus(dirty() ? 1 : 0, [this] { save(); }), std::move(problems), {.text = std::string("assets/") + kEventsFile}},
+                     {std::move(live), {.text = trf("%d event(s)", total)}});
 }
 
 // ---------------------------------------------------------------- Event list
@@ -570,12 +622,18 @@ void App::drawEventList() {
     for (int i = 0; i < static_cast<int>(m_file.events.size()); ++i) {
         const EventDef& e = m_file.events[static_cast<size_t>(i)];
         if (!matches(e)) continue;
-        bool missing = false;
-        for (const ClipRef& c : e.clips) missing = missing || resolveClip(c.name).empty();
-        if (missing || e.clips.empty()) ImGui::PushStyleColor(ImGuiCol_Text, mkkit::danger());
-        if (ImGui::Selectable(e.name.c_str(), i == m_selected)) m_selected = i;
-        if (missing || e.clips.empty()) ImGui::PopStyleColor();
-        if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) {
+        ImGui::PushID(i);
+        const bool noClip = e.clips.empty(), bad = broken(e);
+        const mkkit::ListRowResult row = mkkit::listRow({.id = "event",
+                                                         .name = e.name,
+                                                         .detail = trf("%d clip(s), %s", static_cast<int>(e.clips.size()), e.bus.c_str()),
+                                                         .state = bad ? std::string(noClip ? tr("no clip") : tr("missing clip")) : std::string(),
+                                                         .stateColor = mkkit::danger(),
+                                                         .picture = {},
+                                                         .selected = i == m_selected});
+        ImGui::PopID();
+        if (row.clicked) m_selected = i;
+        if (row.opened) {
             m_selected = m_previewFor = i;
             m_param = e.paramMin;
             m_preview = m_mixer.play(e.name, {0, 0, m_distance}, {{e.param.c_str(), m_param}});
@@ -1297,27 +1355,27 @@ void App::drawLive() {
     ImGui::End();
 }
 
-void App::drawQuitDialog() {
-    if (!m_quitAsked) return;
-    const bool dirty = !m_project.empty() && writeEvents(m_file) != m_savedText;
-    if (!dirty) {
-        m_quitConfirmed = true;
+// Before a quit or another project: nothing is saved or dropped without the answer
+void App::drawUnsavedDialog() {
+    if (!m_quitAsked && m_nextProject.empty()) return;
+    const auto proceed = [this] {
+        if (m_quitAsked) m_quitConfirmed = true;
+        else openProject(std::exchange(m_nextProject, std::string()));
+    };
+    if (!dirty()) {
+        proceed();
         return;
     }
-    ImGui::OpenPopup("###unsaved");
-    if (ImGui::BeginPopupModal((std::string(tr("Unsaved changes")) + "###unsaved").c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextUnformatted(tr("Save the changes to assets/sounds.events?"));
-        if (mkkit::actionButton(kIconSave, tr("Save"), {.primary = true, .iconFont = iconFont})) {
-            if (save()) m_quitConfirmed = true;
-        }
-        ImGui::SameLine();
-        if (mkkit::actionButton(kIconDiscard, tr("Don't save"), {.iconFont = iconFont})) m_quitConfirmed = true;
-        ImGui::SameLine();
-        if (mkkit::actionButton(kIconCancel, tr("Cancel"), {.iconFont = iconFont})) {
-            m_quitAsked = false;
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::EndPopup();
+    switch (mkkit::unsavedDialog({std::string("assets/") + kEventsFile}, iconFont)) {
+    case mkkit::UnsavedAnswer::Save:
+        if (save()) proceed(); // else the notice says why, and the question stays
+        break;
+    case mkkit::UnsavedAnswer::Discard: proceed(); break;
+    case mkkit::UnsavedAnswer::Cancel:
+        m_quitAsked = false;
+        m_nextProject.clear();
+        break;
+    case mkkit::UnsavedAnswer::None: break;
     }
 }
 

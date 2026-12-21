@@ -31,6 +31,23 @@ constexpr Translation kKorean[] = {
     {"Edit", "편집"},
     {"View", "보기"},
     {"Window", "창"},
+    // Projects: start screen, project menu, "Open in"
+    {"Recent projects", "최근 프로젝트"},
+    {"Open folder...", "폴더 열기..."},
+    {"No projects yet. Make one in MealKit Manager, or open a folder.", "아직 프로젝트가 없어요. MealKit Manager에서 만들거나 폴더를 여세요."},
+    {"No project", "프로젝트 없음"},
+    {"Open in", "다른 앱에서 열기"},
+    {"MealKit Editor", "MealKit 에디터"},
+    {"This project's engine has no built editor on this computer", "이 프로젝트의 엔진에 빌드된 에디터가 이 컴퓨터에 없어요"},
+    // Status bar and unsaved work
+    {"%d unsaved", "저장 안 됨 %d개"},
+    {"Save all", "모두 저장"},
+    {"%d problem(s)", "문제 %d개"},
+    {"Unsaved changes", "저장하지 않은 변경"},
+    {"Save the changes?", "변경한 내용을 저장할까요?"},
+    {"and %d more", "외 %d개"},
+    {"Save", "저장"},
+    {"Don't save", "저장 안 함"},
 };
 
 const Strings& table() {

@@ -2,6 +2,7 @@
 
 #include <SDL3/SDL.h>
 
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
@@ -16,9 +17,34 @@ bool CommonArgs::take(int& i, int argc, char** argv) {
     else if (std::strcmp(argv[i], "--lang") == 0) lang = argv[++i];
     else if (std::strcmp(argv[i], "--select") == 0) select = argv[++i];
     else if (std::strcmp(argv[i], "--command") == 0) commands.emplace_back(argv[++i]);
+    else if (std::strcmp(argv[i], "--click") == 0 || std::strcmp(argv[i], "--press") == 0) inputs.emplace_back(argv[++i]);
     else if (std::strcmp(argv[i], "--palette") == 0) palette = argv[++i];
     else return false;
     return true;
+}
+
+void CommonArgs::sendInputs(long frame) const {
+    constexpr long kFirst = 8, kEach = 12;
+    if (frames <= 0 || frame < kFirst) return;
+    const long step = (frame - kFirst) % kEach;
+    const std::size_t index = static_cast<std::size_t>((frame - kFirst) / kEach);
+    if (index >= inputs.size()) return;
+    ImGuiIO& io = ImGui::GetIO();
+    const std::string& input = inputs[index];
+    float x = 0.0f, y = 0.0f;
+    if (std::sscanf(input.c_str(), "%f,%f", &x, &y) == 2) {
+        if (step == 0) io.AddMousePosEvent(x, y);
+        else if (step == 3 || step == 5) io.AddMouseButtonEvent(0, step == 3);
+        return;
+    }
+    if (step != 3 && step != 5) return;
+    std::string name = input;
+    if (name.rfind("Ctrl+", 0) == 0) {
+        io.AddKeyEvent(ImGuiMod_Ctrl, step == 3);
+        name.erase(0, 5);
+    }
+    for (int key = ImGuiKey_NamedKey_BEGIN; key < ImGuiKey_NamedKey_END; ++key)
+        if (name == ImGui::GetKeyName(static_cast<ImGuiKey>(key))) io.AddKeyEvent(static_cast<ImGuiKey>(key), step == 3);
 }
 
 std::string CommonArgs::userDir(const char* app) const { return frames == 0 ? prefDir(app) : std::string(); }

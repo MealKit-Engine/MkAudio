@@ -120,6 +120,7 @@ int main(int argc, char** argv) {
     mkkit::SdlAppHooks hooks;
     hooks.start = [&](const mkkit::SdlAppHost& host) {
         app.window = host.window;
+        app.renderer = host.renderer;
         app.iconFont = host.iconFont;
         app.languageOverride = common.lang;
         app.init(project, common.userDir("MealKit Audio"));

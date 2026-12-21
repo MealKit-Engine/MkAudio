@@ -75,6 +75,7 @@ int runSdlApp(const SdlAppDesc& desc, const CommonArgs& args, const SdlAppHooks&
 
         ImGui_ImplSDLRenderer3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
+        args.sendInputs(frame);
         ImGui::NewFrame();
         hooks.frame(dt);
         ImGui::Render();

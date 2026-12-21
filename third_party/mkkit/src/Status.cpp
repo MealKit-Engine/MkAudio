@@ -41,12 +41,17 @@ void jobLine(const char* name, double seconds) {
 void Notices::add(std::string text, bool failed, std::function<void()> open) {
     expire();
     if (m_notices.size() >= kMost) m_notices.erase(m_notices.begin());
-    m_notices.push_back({std::move(text), ImGui::GetTime(), failed, false, std::move(open)});
+    m_notices.push_back({std::move(text), ImGui::GetTime(), failed, false, false, std::move(open)});
+}
+
+void Notices::warn(std::string text, std::function<void()> open) {
+    add(std::move(text), false, std::move(open));
+    m_notices.back().warning = true;
 }
 
 void Notices::expire() {
     const double now = ImGui::GetTime();
-    std::erase_if(m_notices, [now](const Notice& n) { return n.closed || (!n.failed && now - n.time > kSuccessSeconds); });
+    std::erase_if(m_notices, [now](const Notice& n) { return n.closed || (!n.failed && !n.warning && now - n.time > kSuccessSeconds); });
 }
 
 bool Notices::empty() {
@@ -55,13 +60,13 @@ bool Notices::empty() {
 }
 
 void Notices::drawLine(Notice& n, bool iconFont) {
-    if (n.failed) {
+    if (n.failed || n.warning) {
         if (iconButton(kIconClose, kitText(trn("Hide")), {.iconFont = iconFont})) n.closed = true;
         ImGui::SameLine();
         if (iconButton(kIconCopy, kitText(trn("Copy")), {.iconFont = iconFont})) ImGui::SetClipboardText(n.text.c_str());
         ImGui::SameLine();
     }
-    ImGui::PushStyleColor(ImGuiCol_Text, n.failed ? danger() : good());
+    ImGui::PushStyleColor(ImGuiCol_Text, n.failed ? danger() : n.warning ? warning() : good());
     ImGui::TextUnformatted(n.text.c_str());
     ImGui::PopStyleColor();
     if (n.open && ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);

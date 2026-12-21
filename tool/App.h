@@ -3,6 +3,8 @@
 #include "mkaudio/Events.h"
 #include "mkaudio/Mixer.h"
 
+#include <mkkit/ProjectIcons.h>
+#include <mkkit/Projects.h>
 #include <mkkit/Shell.h>
 #include <mkkit/Status.h>
 #include <mkkit/UndoStack.h>
@@ -43,6 +45,7 @@ public:
     void setPendingProject(const std::string& dir);
     void select(const std::string& event); // selects the event with this name (command line --select)
     void* window = nullptr; // SDL_Window* (dialog parent)
+    SDL_Renderer* renderer = nullptr;
     bool iconFont = false;  // the icon font merged into the UI font (mkkit/Fonts.h)
     std::string languageOverride; // --lang: used instead of the suite language, which isn't followed then
 
@@ -72,6 +75,10 @@ private:
     void buildCommands(const std::string& userDir);
     void paletteItems(const char* query, const mkkit::Palette::Add& add);
     void openProjectDialog();
+    void takePick(mkkit::ProjectPick pick);      // from the start screen or the project menu
+    void requestProject(const std::string& dir); // asks about unsaved work first
+    bool dirty() const;
+    bool broken(const EventDef& e) const; // no clips, or a clip file is missing: the game plays nothing
     void newEvent();
     void duplicateEvent();
     void deleteEvent();
@@ -90,7 +97,8 @@ private:
     void drawMix();
     void drawPreview();
     void drawLive();
-    void drawQuitDialog();
+    void drawUnsavedDialog();
+    void drawStatusBar();
     void layoutDocks(unsigned dockspace);
 
     // Live connection
@@ -99,6 +107,11 @@ private:
     void reloadInGames();
 
     std::string m_project; // UTF-8
+    mkcontract::ProjectInfo m_info; // of m_project
+    mkkit::ProjectPicker m_picker;
+    mkkit::ProjectIcons m_icons;
+    bool m_remember = false;   // opened projects join the suite's recent list (not in a --frames run)
+    std::string m_nextProject; // waits for the answer about unsaved work
     EventFile m_file;
     std::string m_savedText;    // contents last read or written (edited = the current text differs)
     std::string m_appliedText;  // contents put into the preview mixer
@@ -142,7 +155,7 @@ private:
     std::string m_liveError;
 
     double m_time = 0.0;
-    bool m_layoutDone = false;
+    bool m_layoutDone = false, m_resetLayout = false;
     bool m_quitAsked = false, m_quitConfirmed = false;
     std::string m_pendingProject;
     std::mutex m_pendingMutex;

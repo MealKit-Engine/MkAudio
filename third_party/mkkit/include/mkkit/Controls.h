@@ -21,6 +21,7 @@ struct IconButton {
     bool square = true;            // work screens: as wide as high; false: as wide as its text (occasional screens)
     const char* detail = nullptr;  // a second tooltip line: the shortcut, why it is disabled, what it keeps
     const char* suffix = nullptr;  // text after the glyph (a count)
+    bool active = false;           // a toggle that is on: filled with the selection color
 };
 
 // An icon button, flat like the editor's: clear until hovered. The name is its tooltip (also while disabled) and its ID
