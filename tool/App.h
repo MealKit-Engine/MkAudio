@@ -13,7 +13,10 @@
 #include <mkcontract/Json.h>
 
 #include <cstdint>
+#include <deque>
 #include <filesystem>
+#include <future>
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -136,6 +139,30 @@ private:
     Mixer m_mixer;
     bool m_audio = false;
     Handle m_preview;
+
+    // Waveforms of clip files: read on a worker, one at a time (music takes a moment to decode), and again when the file changes
+    struct Wave {
+        std::vector<float> peaks; // kWaveBins values 0..1, empty while it is read or when it can't be
+        double seconds = 0.0;
+        std::filesystem::file_time_type time{};
+        double checked = 0.0;
+        bool queued = false, failed = false;
+    };
+    struct WaveJob {
+        std::string file;
+        std::vector<float> peaks;
+        double seconds = 0.0;
+        bool ok = false;
+    };
+    const Wave* wave(const std::string& clip); // null: no such file
+    void updateWaves();
+    void clipWave(const std::string& clip, float height); // a full width waveform; a click plays the clip alone
+    std::map<std::string, Wave> m_waves; // by resolved path
+    std::deque<std::string> m_waveQueue;
+    std::future<WaveJob> m_waveJob; // after m_mixer: it reads through the mixer, so it must end first
+    Handle m_clipSound;             // the clip played alone
+    std::string m_clipPlaying;      // its resolved path
+    double m_clipStart = 0.0;
     float m_param = 0.0f;
     float m_distance = 3.0f;
     float m_occlusion = 0.0f;
@@ -158,6 +185,7 @@ private:
     bool m_layoutDone = false, m_resetLayout = false;
     bool m_quitAsked = false, m_quitConfirmed = false;
     std::string m_pendingProject;
+    std::vector<std::string> m_audioLog; // the mixer's warnings, shown next frame
     std::mutex m_pendingMutex;
 };
 

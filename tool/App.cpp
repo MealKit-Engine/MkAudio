@@ -18,6 +18,7 @@
 #include <imgui_internal.h>
 
 #include <algorithm>
+#include <chrono>
 #include <utility>
 #include <cstring>
 #include <cmath>
@@ -33,6 +34,7 @@ using mkkit::checkbox;
 namespace {
 
 constexpr const char* kEventsFile = "sounds.events"; // relative to assets
+constexpr uint32_t kWaveBins = 1024;
 constexpr const char* kOldTable = "sounds.table";    // MealKit engine 0.5 format (loaded and migrated)
 // Glyphs from engine docs/TOOL_DESIGN.md section 2 (Fluent UI System Icons, names in comments)
 constexpr const char* kIconAdd = "\xEF\x84\x89";    // add
@@ -123,6 +125,24 @@ void attenuationPlot(float minDistance, float maxDistance, float d) {
     ImGui::Dummy(size);
 }
 
+// Loudness over time, mirrored around the middle. played (0..1): the part before it is drawn in the accent color
+void drawWave(ImDrawList& draw, ImVec2 min, ImVec2 max, const std::vector<float>& peaks, float step, float played = -1.0f) {
+    const float width = max.x - min.x, middle = (min.y + max.y) * 0.5f, half = (max.y - min.y) * 0.5f;
+    const int columns = static_cast<int>(width / step);
+    if (peaks.empty() || columns <= 0) return;
+    const ImU32 color = ImGui::GetColorU32(mkkit::gray(11)), done = ImGui::GetColorU32(mkkit::accent());
+    const size_t n = peaks.size();
+    for (int i = 0; i < columns; ++i) {
+        const size_t from = n * static_cast<size_t>(i) / static_cast<size_t>(columns);
+        const size_t to = std::max(from + 1, n * static_cast<size_t>(i + 1) / static_cast<size_t>(columns));
+        float peak = 0.0f;
+        for (size_t k = from; k < to; ++k) peak = std::max(peak, peaks[k]);
+        const float h = std::max(peak * half, 0.5f), x = min.x + static_cast<float>(i) * step;
+        draw.AddRectFilled(ImVec2(x, middle - h), ImVec2(x + std::max(step * 0.65f, 1.0f), middle + h),
+                           static_cast<float>(i) < played * static_cast<float>(columns) ? done : color);
+    }
+}
+
 bool knownBus(const EventFile& f, const std::string& name) {
     for (const char* b : kStandardBuses)
         if (name == b) return true;
@@ -139,7 +159,8 @@ bool App::init(const std::string& projectDir, const std::string& userDir) {
     buildCommands(userDir);
     Desc d;
     d.log = [this](LogLevel, const std::string& text) {
-        notify(trf("Audio: %s", text.c_str()), true);
+        std::lock_guard<std::mutex> lock(m_pendingMutex); // waveforms are read on another thread
+        m_audioLog.push_back(text);
     };
     mkkit::loadLanguage();
     if (!languageOverride.empty()) setLanguage(languageOverride);
@@ -208,6 +229,8 @@ bool App::openProject(const std::string& dir) {
     m_selected = m_previewFor = m_musicSelected = -1;
     m_renaming = m_musicRenaming = m_snapRenaming = -1;
     m_history.clear();
+    m_waves.clear();
+    m_waveQueue.clear();
     load();
     scanClips();
     refreshLive(true);
@@ -221,6 +244,70 @@ std::string App::resolveClip(const std::string& name) const {
     std::error_code ec;
     const std::filesystem::path p = pathOf(m_project) / "assets" / pathOf(name);
     return std::filesystem::is_regular_file(p, ec) ? utf8Of(p) : std::string();
+}
+
+const App::Wave* App::wave(const std::string& clip) {
+    const std::string path = resolveClip(clip);
+    if (path.empty()) return nullptr;
+    Wave& w = m_waves[path];
+    if (w.queued || (w.checked > 0.0 && m_time - w.checked < 1.0)) return &w;
+    std::error_code ec;
+    const auto time = std::filesystem::last_write_time(pathOf(path), ec);
+    if (w.checked == 0.0 || (!ec && time != w.time)) {
+        w.time = time;
+        w.queued = true;
+        m_waveQueue.push_back(path);
+    }
+    w.checked = std::max(m_time, 1e-6);
+    return &w;
+}
+
+void App::updateWaves() {
+    if (m_waveJob.valid()) {
+        if (m_waveJob.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+        WaveJob job = m_waveJob.get();
+        if (const auto it = m_waves.find(job.file); it != m_waves.end()) { // else another project was opened meanwhile
+            it->second.peaks = std::move(job.peaks);
+            it->second.seconds = job.seconds;
+            it->second.failed = !job.ok;
+            it->second.queued = false;
+        }
+    }
+    if (m_waveQueue.empty()) return;
+    std::string path = std::move(m_waveQueue.front());
+    m_waveQueue.pop_front();
+    m_waveJob = std::async(std::launch::async, [this, path = std::move(path)] {
+        WaveJob job;
+        job.file = path;
+        job.ok = m_mixer.peaks(path, kWaveBins, job.peaks, job.seconds);
+        return job;
+    });
+}
+
+void App::clipWave(const std::string& clip, float height) {
+    const Wave* w = wave(clip);
+    if (!w) return;
+    const float dpi = ImGui::GetStyle().FontScaleDpi;
+    form::label("");
+    const ImVec2 min = ImGui::GetCursorScreenPos();
+    const ImVec2 size(std::max(ImGui::GetContentRegionAvail().x, 1.0f), std::floor(height * dpi));
+    const ImVec2 max(min.x + size.x, min.y + size.y);
+    const std::string path = resolveClip(clip);
+    if (ImGui::InvisibleButton("##wave", size)) {
+        m_clipSound = m_mixer.playFile(path);
+        m_clipPlaying = path;
+        m_clipStart = m_time;
+    }
+    ImGui::SetItemTooltip("%s", w->failed ? tr("This file can't be read") : tr("Click to hear this clip alone"));
+    ImDrawList& draw = *ImGui::GetWindowDrawList();
+    draw.AddRectFilled(min, max, ImGui::GetColorU32(ImGui::IsItemHovered() ? ImGuiCol_FrameBgHovered : ImGuiCol_FrameBg), 4.0f * dpi);
+    const std::string length = w->failed ? std::string(tr("This file can't be read")) : w->peaks.empty() ? std::string() : mkkit::format("%.2f s", w->seconds);
+    const ImVec2 text = ImGui::CalcTextSize(length.c_str());
+    const float pad = 6.0f * dpi;
+    const bool playing = path == m_clipPlaying && w->seconds > 0.0 && m_time - m_clipStart < w->seconds && m_mixer.playing(m_clipSound);
+    drawWave(draw, ImVec2(min.x + pad, min.y + 3.0f * dpi), ImVec2(max.x - text.x - pad * 2.0f, max.y - 3.0f * dpi), w->peaks, 3.0f * dpi,
+             playing ? static_cast<float>((m_time - m_clipStart) / w->seconds) : -1.0f);
+    draw.AddText(ImVec2(max.x - text.x - pad, min.y + (size.y - text.y) * 0.5f), ImGui::GetColorU32(w->failed ? mkkit::danger() : mkkit::gray(11)), length.c_str());
 }
 
 void App::scanClips() {
@@ -356,11 +443,14 @@ void App::frame(double dt) {
         {
             std::lock_guard<std::mutex> lock(m_pendingMutex);
             pending.swap(m_pendingProject);
+            for (const std::string& text : m_audioLog) notify(trf("Audio: %s", text.c_str()), true);
+            m_audioLog.clear();
         }
         if (!pending.empty()) requestProject(pending);
     }
     if (m_audio) m_mixer.update(dt);
     checkExternalChange();
+    updateWaves();
     refreshLive(false);
     if (languageOverride.empty()) mkkit::followLanguage(); // MealKit Manager or another Mk tool changed the suite language
 
@@ -629,7 +719,13 @@ void App::drawEventList() {
                                                          .detail = trf("%d clip(s), %s", static_cast<int>(e.clips.size()), e.bus.c_str()),
                                                          .state = bad ? std::string(noClip ? tr("no clip") : tr("missing clip")) : std::string(),
                                                          .stateColor = mkkit::danger(),
-                                                         .picture = {},
+                                                         .picture = [&](ImDrawList& draw, ImVec2 min, float size) {
+                                                             const ImVec2 max(min.x + size, min.y + size);
+                                                             draw.AddRectFilled(min, max, ImGui::GetColorU32(mkkit::gray(3)), size * 0.14f);
+                                                             const Wave* w = noClip ? nullptr : wave(e.clips.front().name);
+                                                             const float pad = size * 0.125f;
+                                                             if (w) drawWave(draw, ImVec2(min.x + pad, min.y + pad), ImVec2(max.x - pad, max.y - pad), w->peaks, size * 0.094f);
+                                                         },
                                                          .selected = i == m_selected});
         ImGui::PopID();
         if (row.clicked) m_selected = i;
@@ -713,6 +809,7 @@ void App::drawEventEditor() {
         ImGui::EndDisabled();
         ImGui::SameLine();
         if (iconButton(kIconRemove, tr("Remove"), true)) removeAt = static_cast<int>(i);
+        clipWave(e.clips[i].name, 36.0f);
         ImGui::PopID();
     }
     if (removeAt >= 0) e.clips.erase(e.clips.begin() + removeAt);
@@ -1037,7 +1134,8 @@ void App::drawPreview() {
     std::vector<VoiceInfo> voices;
     m_mixer.voices(voices);
     for (const VoiceInfo& v : voices)
-        ImGui::Text("%s%s  %.2f  %.1f m", v.event.c_str(), v.virtualVoice ? tr(" (virtual)") : v.loop ? tr(" (loop)") : "", v.audibility, v.distance);
+        ImGui::Text("%s%s  %.2f  %.1f m", v.event[0] == '\x01' ? utf8Of(pathOf(m_clipPlaying).filename()).c_str() : v.event.c_str(), // the mixer's own event for playFile
+                    v.virtualVoice ? tr(" (virtual)") : v.loop ? tr(" (loop)") : "", v.audibility, v.distance);
     form::section(tr("Culled (newest first)"));
     const auto& culls = m_mixer.culls();
     int shown = 0;
@@ -1101,6 +1199,7 @@ void App::drawMusic() {
         else ImGui::Text("%s%s", d.stems[i].name.c_str(), i == 0 ? tr("  (always on)") : "");
         ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - ImGui::GetFrameHeight());
         if (iconButton(kIconRemove, tr("Remove"), true)) removeAt = static_cast<int>(i);
+        clipWave(d.stems[i].name, 28.0f);
         ImGui::PopID();
     }
     if (removeAt >= 0) d.stems.erase(d.stems.begin() + removeAt);

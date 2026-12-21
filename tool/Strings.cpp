@@ -196,6 +196,8 @@ constexpr mkkit::Translation kKorean[] = {
     {"No events yet.", "아직 이벤트가 없어요."},
     {"Search", "검색"},
     {"Filter", "필터"},
+    {"Click to hear this clip alone", "누르면 이 클립만 들려줘요"},
+    {"This file can't be read", "이 파일은 읽을 수 없어요"},
 };
 
 } // namespace
