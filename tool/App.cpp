@@ -51,6 +51,8 @@ constexpr const char* kIconLayers = "\xEF\x93\x8B";    // layer MapLayers: Buses
 constexpr const char* kIconPreview = "\xEF\x8D\x99";   // desktop
 constexpr const char* kIconMusic = "\xEE\xA1\x94";     // music_note_2 MusicNote
 constexpr const char* kIconVolume = "\xEE\xAD\x82";    // speaker_2 Mix
+constexpr const char* kIconLoudness = "\xEF\x93\x87"; // the Stats glyph: Loudness
+constexpr const char* kIconRefresh = "\xEF\x84\xBD";  // arrow_clockwise start over
 constexpr const char* kIconConnect = "\xEE\xA6\x99";   // plug_connected Live
 const char* const kStandardBuses[] = {"master", "music", "sfx", "ui", "voice"}; // buses the runtime creates from the start
 
@@ -231,6 +233,9 @@ bool App::openProject(const std::string& dir) {
     m_history.clear();
     m_waves.clear();
     m_waveQueue.clear();
+    m_measured.clear();
+    m_measureQueue.clear();
+    m_measuredText.clear();
     load();
     scanClips();
     refreshLive(true);
@@ -451,6 +456,7 @@ void App::frame(double dt) {
     if (m_audio) m_mixer.update(dt);
     checkExternalChange();
     updateWaves();
+    updateMeasures();
     refreshLive(false);
     if (languageOverride.empty()) mkkit::followLanguage(); // MealKit Manager or another Mk tool changed the suite language
 
@@ -458,7 +464,7 @@ void App::frame(double dt) {
 
     drawMenu();
     if (!m_project.empty()) drawStatusBar(); // before the dock space: it takes its height off the work area
-    const ImGuiID dock = ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
+    const ImGuiID dock = m_shell.dock.overViewport(0, ImGuiDockNodeFlags_PassthruCentralNode);
     if (m_project.empty()) {
         drawStart();
     } else {
@@ -468,6 +474,7 @@ void App::frame(double dt) {
         drawBuses();
         drawMusic();
         drawMix();
+        drawLoudness();
         drawPreview();
         drawLive();
         applyToMixer();
@@ -483,6 +490,8 @@ void App::layoutDocks(unsigned dockspace) {
     m_layoutDone = true;
     if (!std::exchange(m_resetLayout, false) && ImGui::DockBuilderGetNode(dockspace) && ImGui::DockBuilderGetNode(dockspace)->IsSplitNode() && ImGui::FindWindowSettingsByID(ImHashStr("###Events")))
         return; // imgui.ini has a layout (one saved before the ### panel ids is laid out again)
+    m_shell.dock.reset(); // a maximized panel goes back into the new layout
+    m_shell.dock.openAll();
     ImGui::DockBuilderRemoveNode(dockspace);
     ImGui::DockBuilderAddNode(dockspace, ImGuiDockNodeFlags_DockSpace);
     ImGui::DockBuilderSetNodeSize(dockspace, ImGui::GetMainViewport()->WorkSize);
@@ -494,6 +503,7 @@ void App::layoutDocks(unsigned dockspace) {
     ImGui::DockBuilderDockWindow("###Event", center);
     ImGui::DockBuilderDockWindow("###Music", center);
     ImGui::DockBuilderDockWindow("###Mix", center);
+    ImGui::DockBuilderDockWindow("###Loudness", center);
     ImGui::DockBuilderDockWindow("###Preview", right);
     ImGui::DockBuilderDockWindow("###Buses", rightBottom);
     ImGui::DockBuilderDockWindow("###Live", rightBottom);
@@ -503,8 +513,8 @@ void App::layoutDocks(unsigned dockspace) {
 void App::buildCommands(const std::string& userDir) {
     const auto project = [this] { return !m_project.empty(); };
     const auto event = [this] { return eventSelected(); };
-    const auto window = [project](const char* name, const char* id) {
-        return mkkit::Command{.name = name, .enabled = project, .run = [id] { ImGui::SetWindowFocus(id); }, .section = trn("View")};
+    const auto window = [this, project](const char* name) {
+        return mkkit::Command{.name = name, .enabled = project, .run = [this, name] { m_shell.dock.show(name); }, .section = trn("View")};
     };
     using namespace mkkit::keys;
     m_shell.setup(&tr, userDir, iconFont, {
@@ -529,19 +539,26 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Rescan Clips"), .enabled = project, .run = [this] { scanClips(); }, .section = trn("Edit")},
         {.name = trn("Search"), .chord = kFind, .enabled = project,
          .run = [this] {
-             ImGui::SetWindowFocus("###Events");
+             m_shell.dock.show("Events");
              m_focusFilter = true;
          },
          .section = trn("Edit"), .flags = mkkit::kWhileTyping},
         {.name = trn("Play preview"), .enabled = event, .run = [this] { playPreview(); }, .section = trn("View")},
         {.name = trn("Stop all"), .enabled = project, .run = [this] { m_mixer.stopAll(); }, .section = trn("View")},
-        window(trn("Events"), "###Events"),
-        window(trn("Event"), "###Event"),
-        window(trn("Preview"), "###Preview"),
-        window(trn("Buses"), "###Buses"),
-        window(trn("Music"), "###Music"),
-        window(trn("Mix"), "###Mix"),
-        window(trn("Live"), "###Live"),
+        {.name = trn("Measure loudness"), .enabled = [this] { return !m_project.empty() && m_measureQueue.empty(); },
+         .run = [this] {
+             m_shell.dock.show("Loudness");
+             measureAll();
+         },
+         .section = trn("View")},
+        window(trn("Events")),
+        window(trn("Event")),
+        window(trn("Preview")),
+        window(trn("Buses")),
+        window(trn("Music")),
+        window(trn("Mix")),
+        window(trn("Loudness")),
+        window(trn("Live")),
         {.name = trn("Reset layout"), .enabled = project, .run = [this] { m_resetLayout = true; }, .section = trn("View")},
     });
 }
@@ -554,7 +571,7 @@ void App::paletteItems(const char* query, const mkkit::Palette::Add& add) {
         add(name, tr("Event"),
             [this, i] {
                 m_selected = i;
-                ImGui::SetWindowFocus("###Event");
+                m_shell.dock.show("Event");
             },
             mkkit::fuzzyScore(name, query));
     }
@@ -625,8 +642,9 @@ void App::drawMenu() {
         c.menuItem("Command Palette");
         c.menuItem("Keyboard Shortcuts");
         ImGui::Separator();
-        for (const char* name : {"Events", "Event", "Preview", "Buses", "Music", "Mix", "Live"}) c.menuItem(name);
+        m_shell.panelItems({"Events", "Event", "Preview", "Buses", "Music", "Mix", "Loudness", "Live"});
         ImGui::Separator();
+        c.menuItem("Maximize Panel", m_shell.dock.maximized());
         c.menuItem("Reset layout");
         ImGui::EndMenu();
     }
@@ -666,7 +684,7 @@ void App::drawStatusBar() {
             const int at = (m_selected + i + total) % total;
             if (!broken(m_file.events[static_cast<size_t>(at)])) continue;
             m_selected = at;
-            ImGui::SetWindowFocus("###Event");
+            m_shell.dock.show("Event");
             return;
         }
     });
@@ -674,7 +692,7 @@ void App::drawStatusBar() {
     mkkit::StatusItem live;
     if (!m_live.empty())
         live = {.text = trf("%d connected", static_cast<int>(m_live.size())), .tooltip = tr("Running games and editors of this project"),
-                .click = [] { ImGui::SetWindowFocus("###Live"); }};
+                .click = [this] { m_shell.dock.show("Live"); }};
     mkkit::statusBar({mkkit::unsavedStatus(dirty() ? 1 : 0, [this] { save(); }), std::move(problems), {.text = std::string("assets/") + kEventsFile}},
                      {std::move(live), {.text = trf("%d event(s)", total)}});
 }
@@ -682,7 +700,10 @@ void App::drawStatusBar() {
 // ---------------------------------------------------------------- Event list
 
 void App::drawEventList() {
-    ImGui::Begin(panelTitle(kIconAudio, "Events").c_str());
+    m_eventsFocused = false;
+    bool* open = m_shell.dock.panel("Events"); // nullptr: closed
+    if (!open) return;
+    ImGui::Begin(panelTitle(kIconAudio, "Events").c_str(), open);
     m_eventsFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
     const auto matches = [this](const EventDef& e) { return !m_filter[0] || e.name.find(m_filter) != std::string::npos; };
     const int total = static_cast<int>(m_file.events.size());
@@ -751,7 +772,9 @@ void App::drawEventList() {
 // ---------------------------------------------------------------- Event editing
 
 void App::drawEventEditor() {
-    ImGui::Begin(panelTitle(kIconInspector, "Event").c_str());
+    bool* open = m_shell.dock.panel("Event"); // nullptr: closed
+    if (!open) return;
+    ImGui::Begin(panelTitle(kIconInspector, "Event").c_str(), open);
     if (m_selected < 0 || m_selected >= static_cast<int>(m_file.events.size())) {
         if (m_messages.empty()) {
             if (!m_file.events.empty()) mkkit::emptyState(tr("Select or add an event."));
@@ -974,7 +997,7 @@ bool busCombo(const char* label, std::string& bus, const EventFile& file, bool a
 
 // Windows added after a layout was saved (imgui.ini) open as tabs next to the Event window
 void dockWithEvent() {
-    if (const ImGuiWindow* event = ImGui::FindWindowByName("Event"); event && event->DockId) ImGui::SetNextWindowDockID(event->DockId, ImGuiCond_FirstUseEver);
+    if (const ImGuiWindow* event = ImGui::FindWindowByName("###Event"); event && event->DockId) ImGui::SetNextWindowDockID(event->DockId, ImGuiCond_FirstUseEver);
 }
 
 } // namespace
@@ -982,7 +1005,9 @@ void dockWithEvent() {
 // ---------------------------------------------------------------- Buses
 
 void App::drawBuses() {
-    ImGui::Begin(panelTitle(kIconLayers, "Buses").c_str());
+    bool* open = m_shell.dock.panel("Buses"); // nullptr: closed
+    if (!open) return;
+    ImGui::Begin(panelTitle(kIconLayers, "Buses").c_str(), open);
     std::vector<BusInfo> live;
     if (m_audio) m_mixer.buses(live);
     auto peakOf = [&](const std::string& name) {
@@ -1009,6 +1034,7 @@ void App::drawBuses() {
             std::snprintf(overlay, sizeof(overlay), "%.2f", p);
             ImGui::ProgressBar(std::min(p, 1.0f), ImVec2(-FLT_MIN, 0), overlay);
         };
+        const char* addBus = nullptr;
         for (const char* b : kStandardBuses) {
             if (std::any_of(m_file.buses.begin(), m_file.buses.end(), [&](const BusDef& d) { return d.name == b; })) continue;
             ImGui::TableNextRow();
@@ -1021,7 +1047,13 @@ void App::drawBuses() {
             ImGui::TableNextColumn();
             meter(b);
             ImGui::TableNextColumn();
-            ImGui::TextDisabled("-");
+            if (ImGui::SmallButton((std::string(tr("none...")) + "##" + b).c_str())) addBus = b;
+            ImGui::SetItemTooltip("%s", tr("Lists this bus below, to give it effects, a mix volume or a parent"));
+        }
+        if (addBus) {
+            BusDef b;
+            b.name = addBus;
+            m_file.buses.push_back(b);
         }
         for (size_t i = 0; i < m_file.buses.size(); ++i) {
             BusDef& b = m_file.buses[i];
@@ -1054,7 +1086,9 @@ void App::drawBuses() {
             ImGui::TableNextColumn();
             std::string summary = b.reverb ? "reverb" : "";
             if (!b.duckBy.empty()) summary += (summary.empty() ? "" : ", ") + std::string("ducked by ") + b.duckBy;
+            if (b.limiter) summary += (summary.empty() ? "" : ", ") + std::string("limiter");
             const BusInfo now = infoOf(b.name);
+            if (now.limiter && now.limiterGain < 0.999f) summary += mkkit::format(" (%.1f dB)", static_cast<double>(20.0f * std::log10(std::max(now.limiterGain, 1e-4f))));
             if (now.duck < 0.999f) summary += " (now " + std::to_string(static_cast<int>(now.duck * 100.0f + 0.5f)) + "%)";
             if (ImGui::SmallButton(summary.empty() ? tr("none...") : (summary + "...").c_str())) ImGui::OpenPopup("fx");
             if (ImGui::BeginPopup("fx")) {
@@ -1070,6 +1104,12 @@ void App::drawBuses() {
                     ImGui::DragFloat("##attack", &b.duckAttack, 0.005f, 0.0f, 5.0f, "%.2f s");
                     form::label(tr("Release"));
                     ImGui::DragFloat("##release", &b.duckRelease, 0.005f, 0.0f, 10.0f, "%.2f s");
+                }
+                checkbox(tr("Limiter"), &b.limiter);
+                ImGui::SetItemTooltip("%s", tr("Turns the bus down just before a peak would pass the ceiling, so many sounds at once don't distort. Best on master. Adds 5 ms."));
+                if (b.limiter) {
+                    form::label(tr("Ceiling"));
+                    form::slider("##ceiling", &b.ceiling, -12.0f, 0.0f, "%.1f dB");
                 }
                 ImGui::EndPopup();
             }
@@ -1098,7 +1138,9 @@ void App::drawBuses() {
 // ---------------------------------------------------------------- Preview
 
 void App::drawPreview() {
-    ImGui::Begin(panelTitle(kIconPreview, "Preview").c_str());
+    bool* open = m_shell.dock.panel("Preview"); // nullptr: closed
+    if (!open) return;
+    ImGui::Begin(panelTitle(kIconPreview, "Preview").c_str(), open);
     if (!m_audio) {
         ImGui::TextDisabled(tr("No audio output device."));
         ImGui::End();
@@ -1146,8 +1188,10 @@ void App::drawPreview() {
 // ---------------------------------------------------------------- Music
 
 void App::drawMusic() {
+    bool* open = m_shell.dock.panel("Music"); // nullptr: closed
+    if (!open) return;
     dockWithEvent();
-    ImGui::Begin(panelTitle(kIconMusic, "Music").c_str());
+    ImGui::Begin(panelTitle(kIconMusic, "Music").c_str(), open);
     if (iconButton(kIconAdd, tr("New music track"))) {
         MusicDef d;
         int n = 1;
@@ -1277,8 +1321,10 @@ void App::drawMusic() {
 // ---------------------------------------------------------------- Mix: snapshots, reverb preview
 
 void App::drawMix() {
+    bool* open = m_shell.dock.panel("Mix"); // nullptr: closed
+    if (!open) return;
     dockWithEvent();
-    ImGui::Begin(panelTitle(kIconVolume, "Mix").c_str());
+    ImGui::Begin(panelTitle(kIconVolume, "Mix").c_str(), open);
     form::section(tr("Snapshots"));
     int removeAt = -1;
     std::vector<SnapshotInfo> live;
@@ -1363,6 +1409,149 @@ void App::drawMix() {
     ImGui::End();
 }
 
+// ---------------------------------------------------------------- Loudness
+
+void App::measureAll() {
+    m_measured.clear();
+    m_measureQueue.clear();
+    m_measuredText = writeEvents(m_file);
+    for (const EventDef& e : m_file.events) m_measureQueue.push_back({.name = e.name, .info = {}, .error = {}});
+    for (const MusicDef& d : m_file.music) m_measureQueue.push_back({.name = d.name, .music = true, .info = {}, .error = {}});
+    std::reverse(m_measureQueue.begin(), m_measureQueue.end()); // taken from the back
+    m_measureAsked = true;
+}
+
+void App::updateMeasures() {
+    if (m_measureJob.valid()) {
+        if (m_measureJob.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+        Measured done = m_measureJob.get();
+        // A job of an earlier round (measured again, another project) isn't part of this one
+        if (!m_measureAsked && !m_measuredText.empty()) m_measured.push_back(std::move(done));
+    }
+    if (std::exchange(m_measureAsked, false)) {
+        m_measureFile = m_file;
+        resolveClips(m_measureFile, [this](const std::string& name) { return resolveClip(name); });
+    }
+    if (m_measureQueue.empty()) return;
+    Measured next = std::move(m_measureQueue.back());
+    m_measureQueue.pop_back();
+    m_measureJob = std::async(std::launch::async, [this, next = std::move(next)]() mutable {
+        next.ok = next.music ? measureMusic(m_measureFile, next.name, next.info, next.error) : measureEvent(m_measureFile, next.name, next.info, next.error);
+        return std::move(next);
+    });
+}
+
+// A level on a -60..0 dB scale: the bar in the accent color, its value at the right end, a line of text high (or a field, framed)
+static void levelBar(float value, const char* unit, bool framed) {
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const std::string text = value <= kLoudnessFloor ? std::string("-") : mkkit::format("%.1f %s", static_cast<double>(value), unit);
+    const ImVec2 min = ImGui::GetCursorScreenPos(), textSize = ImGui::CalcTextSize(text.c_str());
+    const ImVec2 size(std::max(ImGui::GetContentRegionAvail().x, 1.0f), framed ? ImGui::GetFrameHeight() : ImGui::GetTextLineHeight());
+    const float room = std::max(size.x - ImGui::CalcTextSize("-00.0 LUFS").x - style.FramePadding.x * 2.0f, 1.0f); // the number never sits on the bar
+    const float t = std::clamp((value + 60.0f) / 60.0f, 0.0f, 1.0f), rounding = framed ? style.FrameRounding : 2.0f * style.FontScaleDpi;
+    ImDrawList& draw = *ImGui::GetWindowDrawList();
+    draw.AddRectFilled(min, ImVec2(min.x + room, min.y + size.y), ImGui::GetColorU32(ImGuiCol_FrameBg), rounding);
+    if (t > 0.0f) draw.AddRectFilled(min, ImVec2(min.x + room * t, min.y + size.y), ImGui::GetColorU32(form::accent(0.6f)), rounding);
+    draw.AddText(ImVec2(min.x + size.x - textSize.x - style.FramePadding.x, min.y + (size.y - textSize.y) * 0.5f),
+                 ImGui::GetColorU32(value > 0.0f ? mkkit::danger() : style.Colors[ImGuiCol_Text]), text.c_str());
+    ImGui::Dummy(size);
+}
+
+void App::drawLoudness() {
+    bool* open = m_shell.dock.panel("Loudness"); // nullptr: closed
+    if (m_audio) m_mixer.setLoudnessMeter(open != nullptr); // measured only while someone can look
+    if (!open) return;
+    dockWithEvent();
+    ImGui::Begin(panelTitle(kIconLoudness, "Loudness").c_str(), open);
+    const auto lufs = [](float v) { return v <= kLoudnessFloor ? std::string("-") : mkkit::format("%.1f", static_cast<double>(v)); };
+    if (m_audio) {
+        form::section(tr("What plays now"));
+        const LoudnessInfo now = m_mixer.loudness();
+        const auto row = [&](const char* name, const char* tooltip, float value, const char* unit) {
+            form::label(name, tooltip);
+            levelBar(value, unit, true);
+        };
+        row(tr("Momentary"), tr("The last 400 ms"), now.momentary, "LUFS");
+        row(tr("Short-term"), tr("The last 3 seconds"), now.shortTerm, "LUFS");
+        row(tr("Integrated"), tr("Everything since the start, without the quiet parts. Platforms ask for a value here, often -23 to -16 LUFS."), now.integrated, "LUFS");
+        row(tr("True peak"), tr("The highest point of the wave, also between samples. Over 0 dB it distorts: turn on the limiter of the master bus."), now.truePeak, "dBTP");
+        form::label("");
+        if (iconButton(kIconRefresh, tr("Start over"))) m_mixer.resetLoudness();
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("%s", trf("%.0f s measured", static_cast<double>(now.seconds)).c_str());
+    }
+
+    form::section(tr("Every event and track"));
+    const size_t total = m_measured.size() + m_measureQueue.size() + (m_measureJob.valid() ? 1 : 0);
+    const bool busy = m_measureAsked || !m_measureQueue.empty() || m_measureJob.valid();
+    ImGui::BeginDisabled(busy || (m_file.events.empty() && m_file.music.empty()));
+    if (mkkit::actionButton(kIconPlay, tr("Measure loudness"), {.primary = true, .iconFont = iconFont})) measureAll();
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("%s", tr("Renders each one alone without a sound, 2D and at its default parameters, to compare how loud they are"));
+    if (busy) {
+        ImGui::SameLine();
+        ImGui::ProgressBar(total ? static_cast<float>(m_measured.size()) / static_cast<float>(total) : 0.0f, ImVec2(-FLT_MIN, 0),
+                           mkkit::format("%zu / %zu", m_measured.size(), total).c_str());
+    } else if (!m_measured.empty() && m_measuredText != writeEvents(m_file)) {
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(mkkit::warning(), "%s", tr("Edited since: measure again"));
+    }
+    if (!m_measured.empty() &&
+        ImGui::BeginTable("##loudness", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_Sortable | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn(tr("Name"), ImGuiTableColumnFlags_None, 1.2f);
+        ImGui::TableSetupColumn(tr("Loudest 400 ms"), ImGuiTableColumnFlags_DefaultSort | ImGuiTableColumnFlags_PreferSortDescending, 1.4f);
+        ImGui::TableSetupColumn(tr("Integrated"), ImGuiTableColumnFlags_PreferSortDescending, 0.7f);
+        ImGui::TableSetupColumn(tr("True peak"), ImGuiTableColumnFlags_PreferSortDescending, 0.7f);
+        ImGui::TableHeadersRow();
+        std::vector<const Measured*> rows;
+        for (const Measured& r : m_measured) rows.push_back(&r);
+        if (const ImGuiTableSortSpecs* sort = ImGui::TableGetSortSpecs(); sort && sort->SpecsCount > 0) {
+            const int column = sort->Specs[0].ColumnIndex;
+            const bool down = sort->Specs[0].SortDirection == ImGuiSortDirection_Descending;
+            const auto value = [column](const Measured& r) { return column == 1 ? r.info.maxMomentary : column == 2 ? r.info.integrated : r.info.truePeak; };
+            std::stable_sort(rows.begin(), rows.end(), [&](const Measured* a, const Measured* b) {
+                if (down) std::swap(a, b);
+                return column == 0 ? a->name < b->name : value(*a) < value(*b);
+            });
+        }
+        for (const Measured* r : rows) {
+            ImGui::PushID(r);
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            const auto event = std::find_if(m_file.events.begin(), m_file.events.end(), [&](const EventDef& e) { return !r->music && e.name == r->name; });
+            const bool selected = event != m_file.events.end() && event - m_file.events.begin() == m_selected;
+            if (ImGui::Selectable(r->name.c_str(), selected, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowDoubleClick)) {
+                const bool play = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+                if (event != m_file.events.end()) {
+                    m_selected = static_cast<int>(event - m_file.events.begin());
+                    if (play) playPreview();
+                } else if (r->music && play) {
+                    m_mixer.playMusic(r->name);
+                }
+            }
+            ImGui::SetItemTooltip("%s", r->ok ? tr("Double-click plays it") : r->error.c_str());
+            ImGui::TableNextColumn();
+            if (!r->ok) {
+                ImGui::TextColored(mkkit::danger(), "%s", tr("can't be played"));
+                ImGui::PopID();
+                continue;
+            }
+            levelBar(r->info.maxMomentary, "LUFS", false);
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(lufs(r->info.integrated).c_str());
+            ImGui::TableNextColumn();
+            if (r->info.truePeak > 0.0f) ImGui::TextColored(mkkit::danger(), "%s", lufs(r->info.truePeak).c_str());
+            else ImGui::TextUnformatted(lufs(r->info.truePeak).c_str());
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    ImGui::End();
+}
+
 // ---------------------------------------------------------------- Live connection
 
 void App::refreshLive(bool force) {
@@ -1409,7 +1598,9 @@ void App::reloadInGames() {
 }
 
 void App::drawLive() {
-    ImGui::Begin(panelTitle(kIconConnect, "Live").c_str());
+    bool* open = m_shell.dock.panel("Live"); // nullptr: closed
+    if (!open) return;
+    ImGui::Begin(panelTitle(kIconConnect, "Live").c_str(), open);
     if (m_live.empty()) {
         mkkit::emptyState(tr("No running game or editor for this project."));
         ImGui::SetItemTooltip(tr("Run a development build of the game (or the MealKit editor) for this project: it appears here. Saving updates it at once."));

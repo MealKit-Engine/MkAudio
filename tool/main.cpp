@@ -3,6 +3,8 @@
 //           [--frames N --capture <png>]
 //   MkAudio --golden --project <folder> [--update] [--event <name>]   golden render tests of the project's events without a window
 //     (<project>/tests/audio/<event>.golden, mkaudio/Golden.h): "GOLDEN ok|new|updated|FAIL <event> ...", exit code 1 on a failure
+//   MkAudio --loudness --project <folder> [--event <name>] [--max-peak <dB>]   how loud every event and music track is, without a window:
+//     "LOUDNESS <event|music> <name>: loudest <LUFS>, integrated <LUFS>, peak <dBTP>", exit code 1 if one can't be played or peaks over --max-peak
 #include "App.h"
 #include "mkaudio/Golden.h"
 
@@ -29,20 +31,58 @@ std::string utf8Of(const std::filesystem::path& p) {
     return std::string(s.begin(), s.end());
 }
 
-// Golden render tests: a missing golden file is written (new), --update rewrites all, otherwise each render is compared with its file
-int runGolden(const std::string& project, bool update, const std::string& only) {
+bool loadProject(const std::string& project, mkaudio::EventFile& file) {
     const std::filesystem::path assets = pathOf(project) / "assets";
-    mkaudio::EventFile file;
-    std::vector<mkaudio::ParseMessage> messages;
-    if (!mkaudio::loadEventFile(utf8Of(assets / "sounds.events"), file, &messages)) {
-        std::printf("GOLDEN FAIL cannot read %s\n", utf8Of(assets / "sounds.events").c_str());
-        return 1;
-    }
+    if (!mkaudio::loadEventFile(utf8Of(assets / "sounds.events"), file)) return false;
     mkaudio::resolveClips(file, [&](const std::string& name) {
         std::error_code ec;
         const std::filesystem::path p = assets / pathOf(name);
         return std::filesystem::is_regular_file(p, ec) ? utf8Of(p) : std::string();
     });
+    return true;
+}
+
+int runLoudness(const std::string& project, const std::string& only, float maxPeak) {
+    mkaudio::EventFile file;
+    if (!loadProject(project, file)) {
+        std::printf("LOUDNESS FAIL cannot read %s/assets/sounds.events\n", project.c_str());
+        return 1;
+    }
+    int failed = 0, count = 0;
+    const auto one = [&](bool music, const std::string& name) {
+        if (!only.empty() && name != only) return;
+        ++count;
+        const char* kind = music ? "music" : "event";
+        mkaudio::LoudnessInfo i;
+        std::string error;
+        if (!(music ? mkaudio::measureMusic(file, name, i, error) : mkaudio::measureEvent(file, name, i, error))) {
+            std::printf("LOUDNESS FAIL %s %s: %s\n", kind, name.c_str(), error.c_str());
+            ++failed;
+            return;
+        }
+        const bool loud = i.truePeak > maxPeak;
+        failed += loud;
+        std::printf("LOUDNESS %s%s %s: loudest %.1f LUFS, integrated %.1f LUFS, peak %.1f dBTP\n", loud ? "FAIL " : "", kind, name.c_str(),
+                    static_cast<double>(i.maxMomentary), static_cast<double>(i.integrated), static_cast<double>(i.truePeak));
+    };
+    for (const mkaudio::EventDef& e : file.events) one(false, e.name);
+    for (const mkaudio::MusicDef& d : file.music) one(true, d.name);
+    if (!only.empty() && count == 0) {
+        std::printf("LOUDNESS FAIL no event or music named %s\n", only.c_str());
+        ++failed;
+    }
+    std::printf("LOUDNESS %s: %d sound(s), %d failed\n", failed ? "FAIL" : "PASS", count, failed);
+    std::fflush(stdout);
+    return failed ? 1 : 0;
+}
+
+// Golden render tests: a missing golden file is written (new), --update rewrites all, otherwise each render is compared with its file
+int runGolden(const std::string& project, bool update, const std::string& only) {
+    mkaudio::EventFile file;
+    if (!loadProject(project, file)) {
+        std::printf("GOLDEN FAIL cannot read %s/assets/sounds.events\n", project.c_str());
+        return 1;
+    }
     const std::filesystem::path dir = pathOf(project) / "tests" / "audio";
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
@@ -95,12 +135,15 @@ int runGolden(const std::string& project, bool update, const std::string& only) 
 
 int main(int argc, char** argv) {
     std::string project, onlyEvent;
-    bool golden = false, update = false;
+    bool golden = false, update = false, loudness = false;
+    float maxPeak = 1000.0f;
     mkkit::CommonArgs common; // --frames, --capture, --lang, --select (mkkit/AppFrame.h)
     for (int i = 1; i < argc; ++i) {
         if (common.take(i, argc, argv)) continue;
         if (std::strcmp(argv[i], "--project") == 0 && i + 1 < argc) project = argv[++i];
         else if (std::strcmp(argv[i], "--golden") == 0) golden = true;
+        else if (std::strcmp(argv[i], "--loudness") == 0) loudness = true;
+        else if (std::strcmp(argv[i], "--max-peak") == 0 && i + 1 < argc) maxPeak = static_cast<float>(std::atof(argv[++i]));
         else if (std::strcmp(argv[i], "--update") == 0) update = true;
         else if (std::strcmp(argv[i], "--event") == 0 && i + 1 < argc) onlyEvent = argv[++i];
         else if (std::strcmp(argv[i], "--version") == 0) {
@@ -109,12 +152,12 @@ int main(int argc, char** argv) {
         }
     }
 
-    if (golden) {
+    if (golden || loudness) {
         if (project.empty()) {
-            std::printf("--golden needs --project <folder>\n");
+            std::printf("--%s needs --project <folder>\n", golden ? "golden" : "loudness");
             return 1;
         }
-        return runGolden(project, update, onlyEvent);
+        return golden ? runGolden(project, update, onlyEvent) : runLoudness(project, onlyEvent, maxPeak);
     }
     mkaudio::tool::App app;
     mkkit::SdlAppHooks hooks;

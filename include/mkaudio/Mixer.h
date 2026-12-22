@@ -1,5 +1,7 @@
 #pragma once
 
+#include "mkaudio/Loudness.h"
+
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -71,6 +73,8 @@ struct BusDef {
     std::string duckBy;  // while a sound plays on this bus (or its children), this bus goes down to duckVolume
     float duckVolume = 0.4f;
     float duckAttack = 0.08f, duckRelease = 0.6f; // seconds to go down / come back
+    bool limiter = false;  // keeps the bus's samples under ceiling (looks 5 ms ahead, so the bus sounds that much later). Mostly for master
+    float ceiling = -1.0f; // dBFS
 };
 
 // Snapshot: bus values applied while it's on ("snapshot <name>" in the event file). Several on at once multiply volumes and take the lowest lowpass
@@ -185,6 +189,8 @@ struct BusInfo {
     float snapshot = 1.0f; // current snapshot volume
     float lowpass = 0.0f;  // current snapshot lowpass (Hz, 0 = off)
     bool reverb = false;
+    bool limiter = false;
+    float limiterGain = 1.0f; // what the limiter turns the bus down to now (1 = nothing to do)
 };
 // A sound with a subtitle played (same keys merge into one line and extend the time)
 struct Subtitle {
@@ -255,6 +261,10 @@ public:
     MusicInfo music() const;
 
     void setListener(Vec3 position, Vec3 forward);
+    // Loudness of what goes out (master, after its limiter). Costs nothing until it is turned on; turning it on or reset starts over
+    void setLoudnessMeter(bool on);
+    void resetLoudness();
+    LoudnessInfo loudness() const; // a new value every 100 ms
     void setBusVolume(std::string_view bus, float volume);
     float busVolume(std::string_view bus) const;
     void setMuted(bool muted);

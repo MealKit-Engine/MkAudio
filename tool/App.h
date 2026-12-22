@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mkaudio/Events.h"
+#include "mkaudio/Golden.h"
 #include "mkaudio/Mixer.h"
 
 #include <mkkit/ProjectIcons.h>
@@ -99,6 +100,7 @@ private:
     void drawMusic();
     void drawMix();
     void drawPreview();
+    void drawLoudness();
     void drawLive();
     void drawUnsavedDialog();
     void drawStatusBar();
@@ -160,6 +162,20 @@ private:
     std::map<std::string, Wave> m_waves; // by resolved path
     std::deque<std::string> m_waveQueue;
     std::future<WaveJob> m_waveJob; // after m_mixer: it reads through the mixer, so it must end first
+    // Loudness panel: every event and music track rendered alone (mkaudio/Golden.h), on a worker, one at a time
+    struct Measured {
+        std::string name;
+        bool music = false, ok = false;
+        LoudnessInfo info;
+        std::string error;
+    };
+    void measureAll();
+    void updateMeasures();
+    std::vector<Measured> m_measured, m_measureQueue;
+    EventFile m_measureFile;    // with resolved clips; the worker reads it, so it only changes while no job runs
+    std::string m_measuredText; // the events as they were measured
+    bool m_measureAsked = false;
+    std::future<Measured> m_measureJob;
     Handle m_clipSound;             // the clip played alone
     std::string m_clipPlaying;      // its resolved path
     double m_clipStart = 0.0;

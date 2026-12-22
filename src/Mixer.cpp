@@ -143,7 +143,72 @@ struct Freeverb {
     }
 };
 
-// Node after each bus: lowpass (snapshots) → reverb (buses with reverb) → peak meter.
+// Peak limiter that looks ahead: each sample gets the lowest gain any sample of the next kLimiterSeconds needs, averaged over the same
+// time. An average of gains that all fit a sample fits it too, so nothing passes the ceiling and the gain has no corners.
+constexpr double kLimiterSeconds = 0.005, kLimiterRelease = 0.1;
+struct Limiter {
+    struct Need {
+        uint64_t frame;
+        float gain;
+    };
+    std::vector<float> delay;  // stereo frames waiting
+    std::vector<float> gains;  // the last gains, averaged
+    std::vector<Need> needs;   // lowest gains of the window, rising (a ring)
+    size_t size = 0, at = 0, head = 0, count = 0;
+    uint64_t frame = 0;
+    double sum = 0.0;
+    float env = 1.0f, release = 0.0f;
+    void allocate(uint32_t rate) {
+        size = std::max<size_t>(static_cast<size_t>(rate * kLimiterSeconds), 2);
+        delay.resize(size * 2);
+        gains.resize(size);
+        needs.resize(size + 1);
+        release = 1.0f - static_cast<float>(std::exp(-1.0 / (kLimiterRelease * rate)));
+        clear();
+    }
+    void clear() {
+        std::fill(delay.begin(), delay.end(), 0.0f);
+        std::fill(gains.begin(), gains.end(), 1.0f);
+        at = head = count = 0;
+        frame = 0;
+        sum = static_cast<double>(size);
+        env = 1.0f;
+    }
+    // Limits in place and returns the lowest gain used
+    float process(float* samples, ma_uint32 frames, ma_uint32 channels, float ceiling) {
+        const ma_uint32 used = std::min(channels, 2u);
+        float lowest = 1.0f;
+        for (ma_uint32 f = 0; f < frames; ++f) {
+            float* s = samples + f * channels;
+            float peak = 0.0f;
+            for (ma_uint32 c = 0; c < used; ++c) peak = std::max(peak, std::fabs(s[c]));
+            const float need = peak > ceiling ? ceiling / peak : 1.0f;
+            while (count && needs[(head + count - 1) % needs.size()].gain >= need) --count;
+            needs[(head + count++) % needs.size()] = {frame, need};
+            if (needs[head].frame + size <= frame) {
+                head = (head + 1) % needs.size();
+                --count;
+            }
+            ++frame;
+            const float hold = needs[head].gain;
+            env = hold < env ? hold : env + (hold - env) * release;
+            sum += static_cast<double>(env) - gains[at];
+            gains[at] = env;
+            for (ma_uint32 c = 0; c < used; ++c) delay[at * 2 + c] = s[c];
+            if (++at == size) {
+                at = 0;
+                sum = 0.0; // no rounding error piles up
+                for (const float g : gains) sum += g;
+            }
+            const float gain = static_cast<float>(sum / static_cast<double>(size));
+            lowest = std::min(lowest, gain);
+            for (ma_uint32 c = 0; c < used; ++c) s[c] = std::clamp(delay[at * 2 + c] * gain, -ceiling, ceiling); // the clamp only catches rounding
+        }
+        return lowest;
+    }
+};
+
+// Node after each bus: lowpass (snapshots) → reverb (buses with reverb) → limiter (buses with one) → peak meter, loudness (master).
 // The main thread writes the atomics, the audio thread keeps the rest
 struct FxNode {
     ma_node_base base;
@@ -151,6 +216,10 @@ struct FxNode {
     std::atomic<float> cutoff{0.0f}; // Hz, 0 = off
     std::atomic<bool> reverbOn{false};
     std::atomic<float> wet{0.0f}, room{0.5f}, damp{0.5f}, width{1.0f};
+    std::atomic<bool> limiterOn{false};
+    std::atomic<float> ceiling{1.0f}, limiterGain{1.0f};
+    std::atomic<bool> loudnessOn{false}, loudnessReset{false};
+    std::atomic<float> loudness[6] = {}; // LoudnessInfo's fields in order
     uint32_t rate = 48000;
     // audio thread only
     float applied = 0.0f;
@@ -158,7 +227,15 @@ struct FxNode {
     float z[2][2] = {};
     float currentWet = 0.0f;
     Freeverb verb;
+    bool limiting = false;
+    Limiter limiter;
+    LoudnessMeter meter;
 };
+
+void publishLoudness(FxNode& fx, const LoudnessInfo& i) {
+    const float values[6] = {i.momentary, i.shortTerm, i.integrated, i.maxMomentary, i.truePeak, i.seconds};
+    for (int k = 0; k < 6; ++k) fx.loudness[k].store(values[k], std::memory_order_relaxed);
+}
 
 void fxProcess(ma_node* node, const float** framesIn, ma_uint32* frameCountIn, float** framesOut, ma_uint32* frameCountOut) {
     FxNode* fx = reinterpret_cast<FxNode*>(node);
@@ -223,6 +300,23 @@ void fxProcess(ma_node* node, const float** framesIn, ma_uint32* frameCountIn, f
         }
         fx->currentWet = targetWet;
         if (targetWet == 0.0f) fx->verb.clear(); // finished fading out: an old tail doesn't come back next time
+    }
+
+    const bool limit = fx->limiterOn.load(std::memory_order_acquire);
+    if (limit) {
+        if (!fx->limiting) fx->limiter.clear();
+        const float gain = fx->limiter.process(out, frames, channels, fx->ceiling.load(std::memory_order_relaxed));
+        const float shown = fx->limiterGain.load(std::memory_order_relaxed);
+        fx->limiterGain.store(std::min(gain, shown + (1.0f - shown) * 0.05f), std::memory_order_relaxed); // comes back slowly, to be readable
+    } else if (fx->limiting) {
+        fx->limiterGain.store(1.0f, std::memory_order_relaxed);
+    }
+    fx->limiting = limit;
+
+    if (fx->loudnessOn.load(std::memory_order_acquire)) {
+        const bool reset = fx->loudnessReset.exchange(false, std::memory_order_acq_rel);
+        if (reset) fx->meter.reset(fx->rate);
+        if (fx->meter.process(out, frames, channels) || reset) publishLoudness(*fx, fx->meter.info());
     }
 
     float peak = fx->peak.load(std::memory_order_relaxed) * 0.97f; // decays slowly
@@ -434,6 +528,9 @@ struct Mixer::Impl {
             if (d.reverb && !b.fx.verb.allocated) b.fx.verb.allocate(b.fx.rate); // before reverbOn (the audio thread reads it after)
             b.reverb = d.reverb;
             b.fx.reverbOn.store(d.reverb, std::memory_order_release);
+            if (d.limiter && b.fx.limiter.size == 0) b.fx.limiter.allocate(b.fx.rate); // before limiterOn, like the reverb
+            b.fx.ceiling.store(std::pow(10.0f, std::clamp(d.ceiling, -60.0f, 0.0f) / 20.0f), std::memory_order_relaxed);
+            b.fx.limiterOn.store(d.limiter, std::memory_order_release);
             applyBusVolume(b);
             if (index == 0) continue; // master is at the top
             uint32_t parent = bus(d.parent.empty() ? "master" : d.parent);
@@ -1481,8 +1578,29 @@ void Mixer::buses(std::vector<BusInfo>& out) const {
     for (size_t i = 0; i < m->buses.size(); ++i) {
         const Bus& b = *m->buses[i];
         out.push_back({b.name, b.volume, b.fx.peak.load(std::memory_order_relaxed), b.mix, i ? m->buses[b.parent]->name : std::string(), b.duck,
-                       b.snapshot, b.lowpass, b.reverb});
+                       b.snapshot, b.lowpass, b.reverb, b.fx.limiterOn.load(std::memory_order_relaxed),
+                       b.fx.limiterGain.load(std::memory_order_relaxed)});
     }
+}
+
+void Mixer::setLoudnessMeter(bool on) {
+    if (!m->ready || on == m->buses[0]->fx.loudnessOn.load(std::memory_order_relaxed)) return;
+    if (on) resetLoudness();
+    m->buses[0]->fx.loudnessOn.store(on, std::memory_order_release);
+}
+
+void Mixer::resetLoudness() {
+    if (!m->ready) return;
+    publishLoudness(m->buses[0]->fx, {});
+    m->buses[0]->fx.loudnessReset.store(true, std::memory_order_release);
+}
+
+LoudnessInfo Mixer::loudness() const {
+    LoudnessInfo i;
+    if (!m->ready || !m->buses[0]->fx.loudnessOn.load(std::memory_order_relaxed)) return i;
+    float* const fields[6] = {&i.momentary, &i.shortTerm, &i.integrated, &i.maxMomentary, &i.truePeak, &i.seconds};
+    for (int k = 0; k < 6; ++k) *fields[k] = m->buses[0]->fx.loudness[k].load(std::memory_order_relaxed);
+    return i;
 }
 
 void Mixer::snapshots(std::vector<SnapshotInfo>& out) const {

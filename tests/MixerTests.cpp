@@ -593,7 +593,97 @@ void testSpatialStream() {
     mixer.shutdown();
 }
 
+// BS.1770 meter: a 1 kHz sine at -23 dBFS on both channels reads -23 LUFS (EBU Tech 3341 case 1) at any rate, quiet parts are gated out,
+// and the true peak finds what lies between samples
+void testLoudness() {
+    for (const uint32_t rate : {44100u, 48000u, 96000u}) {
+        mkaudio::LoudnessMeter meter(rate);
+        std::vector<float> s(rate * 2);
+        const auto fill = [&](double db, double hz, double phase) {
+            for (uint32_t i = 0; i < rate; ++i)
+                s[i * 2] = s[i * 2 + 1] = static_cast<float>(std::pow(10.0, db / 20.0) * std::sin(i * hz * 6.283185307179586 / rate + phase));
+        };
+        fill(-23.0, 1000.0, 0.0);
+        for (int i = 0; i < 5; ++i) meter.process(s.data(), rate, 2);
+        mkaudio::LoudnessInfo info = meter.info();
+        CHECK(std::fabs(info.momentary + 23.0f) < 0.1f && std::fabs(info.shortTerm + 23.0f) < 0.1f && std::fabs(info.integrated + 23.0f) < 0.1f);
+        CHECK(std::fabs(info.truePeak + 23.0f) < 0.2f && std::fabs(info.seconds - 5.0f) < 0.01f);
+        fill(-50.0, 1000.0, 0.0); // more than 10 LU under the average: gated
+        for (int i = 0; i < 5; ++i) meter.process(s.data(), rate, 2);
+        info = meter.info();
+        CHECK(std::fabs(info.integrated + 23.0f) < 0.3f && std::fabs(info.shortTerm + 50.0f) < 0.2f && std::fabs(info.maxMomentary + 23.0f) < 0.1f);
+        meter.reset(rate);
+        CHECK(meter.info().integrated == mkaudio::kLoudnessFloor && meter.info().truePeak == mkaudio::kLoudnessFloor);
+        fill(-6.0, rate / 4.0, 0.785398); // every sample is 3 dB under the wave's top
+        meter.process(s.data(), rate, 2);
+        CHECK(std::fabs(meter.info().truePeak + 6.0f) < 0.3f);
+    }
+}
+
+// Limiter: many loud sounds at once stay under the ceiling without it changing a quiet one, and the offline measures see it
+void testLimiter() {
+    const std::string file = "mkaudio_test_limiter.wav";
+    CHECK(writeWav(file, 0.5, 440.0)); // peaks at -6.2 dB
+    mkaudio::Desc desc;
+    desc.noDevice = true;
+    desc.seed = 1;
+    const auto loudest = [&](bool limiter, int copies, float* gain = nullptr, mkaudio::LoudnessInfo* loudness = nullptr) {
+        mkaudio::Mixer mixer;
+        CHECK(mixer.init(desc));
+        mkaudio::BusDef master;
+        master.name = "master";
+        master.limiter = limiter;
+        master.ceiling = -3.0f;
+        mixer.setBuses({master});
+        std::vector<mkaudio::EventDef> events;
+        for (int i = 0; i < copies; ++i) events.push_back(event(("e" + std::to_string(i)).c_str(), file));
+        mixer.setEvents(events);
+        mixer.setLoudnessMeter(loudness != nullptr);
+        for (const mkaudio::EventDef& e : events) mixer.play2D(e.name);
+        float peak = 0.0f, low = 1.0f;
+        std::vector<mkaudio::BusInfo> buses;
+        for (int i = 0; i < 36; ++i) {
+            peak = std::fmax(peak, frame(mixer));
+            mixer.buses(buses);
+            low = std::fmin(low, buses[0].limiterGain);
+        }
+        CHECK(buses[0].limiter == limiter);
+        if (gain) *gain = low;
+        if (loudness) *loudness = mixer.loudness();
+        else CHECK(mixer.loudness().seconds == 0.0f); // off: nothing measured
+        return peak;
+    };
+    const float ceiling = std::pow(10.0f, -3.0f / 20.0f);
+    float gain = 1.0f;
+    mkaudio::LoudnessInfo loudness;
+    CHECK(loudest(false, 4) > 1.5f);
+    CHECK(loudest(true, 4, &gain, &loudness) <= ceiling + 1e-5f && gain < 0.5f);
+    CHECK(loudness.seconds > 0.4f && loudness.truePeak < -2.5f && loudness.truePeak > -4.0f && loudness.maxMomentary > -12.0f);
+    const float alone = loudest(true, 1, &gain);
+    CHECK(gain == 1.0f && std::fabs(alone - loudest(false, 1)) < 1e-4f);
+
+    mkaudio::EventFile f;
+    std::vector<mkaudio::ParseMessage> messages;
+    CHECK(mkaudio::parseEvents("@format audio-events 2\n\nmixbus master\nlimiter true\nceiling -2\n", f, &messages) && messages.empty());
+    CHECK(f.buses[0].limiter && f.buses[0].ceiling == -2.0f);
+    CHECK(mkaudio::writeEvents(f).find("limiter true\nceiling -2\n") != std::string::npos);
+    f.events.push_back(event("tone", file));
+    f.events[0].stream = true;
+    mkaudio::MusicDef music;
+    music.name = "song";
+    music.stems = {{"a", file}, {"b", file}, {"c", file}};
+    f.music.push_back(music);
+    mkaudio::LoudnessInfo one, song;
+    std::string error;
+    CHECK(mkaudio::measureEvent(f, "tone", one, error) && std::fabs(one.truePeak + 6.2f) < 0.2f && one.maxMomentary > -12.0f);
+    CHECK(mkaudio::measureMusic(f, "song", song, error) && song.seconds > 29.0f && song.integrated > one.maxMomentary + 1.0f && song.truePeak < -1.7f);
+    CHECK(!mkaudio::measureEvent(f, "nope", one, error) && !mkaudio::measureMusic(f, "tone", one, error));
+    std::remove(file.c_str());
+}
+
 int main() {
+    testLoudness();
+    testLimiter();
     testGolden();
     testEventFile();
     testEventFile2();

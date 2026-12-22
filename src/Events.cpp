@@ -175,6 +175,8 @@ int setBusKey(BusDef& b, const std::string& key, const std::string& value) {
     else if (key == "duckVolume") return parseFloat(value, b.duckVolume);
     else if (key == "duckAttack") return parseFloat(value, b.duckAttack);
     else if (key == "duckRelease") return parseFloat(value, b.duckRelease);
+    else if (key == "limiter") return parseBool(value, b.limiter);
+    else if (key == "ceiling") return parseFloat(value, b.ceiling);
     else return -1;
     return 1;
 }
@@ -342,6 +344,8 @@ std::string writeEvents(const EventFile& file) {
         if (b.duckVolume != defaultBus.duckVolume) out += "duckVolume " + number(b.duckVolume) + "\n";
         if (b.duckAttack != defaultBus.duckAttack) out += "duckAttack " + number(b.duckAttack) + "\n";
         if (b.duckRelease != defaultBus.duckRelease) out += "duckRelease " + number(b.duckRelease) + "\n";
+        if (b.limiter != defaultBus.limiter) out += std::string("limiter ") + (b.limiter ? "true" : "false") + "\n";
+        if (b.ceiling != defaultBus.ceiling) out += "ceiling " + number(b.ceiling) + "\n";
     }
     static const SnapshotDef defaultSnapshot;
     for (const SnapshotDef& sn : file.snapshots) {

@@ -49,4 +49,9 @@ struct GoldenDiff {
 GoldenDiff compareEnvelopes(const Envelope& expected, const Envelope& actual, float toleranceDb = 1.5f, float floorDb = -60.0f,
                             uint32_t lengthTolerance = 3);
 
+// Loudness of one event (played like renderEnvelope) or one music track (all stems, up to 30 s), at the master bus: what the MkAudio tool's
+// Loudness panel and MkAudio --loudness show. Compare one-shots by maxMomentary, loops and music by integrated
+bool measureEvent(const EventFile& file, const std::string& event, LoudnessInfo& out, std::string& error);
+bool measureMusic(const EventFile& file, const std::string& track, LoudnessInfo& out, std::string& error);
+
 } // namespace mkaudio
