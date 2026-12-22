@@ -1,0 +1,158 @@
+#include "mkaudio/Check.h"
+
+#include "MiniaudioConfig.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <map>
+#include <set>
+
+namespace mkaudio {
+namespace {
+
+const char* const kStandard[] = {"master", "music", "sfx", "ui", "voice"};
+
+std::string text(const char* format, double a, double b = 0.0) {
+    char buffer[96];
+    std::snprintf(buffer, sizeof(buffer), format, a, b);
+    return buffer;
+}
+
+} // namespace
+
+bool readClipInfo(const std::string& file, ClipInfo& out) {
+    out = {};
+    ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, 0);
+    ma_decoder decoder;
+    if (file.empty() || ma_decoder_init_file(file.c_str(), &config, &decoder) != MA_SUCCESS) return false;
+    ma_uint64 frames = 0;
+    const bool ok = ma_decoder_get_length_in_pcm_frames(&decoder, &frames) == MA_SUCCESS && frames > 0;
+    out.sampleRate = decoder.outputSampleRate;
+    out.channels = decoder.outputChannels;
+    if (ok) {
+        out.seconds = static_cast<double>(frames) / out.sampleRate;
+        out.bytes = static_cast<uint64_t>(out.seconds * 48000.0) * out.channels * sizeof(float);
+    }
+    ma_decoder_uninit(&decoder);
+    return ok;
+}
+
+const char* issueText(Issue issue) {
+    switch (issue) {
+    case Issue::NoClips: return "nothing to play%s";
+    case Issue::MissingClip: return "the file %s is missing";
+    case Issue::UnreadableClip: return "the file %s can't be read";
+    case Issue::NoParam: return "a %s container needs a parameter";
+    case Issue::UnknownBus: return "bus %s isn't defined";
+    case Issue::DucksItself: return "it listens to %s, which is this bus or inside it";
+    case Issue::TooManyClips: return "only the first %s play";
+    case Issue::WeightsIgnored: return "clip weights do nothing in a %s container";
+    case Issue::RepeatIgnored: return "a looping sound never repeats%s";
+    case Issue::Distances: return "the silent distance isn't past the full one (%s)";
+    case Issue::LongInMemory: return "a long clip is kept in memory, stream it: %s";
+    case Issue::StemLength: return "stems have different lengths and drift apart: %s";
+    case Issue::LoopRegion: return "the loop region is outside the track: %s";
+    case Issue::LoopBars: return "the loop isn't whole bars, so switches come off the beat: %s bars";
+    case Issue::UnusedClip: return "no event or track uses it%s";
+    case Issue::Memory: return "clips in memory are over the budget: %s";
+    }
+    return "%s";
+}
+
+std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& options) {
+    std::vector<Problem> out;
+    const auto add = [&](Issue issue, bool error, const char* kind, const std::string& name, std::string detail = {}) {
+        out.push_back({issue, error, kind, name, std::move(detail)});
+    };
+    std::map<std::string, ClipInfo> infos; // by file, read once; seconds 0 = unreadable
+    const auto info = [&](const std::string& path) -> const ClipInfo& {
+        const auto [it, fresh] = infos.try_emplace(path);
+        if (fresh && !readClipInfo(path, it->second)) it->second.seconds = 0.0;
+        return it->second;
+    };
+    std::map<std::string, std::string> parents;
+    for (const char* b : kStandard) parents[b] = "master";
+    for (const BusDef& b : file.buses) parents[b.name] = b.parent.empty() ? "master" : b.parent;
+    const auto bus = [&](const char* kind, const std::string& name, const std::string& used) {
+        if (!used.empty() && !parents.count(used)) add(Issue::UnknownBus, false, kind, name, used);
+    };
+    const auto clips = [&](const char* kind, const std::string& name, const std::vector<ClipRef>& list) {
+        if (list.empty()) add(Issue::NoClips, true, kind, name);
+        for (const ClipRef& c : list) {
+            if (c.file.empty()) add(Issue::MissingClip, true, kind, name, c.name);
+            else if (info(c.file).seconds <= 0.0) add(Issue::UnreadableClip, true, kind, name, c.name);
+        }
+    };
+
+    for (const BusDef& b : file.buses) {
+        if (b.name != "master") bus("mixbus", b.name, b.parent);
+        for (const std::string* key : {&b.duckBy, &b.sidechain}) {
+            if (key->empty() || (key == &b.sidechain && !b.compressor)) continue;
+            bus("mixbus", b.name, *key);
+            std::string at = *key;
+            for (size_t i = 0; i <= parents.size() && at != b.name && at != "master" && parents.count(at); ++i) at = parents[at];
+            if (at == b.name) add(Issue::DucksItself, false, "mixbus", b.name, *key);
+        }
+    }
+    for (const SnapshotDef& s : file.snapshots)
+        for (const SnapshotBus& b : s.buses) bus("snapshot", s.name, b.bus);
+
+    for (const MusicDef& m : file.music) {
+        clips("music", m.name, m.stems);
+        bus("music", m.name, m.bus);
+        if (m.stems.size() > 8) add(Issue::TooManyClips, false, "music", m.name, "8");
+        double shortest = 0.0, longest = 0.0;
+        for (const ClipRef& c : m.stems) {
+            const double seconds = c.file.empty() ? 0.0 : info(c.file).seconds;
+            if (seconds <= 0.0) continue;
+            shortest = shortest > 0.0 ? std::min(shortest, seconds) : seconds;
+            longest = std::max(longest, seconds);
+        }
+        if (m.loop && longest - shortest > 0.005) add(Issue::StemLength, false, "music", m.name, text("%.2f s, %.2f s", shortest, longest));
+        if (!m.loop || shortest <= 0.0 || (m.loopStart == 0.0f && m.loopEnd == 0.0f)) continue;
+        const double from = static_cast<double>(m.loopStart), to = m.loopEnd > 0.0f ? static_cast<double>(m.loopEnd) : shortest;
+        if (from < 0.0 || from >= to || to > shortest + 0.005) {
+            add(Issue::LoopRegion, false, "music", m.name, text("%.2f s to %.2f s", from, to));
+            continue;
+        }
+        const double bars = (to - from) * static_cast<double>(m.bpm) / 60.0 / std::max(m.beatsPerBar, 1u);
+        if (std::fabs(bars - std::round(bars)) * 60.0 / static_cast<double>(m.bpm) * m.beatsPerBar > 0.01) add(Issue::LoopBars, false, "music", m.name, text("%.2f", bars));
+    }
+
+    std::set<std::string> inMemory;
+    uint64_t bytes = 0;
+    for (const EventDef& e : file.events) {
+        clips("event", e.name, e.clips);
+        bus("event", e.name, e.bus);
+        if ((e.container == Container::Switch || e.container == Container::Blend) && e.clips.size() > 1 && e.param.empty())
+            add(Issue::NoParam, false, "event", e.name, containerName(e.container));
+        if (e.container == Container::Blend && e.clips.size() > 4) add(Issue::TooManyClips, false, "event", e.name, "4");
+        if (e.container != Container::Random && std::any_of(e.weights.begin(), e.weights.end(), [](float w) { return w != 1.0f; }))
+            add(Issue::WeightsIgnored, false, "event", e.name, containerName(e.container));
+        if (e.loop && (e.repeatMin > 0.0f || e.repeatMax > 0.0f)) add(Issue::RepeatIgnored, false, "event", e.name);
+        if (e.spatial && e.maxDistance <= e.minDistance)
+            add(Issue::Distances, false, "event", e.name, text("%g m, %g m", static_cast<double>(e.minDistance), static_cast<double>(e.maxDistance)));
+        if (e.stream) continue;
+        for (const ClipRef& c : e.clips) {
+            if (c.file.empty()) continue;
+            const ClipInfo& i = info(c.file);
+            if (i.seconds > options.longSeconds)
+                add(Issue::LongInMemory, false, "event", e.name, c.name + text(" (%.0f s, %.1f MB)", i.seconds, static_cast<double>(i.bytes) / 1048576.0));
+            if (inMemory.insert(c.file).second) bytes += i.bytes;
+        }
+    }
+    if (options.maxClipBytes > 0 && bytes > options.maxClipBytes)
+        add(Issue::Memory, true, "", "", text("%.1f MB of %.1f MB", static_cast<double>(bytes) / 1048576.0, static_cast<double>(options.maxClipBytes) / 1048576.0));
+
+    std::set<std::string> used;
+    for (const EventDef& e : file.events)
+        for (const ClipRef& c : e.clips) used.insert(c.name);
+    for (const MusicDef& m : file.music)
+        for (const ClipRef& c : m.stems) used.insert(c.name);
+    for (const std::string& f : options.audioFiles)
+        if (!used.count(f)) add(Issue::UnusedClip, false, "clip", f);
+    return out;
+}
+
+} // namespace mkaudio

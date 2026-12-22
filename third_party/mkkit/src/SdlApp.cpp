@@ -20,7 +20,8 @@ int runSdlApp(const SdlAppDesc& desc, const CommonArgs& args, const SdlAppHooks&
         return 1;
     }
     const float scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
-    SDL_Window* window = SDL_CreateWindow(desc.title, static_cast<int>(desc.width * scale), static_cast<int>(desc.height * scale),
+    const int width = args.width > 0 ? args.width : desc.width, height = args.height > 0 ? args.height : desc.height;
+    SDL_Window* window = SDL_CreateWindow(desc.title, static_cast<int>(width * scale), static_cast<int>(height * scale),
                                           SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
     SDL_Renderer* renderer = window ? SDL_CreateRenderer(window, nullptr) : nullptr;
     if (!renderer) {

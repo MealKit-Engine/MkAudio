@@ -19,13 +19,20 @@ struct IconButton {
     bool iconFont = true;          // false (the font didn't load): the button shows its name instead of the glyph
     bool small = false;            // ImGui::SmallButton, for rows of text
     bool square = true;            // work screens: as wide as high; false: as wide as its text (occasional screens)
-    const char* detail = nullptr;  // a second tooltip line: the shortcut, why it is disabled, what it keeps
+    const char* detail = nullptr;  // tooltip lines below the name: what it does, why it is disabled, what it keeps
+    const char* shortcut = nullptr; // beside the name in the tooltip; nullptr: that of the command with this name (Commands.h)
     const char* suffix = nullptr;  // text after the glyph (a count)
     bool active = false;           // a toggle that is on: filled with the selection color
 };
 
 // An icon button, flat like the editor's: clear until hovered. The name is its tooltip (also while disabled) and its ID
 bool iconButton(const char* glyph, const char* name, const IconButton& options = {});
+
+// The tooltip of a control without words, for one that isn't an iconButton: the name with its shortcut beside it, then what
+// it does in dimmer text, wrapped. name may hold both ("name\nwhat it does")
+void nameTooltip(const char* name, const char* detail = nullptr, const char* shortcut = nullptr);
+// Where nameTooltip finds the shortcut of a name on screen; Commands::set sets it, so every icon button of a command shows its key
+void setShortcutLookup(std::string (*lookup)(const char* label));
 
 // The accent bar at the left edge of a selected row (2 px at scale): call with the row's item rect after its Selectable
 void selectionBar(const ImVec2& min, const ImVec2& max);

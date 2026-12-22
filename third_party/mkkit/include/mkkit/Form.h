@@ -2,10 +2,13 @@
 
 // Form pieces shared by the MealKit tools (engine docs/TOOL_DESIGN.md 3.2).
 // They replace the habits that make a tool read as a stock Dear ImGui window:
-//   label()   the name in a left column and the control filling the rest, so values line up ("Volume [====  0.90]",
-//             not ImGui's "[0.90] Volume" with the name after the field)
+//   label()   the name in a left column and the control beside it, so values line up ("Volume [====  0.90]",
+//             not ImGui's "[0.90] Volume" with the name after the field). A control is never wider than kValueWidth (a
+//             slider across a wide panel is hard to set), and in a very narrow panel it goes under its name
 //   slider()  a bar that fills up to the value instead of a knob drawn over the number
 //   section() a title with space above instead of ImGui's "--- Title -------" separator line
+//   foldSection() one that opens and closes, for settings most things leave alone: closed, it says what they are
+//   sameLineIfFits() a row of buttons that goes on in the next line instead of running out of the panel
 //   chip()    a pill that toggles a filter instead of a row of checkboxes
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -20,33 +23,47 @@ inline float dpi() { return ImGui::GetStyle().FontScaleDpi; }
 // Accent of TOOL_DESIGN 3.1 (Spectrum 2 blue 800/900)
 inline ImVec4 accent(float alpha = 1.0f) { return ImVec4(0x3B / 255.0f, 0x63 / 255.0f, 0xFB / 255.0f, alpha); }
 
-// Left column: under a third of the panel, 96..170 px at 100%
-inline float labelWidth() { return std::clamp(ImGui::GetContentRegionAvail().x * 0.3f, 96.0f * dpi(), 170.0f * dpi()); }
+inline constexpr float kValueWidth = 340.0f;   // widest control of a row, at 100%
+inline constexpr float kWide = 100000.0f;      // label(..., kWide): the whole panel (long text, a curve)
+inline constexpr float kStackedBelow = 190.0f; // a panel narrower than this puts the control under its name
 
-// Starts a row: the name in the left column (cut at the column edge, whole in a tooltip), then the cursor in the value column
-// with the next item as wide as what is left. Returns that width, for rows that put two controls side by side
-inline float label(const char* text, const char* tooltip = nullptr) {
+inline bool stacked() { return ImGui::GetContentRegionAvail().x < kStackedBelow * dpi(); }
+
+// Left column: a third of the panel, 104..170 px at 100% (0 where rows are stacked)
+inline float labelWidth() {
+    return stacked() ? 0.0f : std::clamp(ImGui::GetContentRegionAvail().x * 0.33f, 104.0f * dpi(), 170.0f * dpi());
+}
+
+// Starts a row: the name in the left column (ends in "..." where it doesn't fit, whole in a tooltip), then the cursor in the
+// value column with the next item as wide as what is left, up to maxWidth (at 100%). Returns that width, for rows that put two
+// controls side by side
+inline float label(const char* text, const char* tooltip = nullptr, float maxWidth = kValueWidth) {
     const ImGuiStyle& style = ImGui::GetStyle();
     const float column = labelWidth();
     const float x0 = ImGui::GetCursorPosX();
     const ImVec2 pos = ImGui::GetCursorScreenPos();
-    const float height = ImGui::GetFrameHeight();
-    const float room = column - style.ItemSpacing.x;
+    const bool above = column <= 0.0f;
+    const float height = above ? ImGui::GetTextLineHeight() : ImGui::GetFrameHeight();
+    const float room = above ? std::max(1.0f, ImGui::GetContentRegionAvail().x) : column - style.ItemSpacing.x;
     ImGui::Dummy(ImVec2(room, height));
     const char* end = ImGui::FindRenderedTextEnd(text);
     const bool cut = ImGui::CalcTextSize(text, end).x > room;
     ImDrawList* draw = ImGui::GetWindowDrawList();
-    draw->PushClipRect(pos, ImVec2(pos.x + room, pos.y + height), true);
     // Names a step dimmer than values and section titles (gray 11, the secondary text step)
-    draw->AddText(ImVec2(pos.x, pos.y + style.FramePadding.y), ImGui::GetColorU32(ImGuiCol_TextDisabled), text, end);
-    draw->PopClipRect();
+    ImGui::PushStyleColor(ImGuiCol_Text, style.Colors[ImGuiCol_TextDisabled]);
+    ImGui::RenderTextEllipsis(draw, ImVec2(pos.x, pos.y + (above ? 0.0f : style.FramePadding.y)), ImVec2(pos.x + room, pos.y + height), pos.x + room, text, end, nullptr);
+    ImGui::PopStyleColor();
     if ((cut || tooltip) && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
         if (cut && tooltip) ImGui::SetTooltip("%.*s\n%s", static_cast<int>(end - text), text, tooltip);
         else if (cut) ImGui::SetTooltip("%.*s", static_cast<int>(end - text), text);
         else ImGui::SetTooltip("%s", tooltip);
     }
-    ImGui::SameLine(x0 + column);
-    const float width = ImGui::GetContentRegionAvail().x;
+    if (above) ImGui::SetCursorPosX(x0);
+    else {
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(x0 + column); // not SameLine(x): inside a table column that counts the column's own offset twice
+    }
+    const float width = std::max(1.0f, std::min(ImGui::GetContentRegionAvail().x, maxWidth * dpi()));
     ImGui::SetNextItemWidth(width);
     return width;
 }
@@ -55,7 +72,27 @@ inline float label(const char* text, const char* tooltip = nullptr) {
 inline void labelText(const char* name, const char* value) {
     label(name);
     ImGui::AlignTextToFramePadding();
+    ImGui::PushTextWrapPos(0.0f);
     ImGui::TextDisabled("%s", value);
+    ImGui::PopTextWrapPos();
+}
+
+// Text of a row in width px: "..." at the end where it doesn't fit, whole in a tooltip. As high as a control, so buttons can follow
+inline void fitText(const char* text, float width, ImGuiCol color = ImGuiCol_Text) {
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const ImVec2 pos = ImGui::GetCursorScreenPos(), size(std::max(width, 1.0f), ImGui::GetFrameHeight());
+    ImGui::Dummy(size);
+    ImGui::PushStyleColor(ImGuiCol_Text, style.Colors[color]);
+    ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), ImVec2(pos.x, pos.y + style.FramePadding.y), ImVec2(pos.x + size.x, pos.y + size.y), pos.x + size.x, text,
+                              nullptr, nullptr);
+    ImGui::PopStyleColor();
+    if (ImGui::CalcTextSize(text).x > size.x) ImGui::SetItemTooltip("%s", text);
+}
+
+// Between two items of a row: the next one (width px wide) stays on this line, or starts the next where it would be cut off
+inline void sameLineIfFits(float width) {
+    const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x; // the cursor is at the line's start here
+    if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + width <= right) ImGui::SameLine();
 }
 
 // Section title: a step brighter and larger than the rows, space above it, no line
@@ -66,6 +103,46 @@ inline void section(const char* title) {
     ImGui::TextUnformatted(title, ImGui::FindRenderedTextEnd(title));
     ImGui::PopFont();
     ImGui::Dummy(ImVec2(0.0f, 2.0f * d));
+}
+
+// A section that opens and closes with a click on its title. Closed, it shows the summary beside the title: what the settings
+// inside are, so nothing is hidden, only quieter. open: the state until the user clicks. Returns whether to draw the rows
+inline bool foldSection(const char* title, const char* summary = nullptr, bool open = false) {
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float d = dpi();
+    if (ImGui::GetCursorPosY() > style.WindowPadding.y + ImGui::GetFrameHeight()) ImGui::Dummy(ImVec2(0.0f, 4.0f * d));
+    ImGuiStorage* storage = ImGui::GetStateStorage();
+    ImGui::PushID("fold");
+    const ImGuiID id = ImGui::GetID(title);
+    bool shown = storage->GetBool(id, open);
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x), height = ImGui::GetFrameHeight();
+    if (ImGui::InvisibleButton(title, ImVec2(width, height), ImGuiButtonFlags_EnableNav)) {
+        shown = !shown;
+        storage->SetBool(id, shown);
+    }
+    ImGui::PopID();
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const ImVec2 end(pos.x + width, pos.y + height);
+    if (ImGui::IsItemHovered()) draw->AddRectFilled(pos, end, ImGui::GetColorU32(ImGuiCol_HeaderHovered), style.FrameRounding);
+    // The title starts where section() titles do; the arrow is at the right end
+    const float arrow = ImGui::GetFontSize();
+    const float right = end.x - arrow - style.ItemSpacing.x;
+    ImGui::RenderArrow(draw, ImVec2(end.x - arrow - 2.0f * d, pos.y + (height - arrow) * 0.5f), ImGui::GetColorU32(ImGuiCol_TextDisabled),
+                       shown ? ImGuiDir_Down : ImGuiDir_Right);
+    const char* titleEnd = ImGui::FindRenderedTextEnd(title);
+    ImGui::PushFont(nullptr, style.FontSizeBase * 1.07f);
+    const float titleY = pos.y + (height - ImGui::GetFontSize()) * 0.5f;
+    ImGui::RenderTextEllipsis(draw, ImVec2(pos.x, titleY), ImVec2(right, end.y), right, title, titleEnd, nullptr);
+    const float left = pos.x + ImGui::CalcTextSize(title, titleEnd).x + style.ItemSpacing.x * 2.0f;
+    ImGui::PopFont();
+    if (!shown && summary && *summary && left < right) {
+        ImGui::PushStyleColor(ImGuiCol_Text, style.Colors[ImGuiCol_TextDisabled]);
+        ImGui::RenderTextEllipsis(draw, ImVec2(left, pos.y + style.FramePadding.y), ImVec2(right, end.y), right, summary, nullptr, nullptr);
+        ImGui::PopStyleColor();
+        if (left + ImGui::CalcTextSize(summary).x > right) ImGui::SetItemTooltip("%s", summary);
+    }
+    return shown;
 }
 
 namespace detail {
@@ -156,17 +233,18 @@ inline void endSegments() {
     draw->ChannelsMerge();
 }
 
-// A filter pill: on = accent fill, off = an outline. Returns true when clicked (the value is already flipped)
+// A filter pill: on = a gray fill and strong text, off = an outline and dim text (the accent stays with the primary button). Returns true when clicked (the value is already flipped)
 inline bool chip(const char* text, bool* on) {
     const ImGuiStyle& style = ImGui::GetStyle();
     const float height = ImGui::GetFrameHeight();
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, height * 0.5f);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(height * 0.5f, style.FramePadding.y));
-    ImGui::PushStyleColor(ImGuiCol_Button, *on ? accent() : ImVec4(0, 0, 0, 0));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, *on ? accent(0.85f) : style.Colors[ImGuiCol_FrameBgHovered]);
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, *on ? accent(0.7f) : style.Colors[ImGuiCol_FrameBgActive]);
+    ImGui::PushStyleColor(ImGuiCol_Button, *on ? style.Colors[ImGuiCol_Border] : ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, *on ? style.Colors[ImGuiCol_ScrollbarGrabHovered] : style.Colors[ImGuiCol_FrameBgHovered]);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, style.Colors[ImGuiCol_FrameBgActive]);
+    ImGui::PushStyleColor(ImGuiCol_Text, style.Colors[*on ? ImGuiCol_Text : ImGuiCol_TextDisabled]);
     const bool pressed = ImGui::Button(text);
-    ImGui::PopStyleColor(3);
+    ImGui::PopStyleColor(4);
     if (!*on) {
         const float width = std::max(1.0f, dpi());
         ImGui::GetWindowDrawList()->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), ImGui::GetColorU32(ImGuiCol_Border), height * 0.5f, 0, width);

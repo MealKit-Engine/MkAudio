@@ -38,6 +38,7 @@ bool playAlone(const EventFile& file, const std::vector<std::string>& names, uin
         error = "cannot start the mixer";
         return false;
     }
+    for (const EventDef& e : file.events) mixer.loadBank(e.bank); // all clips from memory: rendering runs faster than a stream is read
     mixer.setBuses(file.buses);
     mixer.setEvents(file.events);
     std::vector<Handle> handles;
@@ -154,6 +155,60 @@ bool measureMusic(const EventFile& file, const std::string& track, LoudnessInfo&
         return false;
     }
     return measure(alone, names, 30.0, out, error);
+}
+
+float matchedVolume(float volume, float measured, float target, float maxVolume) {
+    if (measured <= kLoudnessFloor) return volume;
+    return std::clamp(volume * std::pow(10.0f, (target - measured) / 20.0f), 0.0f, maxVolume);
+}
+
+bool renderEvent(const EventFile& file, const std::string& event, Rendered& out, std::string& error, const GoldenOptions& options) {
+    out = {};
+    const EventDef* def = findEvent(file, event, error);
+    if (!def) return false;
+    EventFile alone;
+    alone.buses = file.buses;
+    alone.events.push_back(*def);
+    alone.events[0].stream = false; // rendering runs faster than a stream is read
+    const double limit = def->loop ? std::min(options.loopSeconds, options.maxSeconds) : options.maxSeconds;
+    if (!playAlone(alone, {event}, out.sampleRate, options.seed, limit, options.tailSeconds, error, [&](const float* s, uint64_t frames, uint32_t channels) {
+            out.channels = channels;
+            out.samples.insert(out.samples.end(), s, s + frames * channels);
+        }))
+        return false;
+    size_t frames = out.samples.size() / out.channels; // without the silence at the end
+    const auto silent = [&](size_t f) {
+        for (uint32_t c = 0; c < out.channels; ++c)
+            if (std::fabs(out.samples[f * out.channels + c]) > 1e-5f) return false;
+        return true;
+    };
+    while (frames > 1 && silent(frames - 1)) --frames;
+    out.samples.resize(frames * out.channels);
+    return true;
+}
+
+std::string writeWav(const Rendered& sound) {
+    std::string out;
+    const auto put = [&](uint64_t value, int bytes) {
+        for (int i = 0; i < bytes; ++i) out += static_cast<char>((value >> (8 * i)) & 0xFF);
+    };
+    const uint64_t data = sound.samples.size() * 3;
+    out.reserve(static_cast<size_t>(data) + 45);
+    out += "RIFF";
+    put(36 + data + (data & 1), 4);
+    out += "WAVEfmt ";
+    put(16, 4);
+    put(1, 2); // PCM
+    put(sound.channels, 2);
+    put(sound.sampleRate, 4);
+    put(static_cast<uint64_t>(sound.sampleRate) * sound.channels * 3, 4);
+    put(static_cast<uint64_t>(sound.channels) * 3, 2);
+    put(24, 2);
+    out += "data";
+    put(data, 4);
+    for (const float s : sound.samples) put(static_cast<uint32_t>(std::lround(std::clamp(s, -1.0f, 1.0f) * 8388607.0f)), 3);
+    if (data & 1) out += '\0';
+    return out;
 }
 
 std::string writeEnvelope(const Envelope& envelope) {

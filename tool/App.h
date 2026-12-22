@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mkaudio/Check.h"
 #include "mkaudio/Events.h"
 #include "mkaudio/Golden.h"
 #include "mkaudio/Mixer.h"
@@ -16,6 +17,7 @@
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <functional>
 #include <future>
 #include <map>
 #include <mutex>
@@ -55,7 +57,7 @@ public:
 
 private:
     // Flat square icon button with its name in the tooltip (engine docs/TOOL_DESIGN.md section 1); the name as the label without the icon font
-    bool iconButton(const char* glyph, const char* name, bool small = false);
+    bool iconButton(const char* glyph, const char* name, bool small = false, const char* about = nullptr, bool active = false); // about: what it does, or why it is off
     // Language icon at the right end of the menu bar: the languages by their own names (engine docs/TOOL_DESIGN.md section 4 "Language")
     void drawLanguageButton();
     // Panel tab title "glyph  Name###Name" (engine docs/TOOL_DESIGN.md section 1 "Panel tabs"): the id after ### stays the same in every
@@ -67,7 +69,7 @@ private:
     std::string eventsPath() const;
     std::string resolveClip(const std::string& name) const;
     void scanClips();
-    bool load();
+    bool load(bool say = false); // say: a notice when it went well
     bool save();
     void importTable();
     void checkExternalChange();
@@ -87,7 +89,6 @@ private:
     void duplicateEvent();
     void deleteEvent();
     bool eventSelected() const;
-    void playPreview();
     mkkit::Shell m_shell;
     bool m_eventsFocused = false; // Delete removes the selected event only from the list
 
@@ -96,11 +97,16 @@ private:
     void drawStart();
     void drawEventList();
     void drawEventEditor();
+    void drawEventSound(EventDef& e);
+    void drawEventRules(EventDef& e);
+    std::string clipCombo(const char* id, const char* preview);
     void drawBuses();
     void drawMusic();
     void drawMix();
     void drawPreview();
     void drawLoudness();
+    void drawProfiler();
+    void drawProblems();
     void drawLive();
     void drawUnsavedDialog();
     void drawStatusBar();
@@ -108,7 +114,7 @@ private:
 
     // Live connection
     void refreshLive(bool force);
-    void playInGame(const EventDef& e);
+    void playInGame(); // the selected event; saves first, since the game hears the saved file
     void reloadInGames();
 
     std::string m_project; // UTF-8
@@ -140,7 +146,38 @@ private:
 
     Mixer m_mixer;
     bool m_audio = false;
-    Handle m_preview;
+
+    // Transport (Transport.cpp): what plays on the sound deck (the selected event, or one clip alone) and on the music deck
+    enum class DeckKind : uint8_t { None, Event, Clip, Music };
+    struct Deck {
+        DeckKind kind = DeckKind::None;
+        std::string name;    // event, path of the clip, or track
+        Handle handle;       // not for music
+        uint32_t clip = 0;   // of the event
+        double start = 0.0;  // play begins here (seconds)
+        double at = 0.0;     // the playhead
+        double began = 0.0;  // m_time of the start
+        bool active = false; // playing or paused
+        bool paused = false, waiting = false;
+    };
+    Deck m_sound, m_music;
+    bool m_loop = false;
+    int m_soundFor = -1;         // the event m_sound is about
+    bool m_musicFocused = false; // the play shortcut is about the music
+    void updateDecks();
+    void playEvent(double from);
+    void playClip(const std::string& path, double from);
+    void playMusic(const std::string& name, double from);
+    void toggleSound();
+    void toggleMusic(const std::string& name);
+    void togglePlay();
+    void playFromStart();
+    void sayLine();
+    void stopAll();
+    void seekDeck(Deck& deck, double seconds);
+    void setLoop(bool on);
+    bool endless(const std::string& event) const;
+    bool transport(const Deck& deck, bool enabled, double length);
 
     // Waveforms of clip files: read on a worker, one at a time (music takes a moment to decode), and again when the file changes
     struct Wave {
@@ -157,8 +194,14 @@ private:
         bool ok = false;
     };
     const Wave* wave(const std::string& clip); // null: no such file
+    const Wave* waveOf(const std::string& path);
     void updateWaves();
-    void clipWave(const std::string& clip, float height); // a full width waveform; a click plays the clip alone
+    enum class WavePick : uint8_t { None, Pressed, Dragged, Released };
+    WavePick waveStrip(const Wave* w, float height, double at, double start, double& seconds);
+    void waveMenu(const std::function<void()>& fromStart, bool loop = true);
+    // The waveform of a clip: a press plays it alone from there, a drag moves it. index: its place in the selected event, -1: not in it
+    void clipWave(const std::string& clip, float height, int index = -1);
+    bool clipButton(const std::string& clip); // true: it started
     std::map<std::string, Wave> m_waves; // by resolved path
     std::deque<std::string> m_waveQueue;
     std::future<WaveJob> m_waveJob; // after m_mixer: it reads through the mixer, so it must end first
@@ -170,15 +213,45 @@ private:
         std::string error;
     };
     void measureAll();
+    void matchLoudness(const Measured* only); // nullptr: every event
+    float m_matchTarget = -18.0f;             // LUFS
     void updateMeasures();
     std::vector<Measured> m_measured, m_measureQueue;
     EventFile m_measureFile;    // with resolved clips; the worker reads it, so it only changes while no job runs
     std::string m_measuredText; // the events as they were measured
     bool m_measureAsked = false;
     std::future<Measured> m_measureJob;
-    Handle m_clipSound;             // the clip played alone
-    std::string m_clipPlaying;      // its resolved path
-    double m_clipStart = 0.0;
+    // Problems panel (Panels.cpp): mkaudio/Check.h on a worker, since it opens every clip
+    struct CheckJob {
+        std::string text; // the events as they were checked
+        std::vector<Problem> problems;
+    };
+    void checkProblems();
+    void updateProblems();
+    void goTo(const Problem& p);
+    std::vector<Problem> m_problems;
+    std::string m_checkedText;
+    bool m_checkAsked = false;
+    std::future<CheckJob> m_checkJob;
+    // Profiler panel (Panels.cpp): the last 30 seconds of the preview or of the running game
+    struct Sample {
+        struct Row {
+            uint16_t name = 0; // in m_sampleNames
+            uint8_t mixed = 0, silent = 0;
+        };
+        double time = 0.0;
+        uint32_t mixed = 0, silent = 0;
+        float ms = 0.0f, peak = 0.0f;
+        std::vector<Row> rows;
+    };
+    void sampleProfile();
+    std::deque<Sample> m_samples;
+    std::vector<std::string> m_sampleNames;
+    bool m_profiling = false, m_profileGame = false, m_profilePaused = false, m_liveFresh = false;
+    // Export Event to WAV
+    void exportDialog();
+    void exportWav(const std::string& path);
+    std::string m_exportEvent, m_pendingExport; // the path comes from another thread (m_pendingMutex)
     float m_param = 0.0f;
     float m_distance = 3.0f;
     float m_occlusion = 0.0f;

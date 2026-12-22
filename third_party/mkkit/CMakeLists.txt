@@ -10,7 +10,7 @@
 # Functions: mkkit_embed_file(<target> <file> <symbol>) (cmake/EmbedFile.cmake), for the app icon PNG
 # Standalone (the kit's own tests): cmake -S . -B build/linux -G Ninja && cmake --build build/linux && ctest --test-dir build/linux
 cmake_minimum_required(VERSION 3.25)
-project(mkkit VERSION 0.11.0 LANGUAGES CXX)
+project(mkkit VERSION 0.12.0 LANGUAGES CXX)
 
 option(MKKIT_BUILD_TESTS "Build MkKit tests" ${PROJECT_IS_TOP_LEVEL})
 set(MKKIT_IMGUI_VERSION "1.92.9b")
@@ -126,14 +126,27 @@ if(MKKIT_BUILD_TESTS)
     # The fonts need Dear ImGui: a sibling tool's copy (its core sources only, no window)
     set(MKKIT_TEST_IMGUI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../MkAudio/third_party/imgui" CACHE PATH "Dear ImGui sources for the font test")
     if(EXISTS "${MKKIT_TEST_IMGUI_DIR}/imgui.cpp")
-        add_executable(mkkit_font_tests tests/FontTests.cpp src/Fonts.cpp ${MKKIT_TEST_IMGUI_DIR}/imgui.cpp
+        add_executable(mkkit_font_tests tests/FontTests.cpp src/Fonts.cpp src/Controls.cpp src/Style.cpp ${MKKIT_TEST_IMGUI_DIR}/imgui.cpp
             ${MKKIT_TEST_IMGUI_DIR}/imgui_draw.cpp ${MKKIT_TEST_IMGUI_DIR}/imgui_tables.cpp ${MKKIT_TEST_IMGUI_DIR}/imgui_widgets.cpp)
         target_include_directories(mkkit_font_tests PRIVATE include ${MKKIT_TEST_IMGUI_DIR})
-        target_compile_features(mkkit_font_tests PRIVATE cxx_std_20)
+        target_link_libraries(mkkit_font_tests PRIVATE mkkit_strings)
+        target_compile_definitions(mkkit_font_tests PRIVATE
+            MKKIT_TEST_ICON_FONT="${MKKIT_TEST_IMGUI_DIR}/../fluent-icons/FluentSystemIcons-Regular.ttf")
         if(MSVC)
             target_compile_options(mkkit_font_tests PRIVATE /utf-8)
+            target_compile_definitions(mkkit_font_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
         endif()
         add_test(NAME mkkit_font_tests COMMAND mkkit_font_tests)
+
+        # Form rows (Form.h) in wide and narrow panels, no window
+        add_executable(mkkit_form_tests tests/FormTests.cpp ${MKKIT_TEST_IMGUI_DIR}/imgui.cpp
+            ${MKKIT_TEST_IMGUI_DIR}/imgui_draw.cpp ${MKKIT_TEST_IMGUI_DIR}/imgui_tables.cpp ${MKKIT_TEST_IMGUI_DIR}/imgui_widgets.cpp)
+        target_include_directories(mkkit_form_tests PRIVATE include ${MKKIT_TEST_IMGUI_DIR})
+        target_compile_features(mkkit_form_tests PRIVATE cxx_std_20)
+        if(MSVC)
+            target_compile_options(mkkit_form_tests PRIVATE /utf-8)
+        endif()
+        add_test(NAME mkkit_form_tests COMMAND mkkit_form_tests)
 
         # Maximizing a panel (Dock.h) with simulated mouse and keys, no window
         add_executable(mkkit_dock_tests tests/DockTests.cpp src/Dock.cpp src/Shell.cpp src/Commands.cpp src/Palette.cpp src/Controls.cpp

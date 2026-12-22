@@ -1,13 +1,16 @@
 // mkaudio tests: mixes without a device (Desc::noDevice) and pulls output with render(). Clips are WAV files made by the test.
 #include "mkaudio/Capture.h"
+#include "mkaudio/Check.h"
 #include "mkaudio/Events.h"
 #include "mkaudio/Golden.h"
 #include "mkaudio/Mixer.h"
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -681,7 +684,553 @@ void testLimiter() {
     std::remove(file.c_str());
 }
 
+// ---------------------------------------------------------------- 0.7
+
+// Renders seconds with 60 updates a second and returns the left channel. each runs before every update
+template <class Each>
+std::vector<float> renderLeft(mkaudio::Mixer& mixer, double seconds, Each&& each) {
+    std::vector<float> left, out(800 * 2);
+    for (int i = 0; i < static_cast<int>(seconds * 60.0 + 0.5); ++i) {
+        each(i);
+        mixer.update(1.0 / 60.0);
+        const uint64_t got = mixer.render(out.data(), 800);
+        for (uint64_t f = 0; f < got; ++f) left.push_back(out[f * 2]);
+    }
+    return left;
+}
+std::vector<float> renderLeft(mkaudio::Mixer& mixer, double seconds) {
+    return renderLeft(mixer, seconds, [](int) {});
+}
+float peakOf(const std::vector<float>& s, double from, double to) {
+    float peak = 0.0f;
+    for (size_t i = static_cast<size_t>(from * 48000.0); i < s.size() && i < static_cast<size_t>(to * 48000.0); ++i) peak = std::fmax(peak, std::fabs(s[i]));
+    return peak;
+}
+double hzOf(const std::vector<float>& s, double from, double to) { // rising zero crossings
+    size_t first = 0, last = 0;
+    int count = -1;
+    for (size_t i = static_cast<size_t>(from * 48000.0) + 1; i < s.size() && i < static_cast<size_t>(to * 48000.0); ++i)
+        if (s[i - 1] < 0.0f && s[i] >= 0.0f) {
+            if (++count == 0) first = i;
+            last = i;
+        }
+    return count > 0 ? count * 48000.0 / static_cast<double>(last - first) : 0.0;
+}
+bool closeTo(double a, double b, double tolerance) { return std::fabs(a - b) <= tolerance; }
+
+struct Quiet { // a mixer without a device that keeps its log
+    std::vector<std::string> log;
+    mkaudio::Mixer mixer;
+    explicit Quiet(uint64_t budget = 0) {
+        mkaudio::Desc desc;
+        desc.noDevice = true;
+        desc.seed = 5;
+        desc.clipBudgetBytes = budget;
+        desc.log = [this](mkaudio::LogLevel, const std::string& text) { log.push_back(text); };
+        CHECK(mixer.init(desc));
+    }
+};
+
+void testEventFile3() {
+    const char* text = "@format audio-events 2\n\nmixbus sfx\ncompressor true\nsidechain voice\nhighpass 80\neqLow -3\neqMidHz 800\ncompRatio 8\nechoTime 0.25\n\n"
+                       "music song\nstems a.ogg\nloopStart 4\nloopEnd 12.5\n\n"
+                       "event birds\nclips a.wav b.wav\nweights 2 0.5\ndelay 0.1\ndelayRandom 0.2\nfadeIn 0.3\nfadeOut 0.4\nrepeatMin 2\nrepeatMax 5\n"
+                       "falloff inverse\ndoppler 1\nbank forest\nlineWait 3\n\nevent steps\nclips a.wav\ncontainer sequence\nweights 1 x\nfalloff round\n";
+    mkaudio::EventFile f;
+    std::vector<mkaudio::ParseMessage> messages;
+    CHECK(mkaudio::parseEvents(text, f, &messages));
+    CHECK(messages.size() == 2 && messages[0].error && messages[1].error); // "weights 1 x", "falloff round"
+    const mkaudio::BusDef& b = f.buses[0];
+    CHECK(b.compressor && b.sidechain == "voice" && b.highpass == 80.0f && b.eqLow == -3.0f && b.eqMidHz == 800.0f && b.compRatio == 8.0f && b.echoTime == 0.25f);
+    CHECK(f.music[0].loopStart == 4.0f && f.music[0].loopEnd == 12.5f);
+    const mkaudio::EventDef& e = f.events[0];
+    CHECK(e.weights == std::vector<float>({2.0f, 0.5f}) && e.delay == 0.1f && e.delayRandom == 0.2f && e.fadeIn == 0.3f && e.fadeOut == 0.4f);
+    CHECK(e.repeatMin == 2.0f && e.repeatMax == 5.0f && e.falloff == mkaudio::Falloff::Inverse && e.doppler == 1.0f && e.bank == "forest" && e.lineWait == 3.0f);
+    CHECK(f.events[1].container == mkaudio::Container::Sequence && f.events[1].weights.empty() && f.events[1].falloff == mkaudio::Falloff::Linear);
+    const std::string written = mkaudio::writeEvents(f);
+    mkaudio::EventFile back;
+    messages.clear();
+    CHECK(mkaudio::parseEvents(written, back, &messages) && messages.empty() && mkaudio::writeEvents(back) == written);
+    CHECK(back.events[0].weights == e.weights && back.buses[0].sidechain == "voice" && back.music[0].loopEnd == 12.5f);
+}
+
+void testContainersAndTiming() {
+    const std::string files[3] = {"mkaudio_t_200.wav", "mkaudio_t_400.wav", "mkaudio_t_800.wav"};
+    for (int i = 0; i < 3; ++i) CHECK(writeWav(files[i], 0.2, 200.0 * (1 << i)));
+    Quiet q;
+    mkaudio::EventDef e = event("steps", files[0]);
+    e.clips.push_back({"b", files[1]});
+    e.clips.push_back({"c", files[2]});
+    e.container = mkaudio::Container::Sequence;
+    mkaudio::EventDef only = e, never = e;
+    only.name = "only";
+    only.container = never.container = mkaudio::Container::Random;
+    only.weights = {0.0f, 1.0f, 0.0f};
+    never.name = "never";
+    never.weights = {1.0f, 0.0f}; // the third has no number: 1
+    mkaudio::EventDef late = event("late", files[1]);
+    late.delay = 0.1f;
+    late.fadeIn = 0.1f;
+    mkaudio::EventDef hum = event("hum", files[1]);
+    hum.loop = true;
+    hum.fadeOut = 0.2f;
+    mkaudio::EventDef birds = event("birds", files[0]);
+    birds.clips.push_back({"b", files[2]});
+    birds.repeatMin = birds.repeatMax = 0.3f;
+    q.mixer.setEvents({e, only, never, late, hum, birds});
+
+    const auto hz = [&](const char* name) {
+        q.mixer.play2D(name);
+        return hzOf(renderLeft(q.mixer, 0.3), 0.02, 0.15);
+    };
+    for (const double expected : {200.0, 400.0, 800.0, 200.0}) CHECK(closeTo(hz("steps"), expected, 8.0));
+    int other = 0;
+    for (int i = 0; i < 8; ++i) {
+        CHECK(closeTo(hz("only"), 400.0, 8.0));
+        other += closeTo(hz("never"), 400.0, 8.0) ? 1 : 0;
+    }
+    CHECK(other == 0);
+
+    q.mixer.play2D("late");
+    std::vector<float> s = renderLeft(q.mixer, 0.4);
+    CHECK(peakOf(s, 0.0, 0.099) < 0.001f && peakOf(s, 0.1, 0.125) > 0.02f && peakOf(s, 0.1, 0.125) < 0.2f && peakOf(s, 0.21, 0.28) > 0.45f);
+
+    const mkaudio::Handle h = q.mixer.play2D("hum");
+    renderLeft(q.mixer, 0.3);
+    q.mixer.stop(h); // no fade asked for: the event's
+    s = renderLeft(q.mixer, 0.3);
+    CHECK(peakOf(s, 0.08, 0.12) > 0.1f && peakOf(s, 0.08, 0.12) < 0.4f && peakOf(s, 0.25, 0.3) < 0.001f && !q.mixer.playing(h));
+
+    const mkaudio::Handle bird = q.mixer.play2D("birds");
+    s = renderLeft(q.mixer, 2.4); // 0.2 s of sound, 0.3 s of silence
+    int bursts = 0;
+    bool on = false;
+    for (double t = 0.0; t < 2.4; t += 0.02) {
+        const bool now = peakOf(s, t, t + 0.02) > 0.05f;
+        bursts += now && !on;
+        on = now;
+    }
+    CHECK(bursts >= 4 && bursts <= 5 && q.mixer.playing(bird));
+    std::vector<mkaudio::VoiceInfo> voices;
+    bool waited = false;
+    renderLeft(q.mixer, 0.6, [&](int) {
+        q.mixer.voices(voices);
+        waited = waited || (voices.size() == 1 && voices[0].waiting);
+    });
+    CHECK(waited);
+    q.mixer.stop(bird);
+    renderLeft(q.mixer, 0.1);
+    CHECK(peakOf(renderLeft(q.mixer, 1.0), 0.0, 1.0) < 0.001f && !q.mixer.playing(bird));
+    for (const std::string& f : files) std::remove(f.c_str());
+}
+
+void testDistance() {
+    using mkaudio::Falloff;
+    for (const Falloff f : {Falloff::Linear, Falloff::Inverse, Falloff::Squared}) {
+        CHECK(mkaudio::attenuation(f, 2.0f, 40.0f, 1.0f) == 1.0f && mkaudio::attenuation(f, 2.0f, 40.0f, 2.0f) == 1.0f);
+        CHECK(mkaudio::attenuation(f, 2.0f, 40.0f, 40.0f) == 0.0f && mkaudio::attenuation(f, 2.0f, 40.0f, 90.0f) == 0.0f);
+        for (float d = 2.0f; d < 40.0f; d += 1.0f) CHECK(mkaudio::attenuation(f, 2.0f, 40.0f, d) >= mkaudio::attenuation(f, 2.0f, 40.0f, d + 1.0f));
+    }
+    const std::string file = "mkaudio_t_far.wav";
+    CHECK(writeWav(file, 1.5, 500.0));
+    const auto make = [&](const char* name, Falloff falloff, float doppler) {
+        mkaudio::EventDef e = event(name, file);
+        e.spatial = true;
+        e.minDistance = 2.0f;
+        e.maxDistance = 42.0f;
+        e.falloff = falloff;
+        e.doppler = doppler;
+        e.occlusionLowpass = 0.0f;
+        return e;
+    };
+    const auto played = [&](const mkaudio::EventDef& e, float z, float speed, bool flat = false, float listener = 0.0f) {
+        Quiet q;
+        q.mixer.setEvents({e});
+        q.mixer.setListener({0, 0, listener}, {0, 0, 1});
+        const mkaudio::Handle h = flat ? q.mixer.play2D(e.name) : q.mixer.play(e.name, {0, 0, z});
+        return renderLeft(q.mixer, 1.0, [&](int i) {
+            if (speed != 0.0f) q.mixer.setPosition(h, {0, 0, z + speed * static_cast<float>(i) / 60.0f});
+        });
+    };
+    const float full = peakOf(played(make("e", Falloff::Linear, 0.0f), 2.0f, 0.0f), 0.2, 0.9);
+    CHECK(closeTo(peakOf(played(make("e", Falloff::Linear, 0.0f), 22.0f, 0.0f), 0.2, 0.9) / full, 0.5, 0.02));
+    CHECK(closeTo(peakOf(played(make("e", Falloff::Squared, 0.0f), 22.0f, 0.0f), 0.2, 0.9) / full, 0.25, 0.02));
+    CHECK(closeTo(peakOf(played(make("e", Falloff::Inverse, 0.0f), 22.0f, 0.0f), 0.2, 0.9) / full,
+               mkaudio::attenuation(Falloff::Inverse, 2.0f, 42.0f, 22.0f), 0.01));
+    // 34.3 m/s is a tenth of the speed of sound: 1/0.9 coming closer, 1/1.1 going away
+    CHECK(closeTo(hzOf(played(make("e", Falloff::Linear, 1.0f), 40.0f, -34.3f), 0.4, 0.9), 555.6, 6.0));
+    CHECK(closeTo(hzOf(played(make("e", Falloff::Linear, 1.0f), 3.0f, 34.3f), 0.4, 0.9), 454.5, 6.0));
+    CHECK(closeTo(hzOf(played(make("e", Falloff::Linear, 0.0f), 40.0f, -34.3f), 0.4, 0.9), 500.0, 2.0));
+    // play2D of a 3D event is heard wherever the listener is
+    CHECK(peakOf(played(make("e", Falloff::Linear, 0.0f), 0.0f, 0.0f, true, 500.0f), 0.2, 0.9) > 0.4f);
+    std::remove(file.c_str());
+}
+
+void testBusEffects() {
+    const std::string low = "mkaudio_t_low.wav", high = "mkaudio_t_high.wav", click = "mkaudio_t_click.wav";
+    CHECK(writeWav(low, 1.5, 100.0) && writeWav(high, 1.5, 7000.0) && writeWav(click, 0.01, 1000.0));
+    mkaudio::EventDef voice = event("voice", high);
+    voice.bus = "voice";
+    voice.volume = 0.8f;
+    const std::vector<mkaudio::EventDef> events = {event("low", low), event("high", high), event("click", click), voice};
+    const auto peak = [&](const mkaudio::BusDef& bus, const char* name) {
+        Quiet q;
+        q.mixer.setBuses({bus});
+        q.mixer.setEvents(events);
+        q.mixer.play2D(name);
+        return peakOf(renderLeft(q.mixer, 1.0), 0.5, 0.95);
+    };
+    const mkaudio::BusDef plain{"sfx"};
+    const float flat = peak(plain, "low");
+    CHECK(closeTo(flat, 16000.0 / 32768.0, 0.01) && closeTo(peak(plain, "high"), flat, 0.01));
+    mkaudio::BusDef b = plain;
+    b.highpass = 400.0f; // two octaves under it: 24 dB
+    CHECK(closeTo(20.0 * std::log10(peak(b, "low") / flat), -24.0, 1.0) && closeTo(peak(b, "high"), flat, 0.02));
+    b = plain;
+    b.eqLow = -12.0f;
+    b.eqLowHz = 800.0f;
+    CHECK(closeTo(20.0 * std::log10(peak(b, "low") / flat), -12.0, 0.5) && closeTo(peak(b, "high"), flat, 0.02));
+    b = plain;
+    b.eqHigh = 6.0f;
+    b.eqHighHz = 2000.0f;
+    CHECK(closeTo(20.0 * std::log10(peak(b, "high") / flat), 6.0, 0.5) && closeTo(peak(b, "low"), flat, 0.02));
+    b = plain;
+    b.eqMid = -9.0f;
+    b.eqMidHz = 7000.0f;
+    CHECK(closeTo(20.0 * std::log10(peak(b, "high") / flat), -9.0, 0.3) && closeTo(peak(b, "low"), flat, 0.02));
+    b = plain;
+    b.compressor = true;
+    b.compThreshold = -18.2f; // 12 dB under the tone's peak: 4:1 leaves 3 of them
+    CHECK(closeTo(20.0 * std::log10(peak(b, "low") / flat), -9.0, 0.7));
+    b.compMakeup = 9.0f;
+    CHECK(closeTo(20.0 * std::log10(peak(b, "low") / flat), 0.0, 0.7));
+
+    // Sidechain: the low tone goes down only while the voice bus sounds
+    Quiet q;
+    b.compMakeup = 0.0f;
+    b.sidechain = "voice";
+    q.mixer.setBuses({b});
+    q.mixer.setEvents(events);
+    q.mixer.setBusVolume("master", 1.0f);
+    q.mixer.play2D("low");
+    CHECK(closeTo(peakOf(renderLeft(q.mixer, 0.4), 0.2, 0.4), flat, 0.01));
+    q.mixer.play2D("voice");
+    renderLeft(q.mixer, 0.4);
+    std::vector<mkaudio::BusInfo> buses;
+    q.mixer.buses(buses);
+    for (const mkaudio::BusInfo& i : buses) {
+        CHECK(i.compressor == (i.name == "sfx"));
+        if (i.name == "sfx") CHECK(closeTo(20.0 * std::log10(i.compressorGain), -7.5, 1.0)); // the voice is 10 dB over the threshold
+    }
+    q.mixer.setBuses({}); // no definitions any more: the effects go too
+    q.mixer.buses(buses);
+    for (const mkaudio::BusInfo& i : buses) CHECK(!i.compressor && i.mix == 1.0f);
+
+    Quiet e;
+    b = plain;
+    b.echoTime = 0.25f;
+    b.echoFeedback = 0.5f;
+    b.echoMix = 0.5f;
+    e.mixer.setBuses({b});
+    e.mixer.setEvents(events);
+    e.mixer.play2D("click");
+    const std::vector<float> s = renderLeft(e.mixer, 0.9);
+    const float first = peakOf(s, 0.24, 0.29), second = peakOf(s, 0.49, 0.54);
+    CHECK(peakOf(s, 0.05, 0.24) < 0.001f && closeTo(first / flat, 0.5, 0.06) && closeTo(second / first, 0.5, 0.06) && peakOf(s, 0.35, 0.49) < 0.001f);
+    for (const std::string& f : {low, high, click}) std::remove(f.c_str());
+}
+
+void testBanks() {
+    const std::string a = "mkaudio_t_a.wav", b = "mkaudio_t_b.wav", c = "mkaudio_t_c.wav";
+    CHECK(writeWav(a, 0.5, 300.0) && writeWav(b, 1.0, 300.0) && writeWav(c, 0.25, 300.0));
+    const uint64_t second = 48000 * sizeof(float);
+    Quiet q(second + second / 2);
+    mkaudio::EventDef always = event("always", a), wood = event("wood", b), bird = event("bird", c);
+    wood.bank = bird.bank = "forest";
+    bird.clips.push_back({"a", a}); // shared with the one that is always there
+    q.mixer.setEvents({always, wood, bird});
+    q.mixer.update(1.0 / 60.0);
+    CHECK(q.mixer.stats().clipBytes == second / 2 && !q.mixer.bankLoaded("forest") && q.mixer.bankLoaded("") && q.log.empty());
+    CHECK(q.mixer.play2D("wood").valid());
+    q.mixer.update(1.0 / 60.0);
+    CHECK(q.log.size() == 1 && q.log[0].find("forest") != std::string::npos && q.mixer.stats().realVoices == 1); // from disk, with a warning
+    q.mixer.stopAll();
+
+    q.mixer.loadBank("forest");
+    q.mixer.update(1.0 / 60.0);
+    CHECK(q.mixer.stats().clipBytes == second / 2 + second + second / 4);
+    CHECK(q.log.size() == 2 && q.log[1].find("budget") != std::string::npos);
+    std::vector<mkaudio::BankInfo> banks;
+    q.mixer.banks(banks);
+    CHECK(banks.size() == 2 && banks[0].name.empty() && banks[0].bytes == second / 2 && banks[1].name == "forest" && banks[1].loaded && banks[1].events == 2);
+    CHECK(banks[1].bytes == second + second / 4 + second / 2);
+
+    const mkaudio::Handle h = q.mixer.play2D("wood");
+    renderLeft(q.mixer, 0.2);
+    q.mixer.unloadBank("forest"); // what plays goes on
+    q.mixer.setEvents({always, wood, bird});
+    CHECK(q.mixer.playing(h) && peakOf(renderLeft(q.mixer, 0.5), 0.1, 0.5) > 0.4f);
+    CHECK(q.mixer.stats().clipBytes == second / 2);
+    q.mixer.setEvents({wood});
+    q.mixer.update(1.0 / 60.0);
+    CHECK(q.mixer.stats().clipBytes == 0);
+    for (const std::string& f : {a, b, c}) std::remove(f.c_str());
+}
+
+void testLines() {
+    const std::string file = "mkaudio_t_line.wav";
+    CHECK(writeWav(file, 1.0, 300.0));
+    Quiet q;
+    const auto line = [&](const char* name, uint32_t priority) {
+        mkaudio::EventDef e = event(name, file);
+        e.priority = priority;
+        e.bus = "voice";
+        e.subtitle = std::string("sub.") + name;
+        e.subtitleSeconds = 9.0f;
+        e.lineWait = 1.8f;
+        return e;
+    };
+    q.mixer.setEvents({line("a", 50), line("b", 50), line("c", 60), line("shout", 90)});
+    std::vector<mkaudio::LineInfo> lines;
+    const auto now = [&]() {
+        q.mixer.lines(lines);
+        return !lines.empty() && lines[0].playing ? lines[0].event : std::string();
+    };
+    q.mixer.say2D("a");
+    renderLeft(q.mixer, 0.1);
+    CHECK(now() == "a" && q.mixer.subtitles().size() == 1 && closeTo(q.mixer.subtitles()[0].secondsLeft, 0.9, 0.05)); // the line's length, not 9 s
+    q.mixer.say2D("b");
+    q.mixer.say2D("b"); // waits only once
+    q.mixer.say2D("c"); // higher than a and b...
+    renderLeft(q.mixer, 0.05);
+    CHECK(now() == "c" && lines.size() == 2 && lines[1].event == "b" && culls(q.mixer, "a", "line interrupted") == 1);
+    CHECK(q.mixer.subtitles().size() == 1 && q.mixer.subtitles()[0].key == "sub.c");
+    renderLeft(q.mixer, 1.05);
+    CHECK(now().empty() && lines.size() == 1 && q.mixer.stats().realVoices == 0); // the pause between two lines
+    renderLeft(q.mixer, 0.3);
+    CHECK(now() == "b" && lines.size() == 1);
+    q.mixer.say2D("shout");
+    renderLeft(q.mixer, 0.05);
+    CHECK(now() == "shout");
+    q.mixer.say2D("a");
+    q.mixer.say2D("nobody");
+    CHECK(culls(q.mixer, "nobody", "missing event") == 1);
+    q.mixer.stopLines();
+    renderLeft(q.mixer, 0.3);
+    CHECK(now().empty() && lines.empty() && q.mixer.subtitles().empty() && q.mixer.stats().realVoices == 0);
+
+    mkaudio::EventDef hurry = line("hurry", 10);
+    hurry.lineWait = 0.5f;
+    q.mixer.setEvents({line("a", 50), hurry});
+    q.mixer.say2D("a");
+    renderLeft(q.mixer, 0.1);
+    q.mixer.say2D("hurry");
+    renderLeft(q.mixer, 1.5);
+    CHECK(culls(q.mixer, "hurry", "line waited too long") == 1 && now().empty());
+    std::remove(file.c_str());
+}
+
+void testMusicLoop() {
+    // Half a second at 300 Hz, then a second at 900 Hz, at another rate than the mixer's
+    const std::string file = "mkaudio_t_intro.wav";
+    mkaudio::Rendered sound;
+    sound.sampleRate = 24000;
+    sound.channels = 1;
+    for (int i = 0; i < 36000; ++i) sound.samples.push_back(0.5f * std::sin(6.2831853f * static_cast<float>((i < 12000 ? 300 : 900) * i % 24000) / 24000.0f));
+    FILE* out = std::fopen(file.c_str(), "wb");
+    const std::string bytes = mkaudio::writeWav(sound);
+    CHECK(out && std::fwrite(bytes.data(), 1, bytes.size(), out) == bytes.size());
+    if (out) std::fclose(out);
+    mkaudio::MusicDef d;
+    d.name = "song";
+    d.stems = {{"intro", file}};
+    d.crossfade = 0.0f;
+    d.loopStart = 0.5f;
+    const auto play = [&](const mkaudio::MusicDef& def) {
+        Quiet q;
+        q.mixer.setMusic({def});
+        q.mixer.playMusic("song"); // starts 50 ms ahead
+        return renderLeft(q.mixer, 4.0, [](int) { std::this_thread::sleep_for(std::chrono::milliseconds(2)); }); // the stream is read on another thread
+    };
+    std::vector<float> s = play(d);
+    CHECK(closeTo(hzOf(s, 0.1, 0.5), 300.0, 4.0));
+    for (const double t : {0.6, 1.6, 2.1, 2.6, 3.1}) CHECK(closeTo(hzOf(s, t, t + 0.4), 900.0, 6.0));
+    d.loopEnd = 0.0f;
+    d.loopStart = 0.0f;
+    CHECK(closeTo(hzOf(play(d), 1.6, 2.0), 300.0, 4.0)); // no region: from the start
+    d.loopEnd = 0.5f;
+    s = play(d);
+    for (const double t : {0.6, 1.6, 2.6}) CHECK(closeTo(hzOf(s, t, t + 0.4), 300.0, 4.0));
+    std::remove(file.c_str());
+}
+
+void testCheckAndRender() {
+    const std::string one = "mkaudio_t_one.wav", two = "mkaudio_t_two.wav", junk = "mkaudio_t_junk.wav";
+    CHECK(writeWav(one, 1.0, 300.0) && writeWav(two, 1.5, 300.0));
+    if (FILE* f = std::fopen(junk.c_str(), "wb")) {
+        std::fputs("not a sound", f);
+        std::fclose(f);
+    }
+    mkaudio::EventFile f;
+    CHECK(mkaudio::parseEvents("@format audio-events 2\n\nmixbus music\nduckBy pad\n\nmixbus pad\nparent music\n\nsnapshot pause\nvolume nowhere 0.5\n\n"
+                               "music song\nstems one two\nbpm 60\nloopStart 0.3\n\nmusic wrong\nstems one\nloopStart 3\n\n"
+                               "event fine\nclips one\n\nevent empty\n\nevent lost\nclips gone junk\nbus nobus\n\n"
+                               "event odd\nclips one two\ncontainer switch\nweights 1 2\nloop true\nrepeatMax 1\nminDistance 5\nmaxDistance 5\n",
+                               f));
+    mkaudio::resolveClips(f, [&](const std::string& n) { return n == "one" ? one : n == "two" ? two : n == "junk" ? junk : std::string(); });
+    mkaudio::CheckOptions options;
+    options.audioFiles = {"one", "two", "spare"};
+    options.maxClipBytes = 1000;
+    options.longSeconds = 1.2;
+    const std::vector<mkaudio::Problem> problems = mkaudio::checkEvents(f, options);
+    const auto has = [&](mkaudio::Issue issue, const char* name) {
+        int n = 0;
+        for (const mkaudio::Problem& p : problems) n += p.issue == issue && p.name == name;
+        return n == 1;
+    };
+    using mkaudio::Issue;
+    CHECK(has(Issue::DucksItself, "music") && has(Issue::UnknownBus, "pause") && has(Issue::StemLength, "song") && has(Issue::LoopBars, "song"));
+    CHECK(has(Issue::LoopRegion, "wrong") && has(Issue::NoClips, "empty") && has(Issue::MissingClip, "lost") && has(Issue::UnreadableClip, "lost"));
+    CHECK(has(Issue::UnknownBus, "lost") && has(Issue::NoParam, "odd") && has(Issue::WeightsIgnored, "odd") && has(Issue::RepeatIgnored, "odd"));
+    CHECK(has(Issue::Distances, "odd") && has(Issue::LongInMemory, "odd") && has(Issue::Memory, "") && has(Issue::UnusedClip, "spare"));
+    CHECK(problems.size() == 16);
+    for (const mkaudio::Problem& p : problems) CHECK(p.name != "fine" && std::strstr(mkaudio::issueText(p.issue), "%s"));
+
+    mkaudio::Rendered sound;
+    std::string error;
+    f.events[0].bank = "level"; // rendering needs no loadBank
+    CHECK(mkaudio::renderEvent(f, "fine", sound, error) && closeTo(static_cast<double>(sound.samples.size()) / 2.0 / 48000.0, 1.0, 0.03));
+    const std::string wav = mkaudio::writeWav(sound);
+    if (FILE* w = std::fopen(junk.c_str(), "wb")) {
+        std::fwrite(wav.data(), 1, wav.size(), w);
+        std::fclose(w);
+    }
+    mkaudio::ClipInfo info;
+    CHECK(mkaudio::readClipInfo(junk, info) && info.channels == 2 && info.sampleRate == 48000 && closeTo(info.seconds, sound.samples.size() / 96000.0, 1e-6));
+    CHECK(!mkaudio::renderEvent(f, "nope", sound, error) && !error.empty());
+
+    mkaudio::LoudnessInfo loud;
+    CHECK(mkaudio::measureEvent(f, "fine", loud, error));
+    f.events[0].volume = mkaudio::matchedVolume(f.events[0].volume, loud.maxMomentary, -20.0f);
+    CHECK(mkaudio::measureEvent(f, "fine", loud, error) && closeTo(loud.maxMomentary, -20.0, 0.1));
+    CHECK(mkaudio::matchedVolume(0.5f, -40.0f, 0.0f) == 2.0f && mkaudio::matchedVolume(0.5f, mkaudio::kLoudnessFloor, -20.0f) == 0.5f);
+    for (const std::string& n : {one, two, junk}) std::remove(n.c_str());
+}
+
+// Transport: pausing, going to a point, starting from one, looping an audition. The file is half a second at 300 Hz, then one at 900 Hz
+void testTransport() {
+    const std::string file = "mkaudio_t_seek.wav";
+    mkaudio::Rendered sound;
+    sound.sampleRate = 48000;
+    sound.channels = 1;
+    for (int i = 0; i < 72000; ++i) sound.samples.push_back(0.5f * std::sin(6.2831853f * static_cast<float>((i < 24000 ? 300 : 900) * i % 48000) / 48000.0f));
+    FILE* out = std::fopen(file.c_str(), "wb");
+    const std::string bytes = mkaudio::writeWav(sound);
+    CHECK(out && std::fwrite(bytes.data(), 1, bytes.size(), out) == bytes.size());
+    if (out) std::fclose(out);
+    const auto sleep = [](int) { std::this_thread::sleep_for(std::chrono::milliseconds(2)); };
+    {
+        Quiet q;
+        mkaudio::Mixer& mixer = q.mixer;
+        CHECK(!mixer.playhead({}).valid && !mixer.paused({}));
+        const mkaudio::Handle h = mixer.playFile(file);
+        std::vector<float> s = renderLeft(mixer, 0.2);
+        CHECK(closeTo(hzOf(s, 0.05, 0.2), 300.0, 10.0));
+        mkaudio::Playhead at = mixer.playhead(h);
+        CHECK(at.valid && !at.paused && closeTo(at.seconds, 0.2, 0.03) && closeTo(at.length, 1.5, 0.001));
+        // Paused: silent, still there after longer than the clip lasts, at the same point
+        mixer.pause(h);
+        s = renderLeft(mixer, 2.0);
+        CHECK(mixer.playing(h) && mixer.paused(h) && peakOf(s, 0.05, 2.0) < 0.001f);
+        CHECK(closeTo(mixer.playhead(h).seconds, at.seconds, 0.001) && mixer.stats().realVoices == 0 && mixer.stats().virtualVoices == 1);
+        // Moved while paused, it goes on from there
+        mixer.seek(h, 0.6);
+        mixer.pause(h, false);
+        s = renderLeft(mixer, 0.3);
+        CHECK(closeTo(hzOf(s, 0.05, 0.3), 900.0, 10.0) && closeTo(mixer.playhead(h).seconds, 0.9, 0.03));
+        // Moved while playing; past the end it ends
+        mixer.seek(h, 0.0);
+        s = renderLeft(mixer, 0.3);
+        CHECK(closeTo(hzOf(s, 0.05, 0.3), 300.0, 10.0));
+        mixer.seek(h, 99.0);
+        renderLeft(mixer, 0.1);
+        CHECK(!mixer.playing(h) && !mixer.playhead(h).valid);
+        // From a point
+        const mkaudio::Handle late = mixer.playFile(file, 1.0f, 1.0);
+        s = renderLeft(mixer, 0.4);
+        CHECK(closeTo(hzOf(s, 0.02, 0.4), 900.0, 10.0));
+        renderLeft(mixer, 0.2);
+        CHECK(!mixer.playing(late)); // only the half second that was left
+        // Around, also from a point; the next audition is a plain one again
+        const mkaudio::Handle loop = mixer.playFile(file, 1.0f, 1.4, true);
+        s = renderLeft(mixer, 2.0);
+        CHECK(mixer.playing(loop) && closeTo(hzOf(s, 0.15, 0.55), 300.0, 10.0) && closeTo(hzOf(s, 0.7, 1.5), 900.0, 10.0));
+        mixer.pause(loop);
+        mixer.stop(loop, 1.0f); // a paused sound has nothing to fade
+        CHECK(!mixer.playing(loop));
+        const mkaudio::Handle once = mixer.playFile(file);
+        renderLeft(mixer, 1.7);
+        CHECK(!mixer.playing(once));
+    }
+    { // Events: a start from a point, the rest of a delay after a pause, and which clip plays
+        Quiet q;
+        mkaudio::EventDef e = event("e", file);
+        e.container = mkaudio::Container::Sequence;
+        e.clips.push_back({"two", file});
+        mkaudio::EventDef slow = event("slow", file);
+        slow.delay = 0.3f;
+        q.mixer.setEvents({e, slow});
+        mkaudio::Handle h = q.mixer.play2D("e");
+        q.mixer.seek(h, 0.7);
+        std::vector<float> s = renderLeft(q.mixer, 0.3);
+        CHECK(closeTo(hzOf(s, 0.02, 0.3), 900.0, 10.0) && q.mixer.playhead(h).clip == 0);
+        h = q.mixer.play2D("e");
+        renderLeft(q.mixer, 0.1);
+        CHECK(q.mixer.playhead(h).clip == 1);
+        q.mixer.stopAll();
+        h = q.mixer.play2D("slow");
+        renderLeft(q.mixer, 0.1);
+        CHECK(q.mixer.playhead(h).waiting);
+        q.mixer.pause(h);
+        renderLeft(q.mixer, 1.0);
+        q.mixer.pause(h, false);
+        s = renderLeft(q.mixer, 0.4);
+        CHECK(peakOf(s, 0.0, 0.15) < 0.001f && peakOf(s, 0.25, 0.4) > 0.3f);
+    }
+    { // Music from a point: the sound and the bars are those of that point
+        Quiet q;
+        mkaudio::MusicDef d;
+        d.name = "song";
+        d.stems = {{"a", file}, {"b", file}};
+        d.bpm = 120.0f; // a beat is half a second
+        d.beatsPerBar = 2;
+        d.crossfade = 0.0f;
+        q.mixer.setMusic({d});
+        q.mixer.playMusicFrom("song", 0.6);
+        std::vector<float> s = renderLeft(q.mixer, 0.5, sleep);
+        CHECK(closeTo(hzOf(s, 0.1, 0.5), 900.0, 10.0));
+        mkaudio::MusicInfo m = q.mixer.music();
+        CHECK(m.track == "song" && m.bar == 1 && closeTo(m.seconds, 1.05, 0.03) && closeTo(m.length, 1.5, 0.01));
+        CHECK(peakOf(s, 0.1, 0.5) > 0.9f); // two stems in step: twice one of them
+        q.mixer.playMusicFrom("song", 0.0); // the same track again
+        s = renderLeft(q.mixer, 0.4, sleep);
+        CHECK(closeTo(hzOf(s, 0.1, 0.4), 300.0, 10.0));
+        renderLeft(q.mixer, 1.5, sleep); // around
+        m = q.mixer.music();
+        CHECK(closeTo(m.seconds, 0.35, 0.03));
+    }
+    std::remove(file.c_str());
+}
+
 int main() {
+    testEventFile3();
+    testContainersAndTiming();
+    testDistance();
+    testBusEffects();
+    testBanks();
+    testLines();
+    testMusicLoop();
+    testCheckAndRender();
     testLoudness();
     testLimiter();
     testGolden();
@@ -693,6 +1242,7 @@ int main() {
     testStreamAndCapture();
     testSpatialStream();
     testAudition();
+    testTransport();
     const std::string beepFile = "mkaudio_test_beep.wav", humFile = "mkaudio_test_hum.wav";
     CHECK(writeWav(beepFile, 0.3, 440.0));
     CHECK(writeWav(humFile, 0.5, 220.0));

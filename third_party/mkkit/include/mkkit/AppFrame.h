@@ -13,6 +13,7 @@ namespace mkkit {
 
 // --frames N          quit after N frames (docs and tests); the saved window layout is then neither read nor written
 // --capture <png>     with --frames: save the last frame
+// --size <w>x<h>      the window's size at 100% display scale (screen checks of narrow windows)
 // --lang ko|en        the language of this run only, the suite setting stays as it is
 // --select <name>     what to select on start (each app decides what a name is)
 // --command <name>    run the named command (Commands.h) once the screen is up; may repeat
@@ -22,6 +23,7 @@ namespace mkkit {
 struct CommonArgs {
     long frames = 0;
     std::string capture, lang, select;
+    int width = 0, height = 0; // --size; 0: the app's own
     std::vector<std::string> commands;
     std::optional<std::string> palette;
     std::vector<std::string> inputs; // "x,y" or a key, in order

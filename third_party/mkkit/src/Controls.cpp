@@ -15,6 +15,8 @@ namespace {
 
 constexpr const char* kIconLanguage = "\xEF\x93\xB3"; // local_language LocaleLanguage
 
+std::string (*g_shortcutLookup)(const char* label) = nullptr;
+
 ImVec4 outline() { return ImGui::IsItemHovered() ? gray(11) : gray(9); }
 
 // Pushes the fill and mark of a checkbox or radio button in the state it is drawn in; popControlColors after
@@ -68,6 +70,32 @@ bool radioButton(const char* label, bool active) {
     return pressed;
 }
 
+void setShortcutLookup(std::string (*lookup)(const char* label)) { g_shortcutLookup = lookup; }
+
+void nameTooltip(const char* name, const char* detail, const char* shortcut) {
+    std::string title = name;
+    std::string about = detail ? detail : "";
+    if (const std::size_t line = title.find('\n'); line != std::string::npos) {
+        about = title.substr(line + 1) + (about.empty() ? "" : "\n" + about);
+        title.resize(line);
+    }
+    const std::string keys = shortcut ? shortcut : g_shortcutLookup ? g_shortcutLookup(title.c_str()) : std::string();
+    if (!ImGui::BeginTooltip()) return;
+    ImGui::TextUnformatted(title.c_str());
+    if (!keys.empty()) {
+        ImGui::SameLine(0.0f, ImGui::GetFontSize());
+        ImGui::TextDisabled("%s", keys.c_str());
+    }
+    if (!about.empty()) {
+        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 26.0f);
+        ImGui::PushStyleColor(ImGuiCol_Text, gray(11));
+        ImGui::TextUnformatted(about.c_str());
+        ImGui::PopStyleColor();
+        ImGui::PopTextWrapPos();
+    }
+    ImGui::EndTooltip();
+}
+
 bool iconButton(const char* glyph, const char* name, const IconButton& options) {
     std::string label = options.iconFont ? glyph : name;
     if (options.iconFont && options.suffix && *options.suffix) label += std::string(" ") + options.suffix;
@@ -82,14 +110,16 @@ bool iconButton(const char* glyph, const char* name, const IconButton& options) 
         ImGui::PushStyleColor(ImGuiCol_Text, textStrong());
     }
     const bool square = options.square && options.iconFont;
+    // A glyph wider than the square minus its padding would start at the padding instead of the middle: no padding there
+    const bool centered = square && !options.small;
+    if (centered) ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, ImGui::GetStyle().FramePadding.y));
     const bool pressed = options.small ? ImGui::SmallButton(label.c_str())
                                        : ImGui::Button(label.c_str(), ImVec2(square ? ImGui::GetFrameHeight() : 0.0f, 0.0f));
+    if (centered) ImGui::PopStyleVar();
     if (options.active) ImGui::PopStyleColor(3);
     if (options.iconFont) ImGui::PopStyleColor(2);
-    if ((options.iconFont || options.detail) && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled)) {
-        if (options.detail) ImGui::SetTooltip("%s\n%s", name, options.detail);
-        else ImGui::SetTooltip("%s", name);
-    }
+    if ((options.iconFont || options.detail) && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled))
+        nameTooltip(name, options.detail, options.shortcut);
     return pressed;
 }
 

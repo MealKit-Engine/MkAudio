@@ -12,9 +12,10 @@
 
 // mkaudio: sound event runtime (MkAudio, https://github.com/MealKit-Engine/MkAudio, MIT).
 // Puts FMOD/Wwise-style events on top of miniaudio: plays by event name + parameters, and the runtime handles clip selection (random/switch/blend containers),
-// random volume/pitch, parameter curves (volume/pitch/lowpass), 3D attenuation, buses, concurrency limits/stealing, cooldowns, same-frame grouping,
+// random volume/pitch, delays and repeats, parameter curves (volume/pitch/lowpass), 3D attenuation, buses, concurrency limits/stealing, cooldowns, same-frame grouping,
 // and voice management (cap on actually mixed voices, inaudible loops become virtual voices).
 // Spatial: occlusion amounts per voice (the game casts the rays: emitters() → setOcclusion()), reverb on buses (Freeverb) with gradual changes (reverb zones).
+// Bus effects: EQ, compressor with sidechain, echo, reverb, limiter. Dialogue lines that wait for each other. Clip banks loaded per level.
 // Mix: ducking (bus A lowers bus B while it sounds), snapshots (sets of bus volume/lowpass turned on and off with a fade).
 // Interactive music: tracks with BPM/time signature, transitions at the next beat/bar scheduled to the PCM frame, stingers, stems faded by a parameter.
 // This library doesn't depend on the engine (only miniaudio/stb_vorbis/the standard library. The MealKit engine checks with tools\check_libs.ps1).
@@ -26,7 +27,13 @@ struct Vec3 {
     float x = 0.0f, y = 0.0f, z = 0.0f;
 };
 
-enum class Container : uint8_t { Random, Switch, Blend };
+enum class Container : uint8_t { Random, Switch, Blend, Sequence }; // Sequence: the clips in order, one per play
+// How a 3D sound gets quieter from minDistance (full) to maxDistance (silent)
+enum class Falloff : uint8_t {
+    Linear,  // evenly
+    Inverse, // like in the open air: fast near the sound, a long quiet tail
+    Squared, // between the two
+};
 enum class Steal : uint8_t { Oldest, Quietest, None };
 // Where a music transition or stinger lands: right away, the next beat, the next bar of the playing track
 enum class Quantize : uint8_t { Immediate, Beat, Bar };
@@ -62,7 +69,19 @@ struct EventDef {
     // Fully occluded (setOcclusion 1): volume times this and a lowpass at this cutoff (Hz, 0 = no lowpass). Spatial events only
     float occlusionVolume = 0.35f;
     float occlusionLowpass = 1200.0f;
+    std::vector<float> weights; // random: how often each clip is picked, next to the others (missing = 1, 0 = never)
+    float delay = 0.0f, delayRandom = 0.0f; // seconds before it sounds, and up to this much more
+    float fadeIn = 0.0f, fadeOut = 0.0f;    // seconds; fadeOut is the shortest fade stop() uses
+    // Ambience: after a clip ends, the next one plays after repeatMin..repeatMax seconds, until stop(). 0, 0 = plays once
+    float repeatMin = 0.0f, repeatMax = 0.0f;
+    Falloff falloff = Falloff::Linear;
+    float doppler = 0.0f;  // pitch change from movement (1 = real, 0 = off). The mixer takes the speed from setPosition/setListener
+    std::string bank;      // clips are in memory only while this bank is loaded (loadBank); empty = always
+    float lineWait = 5.0f; // say(): seconds the line may wait for its turn before it's dropped
 };
+
+// Volume (0..1) at a distance
+float attenuation(Falloff falloff, float minDistance, float maxDistance, float distance);
 
 // Bus definition ("mixbus <name>" in the event file). Undefined bus names are created under master with volume 1
 struct BusDef {
@@ -75,6 +94,18 @@ struct BusDef {
     float duckAttack = 0.08f, duckRelease = 0.6f; // seconds to go down / come back
     bool limiter = false;  // keeps the bus's samples under ceiling (looks 5 ms ahead, so the bus sounds that much later). Mostly for master
     float ceiling = -1.0f; // dBFS
+    // Tone: high-pass (Hz, 0 = off) and three bands (dB, 0 = off)
+    float highpass = 0.0f;
+    float eqLow = 0.0f, eqMid = 0.0f, eqHigh = 0.0f;
+    float eqLowHz = 200.0f, eqMidHz = 1000.0f, eqHighHz = 5000.0f;
+    // Compressor: turns the bus down by how far it is over the threshold. With a sidechain, by how loud that other bus is
+    bool compressor = false;
+    float compThreshold = -18.0f, compRatio = 4.0f; // dBFS, n:1
+    float compAttack = 0.01f, compRelease = 0.2f;   // seconds
+    float compMakeup = 0.0f;                        // dB added after it
+    std::string sidechain;
+    // Echo: repeats of the bus after echoTime (seconds, 0 = off, up to 2)
+    float echoTime = 0.0f, echoFeedback = 0.35f, echoMix = 0.3f;
 };
 
 // Snapshot: bus values applied while it's on ("snapshot <name>" in the event file). Several on at once multiply volumes and take the lowest lowpass
@@ -105,6 +136,7 @@ struct MusicDef {
     float volume = 1.0f;
     std::string bus = "music";
     bool loop = true;
+    float loopStart = 0.0f, loopEnd = 0.0f; // seconds the loop goes back to and from (loopEnd 0 = the end): what is before loopStart plays once
 };
 
 // Reverb values (a reverb zone's settings). wet 0 = off
@@ -127,6 +159,16 @@ struct Handle {
     bool valid() const { return index != 0xFFFFFFFFu; }
 };
 
+// Where a playing sound is (playhead), in seconds of its clip: what a transport or a waveform shows
+struct Playhead {
+    bool valid = false; // false: the sound ended, or never started
+    uint32_t clip = 0;  // the clip of the event that plays (the first one of a blend, which plays all of them)
+    double seconds = 0.0;
+    double length = 0.0; // 0 = not known (not mixed now)
+    bool paused = false;
+    bool waiting = false; // its delay, or between two clips of a repeating event
+};
+
 enum class LogLevel : uint8_t { Info, Warn };
 
 struct Desc {
@@ -143,6 +185,8 @@ struct Desc {
     // Largest sound or music file that is opened, in bytes (0 = no limit). A bigger file is refused with a log warning: the file
     // is decoded by stb_vorbis/dr_libs, and an oversized or crafted one must not take all memory. Sound effects are decoded whole
     uint64_t maxFileBytes = 256ull << 20;
+    // Decoded clips over this many bytes give a log warning (0 = no limit). Nothing is refused: unload a bank or stream long clips
+    uint64_t clipBudgetBytes = 0;
 };
 
 struct VoiceInfo {
@@ -153,6 +197,22 @@ struct VoiceInfo {
     float distance = 0.0f;
     double age = 0.0;
     float occlusion = 0.0f; // current (smoothed) occlusion
+    bool waiting = false;   // between two clips of a repeating event
+    bool paused = false;
+};
+// A bank named by events (EventDef::bank)
+struct BankInfo {
+    std::string name; // empty: the events without a bank
+    bool loaded = false;
+    uint32_t events = 0;
+    uint64_t bytes = 0; // decoded clips its events use now (a clip two banks use counts in both)
+};
+// Dialogue lines (say): the one playing first, then the waiting ones in the order they will play
+struct LineInfo {
+    std::string event;
+    bool playing = false;
+    uint32_t priority = 0;
+    float waited = 0.0f; // seconds
 };
 // A mixed 3D voice: the game checks the line from the listener to position and passes the result to setOcclusion
 struct Emitter {
@@ -168,6 +228,8 @@ struct MusicInfo {
     uint32_t beatsPerBar = 4;
     uint32_t bar = 0;     // from 0
     float beat = 0.0f;    // position inside the bar (0..beatsPerBar)
+    double seconds = 0.0; // position in the stems, and how long they are (0 = not known)
+    double length = 0.0;
 };
 struct SnapshotInfo {
     std::string name;
@@ -176,7 +238,7 @@ struct SnapshotInfo {
 };
 struct CullInfo {
     std::string event;
-    const char* reason; // "cooldown", "max instances", "max instances (stolen)", "voice limit", "same frame", "missing event", "missing clip", "inaudible"
+    const char* reason; // "cooldown", "max instances", "max instances (stolen)", "voice limit", "same frame", "missing event", "missing clip", "inaudible", "line waited too long", "line interrupted"
     double time = 0.0;
 };
 struct BusInfo {
@@ -191,6 +253,8 @@ struct BusInfo {
     bool reverb = false;
     bool limiter = false;
     float limiterGain = 1.0f; // what the limiter turns the bus down to now (1 = nothing to do)
+    bool compressor = false;
+    float compressorGain = 1.0f; // the same for the compressor, without its makeup gain
 };
 // A sound with a subtitle played (same keys merge into one line and extend the time)
 struct Subtitle {
@@ -202,6 +266,7 @@ struct Stats {
     uint32_t virtualVoices = 0;
     uint32_t playsThisFrame = 0;
     uint32_t culledThisFrame = 0;
+    uint64_t clipBytes = 0; // decoded clips in memory
     double updateMs = 0.0;
 };
 
@@ -220,7 +285,7 @@ public:
     // Replaces event definitions (initially, and when the definition file changes). Cooldowns/last clips carry over by name,
     // and playing sounds find their new definitions by name (vanished events stop). Clips to decode into memory are decoded here
     void setEvents(std::vector<EventDef> events);
-    // Replaces bus definitions (parent/mix volume). Missing buses are created. Cyclic parents go under master
+    // Replaces bus definitions. Missing buses are created, buses without a definition go back to the defaults. Cyclic parents go under master
     void setBuses(const std::vector<BusDef>& buses);
     // Replaces snapshot / music definitions (snapshots that are on stay on by name, the playing track keeps playing if its name remains)
     void setSnapshots(std::vector<SnapshotDef> snapshots);
@@ -231,14 +296,36 @@ public:
     Handle play2D(std::string_view event, std::initializer_list<Param> params = {});
     void setParam(Handle handle, std::string_view name, float value);
     void setPosition(Handle handle, Vec3 position);
-    void stop(Handle handle, float fadeSeconds = 0.0f);
-    void stopAll();
+    void stop(Handle handle, float fadeSeconds = 0.0f); // at least EventDef::fadeOut
+    void stopAll(); // sounds and dialogue lines (music goes on: stopMusic)
     bool playing(Handle handle) const;
+    // Pause keeps the sound where it is until it is resumed or stopped; it still counts as playing. A paused sound stops without a fade
+    void pause(Handle handle, bool on = true);
+    bool paused(Handle handle) const;
+    // Goes on from that point of the clip (also before the first update(): play, then seek = start from a point). Past the end, a sound ends
+    // and a loop wraps around
+    void seek(Handle handle, double seconds);
+    Playhead playhead(Handle handle) const;
     void setGlobalParam(std::string_view name, float value); // parameters an event couldn't find on the sound (also music stem parameters)
 
-    // Audition one clip file (an asset browser's preview button): plays it 2D on the "ui" bus at volume and replaces the previous audition.
+    // Dialogue: lines play one at a time. A line waits while another plays, the one with the higher EventDef::priority first; it interrupts a line
+    // of lower priority, and is dropped after EventDef::lineWait seconds. Its subtitle shows when it starts, for as long as it lasts
+    void say(std::string_view event, Vec3 position, std::initializer_list<Param> params = {});
+    void say2D(std::string_view event, std::initializer_list<Param> params = {});
+    void stopLines(float fadeSeconds = 0.1f); // the one playing and all that wait
+    void lines(std::vector<LineInfo>& out) const;
+
+    // Banks: clips of events with a bank are decoded by loadBank (a loading screen: it returns when they are ready) and freed by unloadBank
+    // when no loaded event uses them. Sounds that play go on. An event of a bank that isn't loaded still plays, read from disk with a warning
+    void loadBank(std::string_view bank);
+    void unloadBank(std::string_view bank);
+    bool bankLoaded(std::string_view bank) const;
+    void banks(std::vector<BankInfo>& out) const;
+
+    // Audition one clip file (an asset browser's preview button): plays it 2D on the "ui" bus at volume and replaces the previous audition,
+    // from a point of the file (seconds), once or around until stop().
     // The hidden event it uses is not in eventNames() and survives setEvents(). The file is decoded into memory on first use
-    Handle playFile(const std::string& file, float volume = 1.0f);
+    Handle playFile(const std::string& file, float volume = 1.0f, double from = 0.0, bool loop = false);
     // Waveform of a clip file for drawing: the largest absolute sample (mixed to mono, 0..1) in each of bins equal parts, and the length in seconds.
     // Reads through Desc::readFile when set. false if the file can't be read
     bool peaks(const std::string& file, uint32_t bins, std::vector<float>& out, double& seconds) const;
@@ -255,6 +342,8 @@ public:
     // Music: switches to the track at its transition point (its MusicDef::transition, or the given one). The same track again does nothing
     void playMusic(std::string_view track);
     void playMusic(std::string_view track, Quantize at);
+    // Right away and from a point of the track (seconds), in place of what plays, also the same track: a tool's playhead
+    void playMusicFrom(std::string_view track, double seconds);
     void stopMusic(float fadeSeconds = 1.0f);
     // A 2D event played on the next beat/bar of the music (right away if no music)
     Handle stinger(std::string_view event, Quantize at = Quantize::Beat, std::initializer_list<Param> params = {});

@@ -1,0 +1,52 @@
+#pragma once
+
+// What App.cpp and the panels in their own files share: glyphs, paths, docking of a panel a saved layout doesn't know.
+#include <imgui.h>
+#include <imgui_internal.h>
+
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace mkaudio::tool {
+
+// Glyphs from engine docs/TOOL_DESIGN.md section 2 (Fluent UI System Icons, names in comments)
+inline constexpr const char* kIconAdd = "\xEF\x84\x89";    // add
+inline constexpr const char* kIconRemove = "\xEE\xAF\x90"; // subtract remove from a list
+inline constexpr const char* kIconCopy = "\xEF\x8C\xAB";   // copy
+inline constexpr const char* kIconUp = "\xEF\x86\x9B";     // arrow_up move up
+inline constexpr const char* kIconPlay = "\xEF\x98\x85";   // play
+inline constexpr const char* kIconStop = "\xEF\x9C\xAA";   // stop
+inline constexpr const char* kIconPause = "\xEF\x96\xA1";  // pause
+inline constexpr const char* kIconLoop = "\xEF\x85\xB1";   // arrow_repeat_all loop: the preview, an event, a music track
+inline constexpr const char* kIconMore = "\xEE\xA0\xA4";   // more_horizontal
+inline constexpr const char* kIconLaunch = "\xEF\x96\x82"; // open open in its program
+inline constexpr const char* kIconRefresh = "\xEF\x84\xBD"; // arrow_clockwise start over
+// Panel tabs (engine docs/TOOL_DESIGN.md section 2 "Panels")
+inline constexpr const char* kIconAudio = "\xEE\xAD\x82";     // speaker_2 Events
+inline constexpr const char* kIconInspector = "\xEE\xA2\xBD"; // panel_right Event
+inline constexpr const char* kIconLayers = "\xEF\x93\x8B";    // layer MapLayers: Buses
+inline constexpr const char* kIconPreview = "\xEF\x8D\x99";   // desktop
+inline constexpr const char* kIconMusic = "\xEE\xA1\x94";     // music_note_2 MusicNote
+inline constexpr const char* kIconVolume = "\xEE\xAD\x82";    // speaker_2 Mix
+inline constexpr const char* kIconLoudness = "\xEF\x93\x87";  // the Stats glyph: Loudness
+inline constexpr const char* kIconConnect = "\xEE\xA6\x99";   // plug_connected Live
+inline constexpr const char* kIconProblems = "\xEF\xA1\xA9";  // warning Problems
+inline constexpr const char* kIconProfiler = "\xEE\xB6\x83";  // timeline Profiler
+
+inline std::filesystem::path pathOf(const std::string& utf8) { return std::filesystem::path(std::u8string(utf8.begin(), utf8.end())); }
+
+inline std::string utf8Of(const std::filesystem::path& p) {
+    const std::u8string s = p.u8string();
+    return std::string(s.begin(), s.end());
+}
+
+// Loudness over time, mirrored around the middle. played (0..1): the part before it is drawn in the accent color (App.cpp)
+void drawWave(ImDrawList& draw, ImVec2 min, ImVec2 max, const std::vector<float>& peaks, float step, float played = -1.0f);
+
+// Windows added after a layout was saved (imgui.ini) open as tabs next to the Event window
+inline void dockWithEvent() {
+    if (const ImGuiWindow* event = ImGui::FindWindowByName("###Event"); event && event->DockId) ImGui::SetNextWindowDockID(event->DockId, ImGuiCond_FirstUseEver);
+}
+
+} // namespace mkaudio::tool

@@ -88,6 +88,7 @@ void applyStyle(float scale, Screen screen) {
         s.DockingNodeHasCloseButton = false; // each tab has its own close button
         s.TabCloseButtonMinWidthSelected = 0.0f; // tabs show it only while hovered
         s.TabCloseButtonMinWidthUnselected = 0.0f;
+        s.TabMinWidthShrink = 44.0f; // tabs that don't fit get shorter ("Compos...") before any goes out of sight behind arrows
         s.WindowPadding = ImVec2(8.0f, 6.0f);
         s.FramePadding = ImVec2(7.0f, 4.0f);
         s.ItemSpacing = ImVec2(8.0f, 6.0f);

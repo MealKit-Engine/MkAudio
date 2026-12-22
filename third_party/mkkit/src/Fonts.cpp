@@ -1,5 +1,7 @@
 #include "mkkit/Fonts.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <filesystem>
 #include <initializer_list>
 #include <string>
@@ -57,13 +59,39 @@ ImFont* addText(const std::string& own, Candidates system, float size) {
     return font;
 }
 
-// Merged into the font added last
-bool addIcons(const std::string& path, float size) {
+// How high the capitals of a font stand, as a part of its line height (Hangul is centered on the same height): cap height of
+// OS/2 over ascent - descent of hhea, which is what ImGui scales a font by. Files without them count as Pretendard
+float capHeight(const ImFont* font) {
+    constexpr float kPretendard = 0.592f;
+    if (!font || font->Sources.empty() || !font->Sources[0]->FontData) return kPretendard;
+    const ImFontConfig& source = *font->Sources[0];
+    const auto* data = static_cast<const unsigned char*>(source.FontData);
+    const auto size = static_cast<std::size_t>(std::max(0, source.FontDataSize));
+    const auto u16 = [&](std::size_t at) { return at + 2 <= size ? data[at] << 8 | data[at + 1] : 0; };
+    const auto s16 = [&](std::size_t at) { return static_cast<int>(static_cast<std::int16_t>(u16(at))); };
+    const auto u32 = [&](std::size_t at) { return static_cast<std::size_t>(u16(at)) << 16 | static_cast<std::size_t>(u16(at + 2)); };
+    std::size_t start = 0;
+    if (u32(0) == 0x74746366) start = u32(12 + 4 * static_cast<std::size_t>(source.FontNo)); // 'ttcf': a collection
+    std::size_t hhea = 0, os2 = 0;
+    for (std::size_t i = 0, n = static_cast<std::size_t>(u16(start + 4)); i < n; ++i) {
+        const std::size_t entry = start + 12 + 16 * i;
+        if (u32(entry) == 0x68686561) hhea = u32(entry + 8);
+        if (u32(entry) == 0x4F532F32) os2 = u32(entry + 8);
+    }
+    if (!hhea || !os2 || u16(os2) < 2) return kPretendard;
+    const int line = s16(hhea + 4) - s16(hhea + 6), cap = s16(os2 + 88);
+    return line > 0 && cap > 0 && cap < line ? static_cast<float>(cap) / static_cast<float>(line) : kPretendard;
+}
+
+// Merged into the font added last (text)
+bool addIcons(const std::string& path, float size, const ImFont* text) {
     if (path.empty() || !exists(path)) return false;
     ImFontConfig config;
     config.MergeMode = true;
-    config.GlyphOffset = ImVec2(0.0f, 2.0f); // centers the 20 px icon grid on Korean text lines
-    return ImGui::GetIO().Fonts->AddFontFromFileTTF(path.c_str(), size + 1.0f, &config) != nullptr;
+    // The icon font's square stands on the baseline: lower it until its middle is the middle of the capitals beside it
+    const float icon = size + 1.0f;
+    config.GlyphOffset = ImVec2(0.0f, (icon - capHeight(text) * size) * 0.5f);
+    return ImGui::GetIO().Fonts->AddFontFromFileTTF(path.c_str(), icon, &config) != nullptr;
 }
 
 } // namespace
@@ -114,11 +142,11 @@ const Fonts& loadFonts(const std::string& iconFont, float size) {
         g_fonts.regular = ImGui::GetIO().Fonts->AddFontDefaultVector(&config);
     }
     addFirst(korean, size, true);
-    g_fonts.icons = addIcons(iconFont, size);
+    g_fonts.icons = addIcons(iconFont, size, g_fonts.regular);
     g_fonts.semibold = addText(bundled(iconFont, "Pretendard-SemiBold.ttf"), latinStrong, size);
     if (g_fonts.semibold) {
         addFirst(koreanStrong, size, true);
-        addIcons(iconFont, size);
+        addIcons(iconFont, size, g_fonts.semibold);
     } else {
         g_fonts.semibold = g_fonts.regular;
     }

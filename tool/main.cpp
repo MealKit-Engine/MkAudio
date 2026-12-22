@@ -5,15 +5,20 @@
 //     (<project>/tests/audio/<event>.golden, mkaudio/Golden.h): "GOLDEN ok|new|updated|FAIL <event> ...", exit code 1 on a failure
 //   MkAudio --loudness --project <folder> [--event <name>] [--max-peak <dB>]   how loud every event and music track is, without a window:
 //     "LOUDNESS <event|music> <name>: loudest <LUFS>, integrated <LUFS>, peak <dBTP>", exit code 1 if one can't be played or peaks over --max-peak
+//   MkAudio --check --project <folder> [--max-memory <MB>] [--strict]   missing clips, undefined buses, settings that do nothing, unused files:
+//     "CHECK error|warning <event|music|...> <name>: ...", exit code 1 on an error (--strict: also on a warning)
+//   MkAudio --render <out folder> --project <folder> [--event <name>]   every event (or one) as <out folder>/<event>.wav, as the game plays it
 #include "App.h"
+#include "mkaudio/Check.h"
 #include "mkaudio/Golden.h"
-
 
 #include <mkkit/SdlApp.h>
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 
+#include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -21,6 +26,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <vector>
 #include "kAppIconPng.h" // the app icon PNG (CMakeLists.txt mkkit_embed_file)
 
 namespace {
@@ -40,6 +46,91 @@ bool loadProject(const std::string& project, mkaudio::EventFile& file) {
         return std::filesystem::is_regular_file(p, ec) ? utf8Of(p) : std::string();
     });
     return true;
+}
+
+// Audio files under assets/, by the names events use
+std::vector<std::string> audioFiles(const std::string& project) {
+    std::vector<std::string> out;
+    const std::filesystem::path assets = pathOf(project) / "assets";
+    std::error_code ec;
+    for (auto it = std::filesystem::recursive_directory_iterator(assets, ec); !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+        std::string ext = utf8Of(it->path().extension());
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); });
+        if (ext != ".wav" && ext != ".ogg") continue;
+        std::string name = utf8Of(std::filesystem::relative(it->path(), assets, ec));
+        std::replace(name.begin(), name.end(), '\\', '/');
+        out.push_back(std::move(name));
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+int runCheck(const std::string& project, float maxMemory, bool strict) {
+    mkaudio::EventFile file;
+    if (!loadProject(project, file)) {
+        std::printf("CHECK FAIL cannot read %s/assets/sounds.events\n", project.c_str());
+        return 1;
+    }
+    mkaudio::CheckOptions options;
+    options.audioFiles = audioFiles(project);
+    options.maxClipBytes = static_cast<uint64_t>(std::max(maxMemory, 0.0f) * 1048576.0f);
+    int errors = 0, warnings = 0;
+    std::vector<mkaudio::ParseMessage> messages; // lines the reader skipped
+    mkaudio::EventFile again;
+    mkaudio::loadEventFile(utf8Of(pathOf(project) / "assets" / "sounds.events"), again, &messages);
+    for (const mkaudio::ParseMessage& m : messages) {
+        ++(m.error ? errors : warnings);
+        std::printf("CHECK %s line %u: %s\n", m.error ? "error" : "warning", m.line, m.text.c_str());
+    }
+    for (const mkaudio::Problem& p : mkaudio::checkEvents(file, options)) {
+        ++(p.error ? errors : warnings);
+        const std::string where = p.name.empty() ? std::string("project") : p.kind + " " + p.name;
+        std::printf("CHECK %s %s: ", p.error ? "error" : "warning", where.c_str());
+        std::printf(mkaudio::issueText(p.issue), p.detail.c_str());
+        std::printf("\n");
+    }
+    const bool failed = errors > 0 || (strict && warnings > 0);
+    std::printf("CHECK %s: %d error(s), %d warning(s)\n", failed ? "FAIL" : "PASS", errors, warnings);
+    std::fflush(stdout);
+    return failed ? 1 : 0;
+}
+
+int runRender(const std::string& project, const std::string& folder, const std::string& only) {
+    mkaudio::EventFile file;
+    if (!loadProject(project, file)) {
+        std::printf("RENDER FAIL cannot read %s/assets/sounds.events\n", project.c_str());
+        return 1;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(pathOf(folder), ec);
+    int failed = 0, count = 0;
+    for (const mkaudio::EventDef& e : file.events) {
+        if (!only.empty() && e.name != only) continue;
+        ++count;
+        mkaudio::Rendered sound;
+        std::string error;
+        const std::filesystem::path target = pathOf(folder) / (e.name + ".wav");
+        if (mkaudio::renderEvent(file, e.name, sound, error)) {
+            std::ofstream out(target, std::ios::binary | std::ios::trunc);
+            const std::string bytes = mkaudio::writeWav(sound);
+            out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+            out.close();
+            if (!out) error = "cannot write " + utf8Of(target);
+        }
+        if (error.empty())
+            std::printf("RENDER ok %s (%.2f s)\n", e.name.c_str(), static_cast<double>(sound.samples.size() / sound.channels) / sound.sampleRate);
+        else {
+            std::printf("RENDER FAIL %s: %s\n", e.name.c_str(), error.c_str());
+            ++failed;
+        }
+    }
+    if (!only.empty() && count == 0) {
+        std::printf("RENDER FAIL no event named %s\n", only.c_str());
+        ++failed;
+    }
+    std::printf("RENDER %s: %d event(s), %d failed\n", failed ? "FAIL" : "PASS", count, failed);
+    std::fflush(stdout);
+    return failed ? 1 : 0;
 }
 
 int runLoudness(const std::string& project, const std::string& only, float maxPeak) {
@@ -134,15 +225,19 @@ int runGolden(const std::string& project, bool update, const std::string& only) 
 } // namespace
 
 int main(int argc, char** argv) {
-    std::string project, onlyEvent;
-    bool golden = false, update = false, loudness = false;
-    float maxPeak = 1000.0f;
+    std::string project, onlyEvent, renderTo;
+    bool golden = false, update = false, loudness = false, check = false, strict = false;
+    float maxPeak = 1000.0f, maxMemory = 0.0f;
     mkkit::CommonArgs common; // --frames, --capture, --lang, --select (mkkit/AppFrame.h)
     for (int i = 1; i < argc; ++i) {
         if (common.take(i, argc, argv)) continue;
         if (std::strcmp(argv[i], "--project") == 0 && i + 1 < argc) project = argv[++i];
         else if (std::strcmp(argv[i], "--golden") == 0) golden = true;
         else if (std::strcmp(argv[i], "--loudness") == 0) loudness = true;
+        else if (std::strcmp(argv[i], "--check") == 0) check = true;
+        else if (std::strcmp(argv[i], "--strict") == 0) strict = true;
+        else if (std::strcmp(argv[i], "--max-memory") == 0 && i + 1 < argc) maxMemory = static_cast<float>(std::atof(argv[++i]));
+        else if (std::strcmp(argv[i], "--render") == 0 && i + 1 < argc) renderTo = argv[++i];
         else if (std::strcmp(argv[i], "--max-peak") == 0 && i + 1 < argc) maxPeak = static_cast<float>(std::atof(argv[++i]));
         else if (std::strcmp(argv[i], "--update") == 0) update = true;
         else if (std::strcmp(argv[i], "--event") == 0 && i + 1 < argc) onlyEvent = argv[++i];
@@ -152,11 +247,13 @@ int main(int argc, char** argv) {
         }
     }
 
-    if (golden || loudness) {
+    if (golden || loudness || check || !renderTo.empty()) {
         if (project.empty()) {
-            std::printf("--%s needs --project <folder>\n", golden ? "golden" : "loudness");
+            std::printf("--%s needs --project <folder>\n", golden ? "golden" : loudness ? "loudness" : check ? "check" : "render");
             return 1;
         }
+        if (check) return runCheck(project, maxMemory, strict);
+        if (!renderTo.empty()) return runRender(project, renderTo, onlyEvent);
         return golden ? runGolden(project, update, onlyEvent) : runLoudness(project, onlyEvent, maxPeak);
     }
     mkaudio::tool::App app;

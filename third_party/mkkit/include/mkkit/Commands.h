@@ -56,6 +56,11 @@ struct Command {
 
 class Commands {
 public:
+    Commands() = default;
+    ~Commands();
+    Commands(const Commands&) = delete; // tooltips look shortcuts up in the table set last (Controls.h nameTooltip)
+    Commands& operator=(const Commands&) = delete;
+
     Translate translate = nullptr; // nullptr: the kit's text, else the English name
 
     void set(std::vector<Command> commands);

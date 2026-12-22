@@ -1,0 +1,57 @@
+#pragma once
+
+// Mistakes in an event file that the game plays around in silence: missing clips, buses nobody defined, settings that do nothing.
+// The MkAudio tool's Problems panel and MkAudio --check use it. Reads the clip files, so it takes a moment on a big project.
+#include "mkaudio/Events.h"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace mkaudio {
+
+struct ClipInfo {
+    double seconds = 0.0;
+    uint32_t sampleRate = 0, channels = 0;
+    uint64_t bytes = 0; // decoded, as the mixer keeps it (float at 48 kHz)
+};
+bool readClipInfo(const std::string& file, ClipInfo& out); // false if it can't be decoded
+
+enum class Issue : uint8_t {
+    NoClips,         // the event or track has nothing to play
+    MissingClip,     // the file isn't there
+    UnreadableClip,  // the file can't be decoded
+    NoParam,         // switch or blend without a parameter
+    UnknownBus,      // not a standard bus and not defined
+    DucksItself,     // duckBy or sidechain names the bus itself or one inside it
+    TooManyClips,    // a blend plays the first 4, a track the first 8 stems
+    WeightsIgnored,  // weights on a container that isn't random
+    RepeatIgnored,   // a loop never ends, so it never repeats
+    Distances,       // maxDistance isn't past minDistance
+    LongInMemory,    // a long clip that isn't streamed
+    StemLength,      // stems drift apart
+    LoopRegion,      // loopStart/loopEnd outside the track or the wrong way round
+    LoopBars,        // the loop isn't a whole number of bars
+    UnusedClip,      // an audio file no event or track uses
+    Memory,          // all clips together are over the budget
+};
+// English text with one %s for Problem::detail
+const char* issueText(Issue issue);
+
+struct Problem {
+    Issue issue = Issue::NoClips;
+    bool error = false;  // the game is missing a sound; false = a warning
+    std::string kind;    // "event", "music", "mixbus", "snapshot", "clip", "" for the whole file
+    std::string name;
+    std::string detail;
+};
+
+struct CheckOptions {
+    std::vector<std::string> audioFiles; // every clip name there is (empty = unused clips aren't looked for)
+    uint64_t maxClipBytes = 0;           // decoded clips of all banks together (0 = no limit)
+    double longSeconds = 30.0;           // clips over this should be streamed
+};
+// The clips must be resolved (resolveClips). Problems are in file order
+std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& options = {});
+
+} // namespace mkaudio

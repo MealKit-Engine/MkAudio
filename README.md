@@ -17,17 +17,21 @@ mixer.stinger("victory", mkaudio::Quantize::Beat);
 
 The runtime (`mkaudio::Mixer`, built on [miniaudio](https://github.com/mackron/miniaudio)) handles, FMOD/Wwise style:
 
-- containers: random (never the same clip twice in a row), switch, blend (crossfade along a parameter)
+- containers: random (never the same clip twice in a row, clips can be likelier than others), sequence, switch, blend (crossfade along a parameter)
+- a start delay, fade in and out, and playing again after a random pause (birds, creaks)
 - random volume and pitch, parameter curves for volume, pitch and low-pass
-- 3D position with linear attenuation, buses with volume and peak meters
+- 3D position with three falloff shapes and Doppler, buses with volume and peak meters
+- bus effects: high-pass and 3-band EQ, compressor (also driven by another bus: a sidechain), echo, reverb, limiter
 - instance limits with stealing (oldest, quietest, none), cooldowns, same-frame grouping
 - voice management: a cap on mixed voices, inaudible loops become virtual and resume in place
 - subtitles for sounds that carry a caption key
+- dialogue lines: `say("hello", pos)` plays one line at a time, the higher priority first; a line that waited too long is dropped and its subtitle lasts as long as the line
+- clip banks: events with `bank forest` have their clips in memory only between `loadBank("forest")` and `unloadBank("forest")`; `Desc::clipBudgetBytes` logs a warning when the clips in memory pass it
 - occlusion: the game reports how blocked each 3D voice is (`emitters()` → its own rays → `setOcclusion()`), the voice gets quieter and muffled
 - reverb (Freeverb) on buses that ask for it, moving smoothly to new values (`setReverb`, e.g. from reverb zones)
 - ducking (a bus goes down while another one sounds) and snapshots (sets of bus volume/low-pass, faded in and out: `setSnapshot("pause", true)`)
 - interactive music: tracks with BPM and time signature switch on the next beat or bar, scheduled to the PCM frame, with a crossfade;
-  stems that come in one by one along a parameter (`setGlobalParam("tension", x)`), stingers on the next beat/bar
+  a loop region, so an intro plays once; stems that come in one by one along a parameter (`setGlobalParam("tension", x)`), stingers on the next beat/bar
 
 Events and buses live in one text file that merges in git (`mkaudio/Events.h`, in a MealKit project `assets/sounds.events`):
 
@@ -40,8 +44,9 @@ parent music
 volume 0.6
 
 mixbus music
-duckBy voice
-duckVolume 0.35
+eqMid -2
+compressor true
+sidechain voice
 
 mixbus sfx
 reverb true
@@ -65,6 +70,14 @@ clips sounds/hit_1.wav sounds/hit_2.wav sounds/hit_3.wav
 param speed
 paramMax 15
 volumeAtMin 0.2
+
+event birds
+clips sounds/bird_1.wav sounds/bird_2.wav
+weights 3 1
+repeatMin 4
+repeatMax 12
+falloff inverse
+bank forest
 ```
 
 `mkaudio::loadEventFile` reads it (keys left out keep their defaults) and `saveEventFile` writes it back the same way.
@@ -73,7 +86,9 @@ Clip files are opened from disk by default. When they live in a pack file or mem
 
 ## MkAudio (the authoring tool)
 
-`MkAudio` is the app sound designers use: a list of events, every setting of an event with curve and distance graphs, clips picked from the project's `assets/`, buses with parents, mix volumes, reverb, ducking and live meters, music tracks (stems, tempo, transitions; preview with the stem parameter and stingers), snapshots (preview on/off) and a reverb preview, preview through the same runtime the game uses (parameter, distance and occlusion sliders), undo, and a live connection to a running MealKit game or editor of the project (play the event in the game, see the game's voices and buses; saving updates the game at once). Every clip and music stem shows its waveform and length; a click on it plays that file alone, without the event's volume, pitch or bus.
+`MkAudio` is the app sound designers use: a list of events, every setting of an event with curve and distance graphs, clips picked from the project's `assets/`, buses with parents, mix volumes, reverb, ducking and live meters, music tracks (stems, tempo, transitions; preview with the stem parameter and stingers), snapshots (preview on/off) and a reverb preview, preview through the same runtime the game uses (parameter, distance and occlusion sliders), undo, and a live connection to a running MealKit game or editor of the project (play the event in the game, see the game's voices and buses; saving updates the game at once).
+
+**Playing**: the Preview panel (and the Music tab, for a track) has play or pause, stop, loop and the time, under the waveform of what plays. A press on a waveform plays from that point, a drag moves through the sound, and the flag it leaves is where play starts the next time; stop goes back to the flag, a second stop to the beginning. Space plays or pauses, F5 plays from the start, Esc stops, L loops. The waveforms in a clip list play that file alone, without the event's volume, pitch or bus. "..." in the Preview panel has the rest: say the event as a dialogue line, play it in the game. The library side is `Mixer::pause`, `seek`, `playhead`, `playFile` and `playMusicFrom`.
 
 ```sh
 build/linux/bin/MkAudio --project   # build/<os>/bin <MealKit project folder>
@@ -86,6 +101,14 @@ Without a project it starts on the suite's recent projects and [Open folder...].
 Golden render tests: `MkAudio --golden --project <folder>` renders every event alone without a device (2D, fixed seed, parameters at their defaults) and compares its loudness over time (rms and peak per 10 ms, in dB) with `<project>/tests/audio/<event>.golden`, within 1.5 dB above -60 dB, so a changed clip, curve or bus fails while float noise between compilers does not. A missing file is written; `--update` rewrites them after an intended change, `--event <name>` runs one. It prints `GOLDEN ok|new|updated|FAIL <event>` and exits with 1 on a failure. The library side is `mkaudio/Golden.h` (`renderEnvelope`, `compareEnvelopes`).
 
 **Loudness**: the Loudness panel shows how loud the preview is as people hear it (LUFS, ITU-R BS.1770: now, over 3 s, over the whole time) and its highest true peak, and **Measure loudness** lists every event and music track at its game volume, so one that is far louder than the rest stands out. A sound louder than 0 dBTP distorts: turn on **Limiter** in a bus's effects (`limiter true`, `ceiling <dB>`; usually on `master`), which turns the bus down for the moments that would pass the ceiling (5 ms look-ahead). Neither costs anything when off. Without a window: `MkAudio --loudness --project <folder> [--event <name>] [--max-peak <dB>]` prints the same table and exits with 1 when a sound can't be read or passes the peak. The library side is `mkaudio/Loudness.h` (`LoudnessMeter`), `Mixer::setLoudnessMeter` and `mkaudio/Golden.h` (`measureEvent`, `measureMusic`).
+
+**Bring to** in the same panel sets the volume of the selected event, or of every event, so its loudest 400 ms comes to the level you give (`mkaudio::matchedVolume`).
+
+**Problems** checks the events as you edit: missing or unreadable clips, buses nobody defined, settings that do nothing, stems of different lengths, loops that aren't whole bars, long clips kept in memory, audio files nothing uses. A click shows the event. Without a window: `MkAudio --check --project <folder> [--max-memory <MB>] [--strict]` prints `CHECK error|warning ...` and exits with 1 on an error (with `--strict` also on a warning). The library side is `mkaudio/Check.h`.
+
+**Profiler** shows the last 30 seconds of the preview or of the running game: how many sounds were mixed, the time they took, the master level and a row per event, and for the preview also where a sound was dropped and why, and the memory each bank takes. It records only while its tab is open.
+
+**File > Export Event to WAV...** writes the selected event as the game would play it alone (24-bit, 48 kHz, with its bus effects). `MkAudio --render <out folder> --project <folder> [--event <name>]` does it for every event. The library side is `renderEvent` and `writeWav` in `mkaudio/Golden.h`.
 
 The MealKit editor lists it in its **Tools** menu when the folder with `MkAudio` and `mealkit-tool.txt` is in `%LOCALAPPDATA%\MealKit\tools\` (or pass `--tool-path build/<os>/bin` to the editor). Built with SDL3 and Dear ImGui.
 

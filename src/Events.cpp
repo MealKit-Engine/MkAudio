@@ -11,7 +11,7 @@ namespace mkaudio {
 namespace {
 
 // One event key: file name and EventDef field
-enum class Kind : uint8_t { Float, Bool, UInt, String, Clips, ContainerKind, StealKind };
+enum class Kind : uint8_t { Float, Bool, UInt, String, Clips, ContainerKind, StealKind, Weights, FalloffKind };
 struct Key {
     const char* name;
     Kind kind;
@@ -24,6 +24,7 @@ struct Key {
 // Write order = the order of this table
 const Key kKeys[] = {
     {"clips", Kind::Clips},
+    {"weights", Kind::Weights},
     {"container", Kind::ContainerKind},
     {"param", Kind::String, nullptr, nullptr, nullptr, &EventDef::param},
     {"paramMin", Kind::Float, &EventDef::paramMin},
@@ -32,6 +33,12 @@ const Key kKeys[] = {
     {"volumeRandom", Kind::Float, &EventDef::volumeRandom},
     {"pitch", Kind::Float, &EventDef::pitch},
     {"pitchRandom", Kind::Float, &EventDef::pitchRandom},
+    {"delay", Kind::Float, &EventDef::delay},
+    {"delayRandom", Kind::Float, &EventDef::delayRandom},
+    {"fadeIn", Kind::Float, &EventDef::fadeIn},
+    {"fadeOut", Kind::Float, &EventDef::fadeOut},
+    {"repeatMin", Kind::Float, &EventDef::repeatMin},
+    {"repeatMax", Kind::Float, &EventDef::repeatMax},
     {"volumeAtMin", Kind::Float, &EventDef::volumeAtMin},
     {"volumeAtMax", Kind::Float, &EventDef::volumeAtMax},
     {"pitchAtMin", Kind::Float, &EventDef::pitchAtMin},
@@ -41,15 +48,19 @@ const Key kKeys[] = {
     {"spatial", Kind::Bool, nullptr, &EventDef::spatial},
     {"minDistance", Kind::Float, &EventDef::minDistance},
     {"maxDistance", Kind::Float, &EventDef::maxDistance},
+    {"falloff", Kind::FalloffKind},
+    {"doppler", Kind::Float, &EventDef::doppler},
     {"bus", Kind::String, nullptr, nullptr, nullptr, &EventDef::bus},
     {"loop", Kind::Bool, nullptr, &EventDef::loop},
     {"stream", Kind::Bool, nullptr, &EventDef::stream},
+    {"bank", Kind::String, nullptr, nullptr, nullptr, &EventDef::bank},
     {"priority", Kind::UInt, nullptr, nullptr, &EventDef::priority},
     {"maxInstances", Kind::UInt, nullptr, nullptr, &EventDef::maxInstances},
     {"steal", Kind::StealKind},
     {"cooldown", Kind::Float, &EventDef::cooldown},
     {"subtitle", Kind::String, nullptr, nullptr, nullptr, &EventDef::subtitle},
     {"subtitleSeconds", Kind::Float, &EventDef::subtitleSeconds},
+    {"lineWait", Kind::Float, &EventDef::lineWait},
     {"occlusionVolume", Kind::Float, &EventDef::occlusionVolume},
     {"occlusionLowpass", Kind::Float, &EventDef::occlusionLowpass},
 };
@@ -109,12 +120,30 @@ bool setKey(EventDef& e, const Key& k, const std::string& value) {
         if (value == "random") e.container = Container::Random;
         else if (value == "switch") e.container = Container::Switch;
         else if (value == "blend") e.container = Container::Blend;
+        else if (value == "sequence") e.container = Container::Sequence;
         else return false;
         return true;
     case Kind::StealKind:
         if (value == "oldest") e.steal = Steal::Oldest;
         else if (value == "quietest") e.steal = Steal::Quietest;
         else if (value == "none") e.steal = Steal::None;
+        else return false;
+        return true;
+    case Kind::Weights: {
+        std::vector<float> weights;
+        std::istringstream in(value);
+        std::string word;
+        while (in >> word) {
+            weights.push_back(0.0f);
+            if (!parseFloat(word, weights.back()) || !(weights.back() >= 0.0f)) return false;
+        }
+        e.weights = std::move(weights);
+        return true;
+    }
+    case Kind::FalloffKind:
+        if (value == "linear") e.falloff = Falloff::Linear;
+        else if (value == "inverse") e.falloff = Falloff::Inverse;
+        else if (value == "squared") e.falloff = Falloff::Squared;
         else return false;
         return true;
     }
@@ -154,6 +183,19 @@ std::string keyLine(const EventDef& e, const Key& k) {
         if (e.steal == d.steal) return {};
         value = stealName(e.steal);
         break;
+    case Kind::Weights: {
+        bool even = true;
+        for (const float w : e.weights) {
+            even = even && w == 1.0f;
+            value += (value.empty() ? "" : " ") + number(w);
+        }
+        if (even) return {};
+        break;
+    }
+    case Kind::FalloffKind:
+        if (e.falloff == d.falloff) return {};
+        value = falloffName(e.falloff);
+        break;
     }
     return std::string(k.name) + " " + value + "\n";
 }
@@ -166,6 +208,29 @@ bool parseQuantize(const std::string& text, Quantize& out) {
     return true;
 }
 
+// Bus effect keys that came with 0.7, in write order
+struct BusFloat {
+    const char* name;
+    float BusDef::*f;
+};
+const BusFloat kBusFloats[] = {
+    {"highpass", &BusDef::highpass},
+    {"eqLow", &BusDef::eqLow},
+    {"eqLowHz", &BusDef::eqLowHz},
+    {"eqMid", &BusDef::eqMid},
+    {"eqMidHz", &BusDef::eqMidHz},
+    {"eqHigh", &BusDef::eqHigh},
+    {"eqHighHz", &BusDef::eqHighHz},
+    {"compThreshold", &BusDef::compThreshold},
+    {"compRatio", &BusDef::compRatio},
+    {"compAttack", &BusDef::compAttack},
+    {"compRelease", &BusDef::compRelease},
+    {"compMakeup", &BusDef::compMakeup},
+    {"echoTime", &BusDef::echoTime},
+    {"echoFeedback", &BusDef::echoFeedback},
+    {"echoMix", &BusDef::echoMix},
+};
+
 // Keys of the other blocks: -1 unknown, 0 bad value, 1 read
 int setBusKey(BusDef& b, const std::string& key, const std::string& value) {
     if (key == "parent") b.parent = value;
@@ -177,7 +242,13 @@ int setBusKey(BusDef& b, const std::string& key, const std::string& value) {
     else if (key == "duckRelease") return parseFloat(value, b.duckRelease);
     else if (key == "limiter") return parseBool(value, b.limiter);
     else if (key == "ceiling") return parseFloat(value, b.ceiling);
-    else return -1;
+    else if (key == "compressor") return parseBool(value, b.compressor);
+    else if (key == "sidechain") b.sidechain = value;
+    else {
+        for (const BusFloat& k : kBusFloats)
+            if (key == k.name) return parseFloat(value, b.*k.f);
+        return -1;
+    }
     return 1;
 }
 
@@ -222,6 +293,8 @@ int setMusicKey(MusicDef& m, const std::string& key, const std::string& value) {
     else if (key == "stemFade") return parseFloat(value, m.stemFade);
     else if (key == "volume") return parseFloat(value, m.volume);
     else if (key == "loop") return parseBool(value, m.loop);
+    else if (key == "loopStart") return parseFloat(value, m.loopStart);
+    else if (key == "loopEnd") return parseFloat(value, m.loopEnd);
     else return -1;
     return 1;
 }
@@ -231,7 +304,8 @@ std::filesystem::path pathOf(const std::string& utf8) { return std::filesystem::
 
 } // namespace
 
-const char* containerName(Container c) { return c == Container::Blend ? "blend" : c == Container::Switch ? "switch" : "random"; }
+const char* containerName(Container c) { return c == Container::Blend ? "blend" : c == Container::Switch ? "switch" : c == Container::Sequence ? "sequence" : "random"; }
+const char* falloffName(Falloff f) { return f == Falloff::Inverse ? "inverse" : f == Falloff::Squared ? "squared" : "linear"; }
 const char* stealName(Steal s) { return s == Steal::Quietest ? "quietest" : s == Steal::None ? "none" : "oldest"; }
 const char* quantizeName(Quantize q) { return q == Quantize::Immediate ? "immediate" : q == Quantize::Beat ? "beat" : "bar"; }
 
@@ -346,6 +420,10 @@ std::string writeEvents(const EventFile& file) {
         if (b.duckRelease != defaultBus.duckRelease) out += "duckRelease " + number(b.duckRelease) + "\n";
         if (b.limiter != defaultBus.limiter) out += std::string("limiter ") + (b.limiter ? "true" : "false") + "\n";
         if (b.ceiling != defaultBus.ceiling) out += "ceiling " + number(b.ceiling) + "\n";
+        if (b.compressor != defaultBus.compressor) out += std::string("compressor ") + (b.compressor ? "true" : "false") + "\n";
+        if (b.sidechain != defaultBus.sidechain) out += "sidechain " + b.sidechain + "\n";
+        for (const BusFloat& k : kBusFloats)
+            if (b.*k.f != defaultBus.*k.f) out += std::string(k.name) + " " + number(b.*k.f) + "\n";
     }
     static const SnapshotDef defaultSnapshot;
     for (const SnapshotDef& sn : file.snapshots) {
@@ -377,6 +455,8 @@ std::string writeEvents(const EventFile& file) {
         num("volume", mu.volume, d.volume);
         if (mu.bus != d.bus) out += "bus " + mu.bus + "\n";
         if (mu.loop != d.loop) out += std::string("loop ") + (mu.loop ? "true" : "false") + "\n";
+        num("loopStart", mu.loopStart, d.loopStart);
+        num("loopEnd", mu.loopEnd, d.loopEnd);
     }
     for (const EventDef& e : file.events) {
         out += "\nevent " + e.name + "\n";

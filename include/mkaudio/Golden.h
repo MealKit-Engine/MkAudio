@@ -53,5 +53,15 @@ GoldenDiff compareEnvelopes(const Envelope& expected, const Envelope& actual, fl
 // Loudness panel and MkAudio --loudness show. Compare one-shots by maxMomentary, loops and music by integrated
 bool measureEvent(const EventFile& file, const std::string& event, LoudnessInfo& out, std::string& error);
 bool measureMusic(const EventFile& file, const std::string& track, LoudnessInfo& out, std::string& error);
+// The volume that brings a sound measured at `measured` LUFS to `target`, up to maxVolume
+float matchedVolume(float volume, float measured, float target, float maxVolume = 2.0f);
+
+// An event as the game plays it (2D, parameters at their defaults, through its buses), for a video or another program
+struct Rendered {
+    uint32_t sampleRate = 48000, channels = 2;
+    std::vector<float> samples; // interleaved
+};
+bool renderEvent(const EventFile& file, const std::string& event, Rendered& out, std::string& error, const GoldenOptions& options = {});
+std::string writeWav(const Rendered& sound); // 24-bit WAV file bytes; samples over 1 are cut
 
 } // namespace mkaudio

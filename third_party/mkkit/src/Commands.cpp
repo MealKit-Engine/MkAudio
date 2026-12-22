@@ -73,11 +73,33 @@ ImGuiKeyChord pressedChord() {
     return 0;
 }
 
+const Commands* g_table = nullptr; // the app's table, for the shortcuts in tooltips
+
+// "Open project" on a button is the command "Open project..."
+std::string shortcutOfLabel(const char* text) {
+    if (!g_table) return {};
+    for (const Command& c : g_table->all()) {
+        if (!c.chord || !Commands::available(c)) continue;
+        std::string name = g_table->label(c.name);
+        if (name.size() > 3 && name.compare(name.size() - 3, 3, "...") == 0 && name != text) name.resize(name.size() - 3);
+        if (name == text) return Commands::chordText(c.chord);
+    }
+    return {};
+}
+
 bool uses(const Command& c, ImGuiKeyChord chord) { return chord && (c.chord == chord || c.chord2 == chord); }
 
 } // namespace
 
+Commands::~Commands() {
+    if (g_table != this) return;
+    g_table = nullptr;
+    setShortcutLookup(nullptr);
+}
+
 void Commands::set(std::vector<Command> commands) {
+    g_table = this;
+    setShortcutLookup(&shortcutOfLabel);
     m_commands = std::move(commands);
     for (Command& c : m_commands) {
         c.defaultChord = c.chord;
@@ -145,7 +167,11 @@ bool Commands::runShortcuts(bool blocked) {
         if (io.WantTextInput && !(c.flags & kWhileTyping)) continue;
         const ImGuiInputFlags flags = (c.flags & kRepeat) ? ImGuiInputFlags_Repeat : ImGuiInputFlags_None;
         const bool hit = (c.chord && ImGui::IsKeyChordPressed(c.chord, flags)) || (c.chord2 && ImGui::IsKeyChordPressed(c.chord2, flags));
+        // The keyboard is on an item (its outline shows): Space presses that item, not the command too
+        if (hit && ImGui::GetIO().NavVisible && ImGui::IsKeyPressed(ImGuiKey_Space, false) && (c.chord == ImGuiKey_Space || c.chord2 == ImGuiKey_Space)) continue;
         if (hit && enabled(c) && (!c.keysApply || c.keysApply())) {
+            // Esc as a command (stop) is not a step out of the focused panel: Dear ImGui would draw its outline
+            if (c.chord == ImGuiKey_Escape) ImGui::SetNavCursorVisible(false);
             const std::function<void()> action = c.run;
             action();
             return true;
@@ -284,9 +310,7 @@ void drawShortcutList(Commands& commands, const ShortcutList& list) {
         ImGui::Dummy(ImVec2(room, height));
         const bool cut = ImGui::CalcTextSize(name).x > room;
         ImDrawList* draw = ImGui::GetWindowDrawList();
-        draw->PushClipRect(pos, ImVec2(pos.x + room, pos.y + height), true);
-        draw->AddText(ImVec2(pos.x, pos.y + style.FramePadding.y), ImGui::GetColorU32(ImGuiCol_Text), name);
-        draw->PopClipRect();
+        ImGui::RenderTextEllipsis(draw, ImVec2(pos.x, pos.y + style.FramePadding.y), ImVec2(pos.x + room, pos.y + height), pos.x + room, name, nullptr, nullptr);
         if (tooltip) ImGui::SetItemTooltip("%s", tooltip);
         else if (cut) ImGui::SetItemTooltip("%s", name);
         ImGui::SameLine(x0 + column);

@@ -1,5 +1,6 @@
 #include "mkaudio/Mixer.h"
 
+#include "BusEffects.h"
 #include "MiniaudioConfig.h"
 
 #include <algorithm>
@@ -9,6 +10,7 @@
 #include <cstring>
 #include <filesystem>
 #include <memory>
+#include <utility>
 
 namespace mkaudio {
 namespace {
@@ -20,6 +22,8 @@ constexpr float kInaudible = 0.002f;     // below this counts as inaudible (virt
 constexpr uint32_t kMaxStems = 8;        // stems of one music track
 constexpr float kOcclusionEase = 0.12f;  // seconds occlusion takes to follow a new amount
 constexpr float kOpenCutoff = 20000.0f;  // lowpass "open" (Hz)
+constexpr double kLineGap = 0.2;         // seconds between two dialogue lines
+constexpr float kTeleport = 150.0f;      // m/s: a faster move is a jump, not a movement to hear (Doppler)
 constexpr double kLookahead = 0.05;      // seconds ahead music/stinger times are scheduled (the audio thread mixes in chunks)
 
 // Clip files through Desc::readFile (pack files): the whole file is read on open and served from memory
@@ -208,7 +212,8 @@ struct Limiter {
     }
 };
 
-// Node after each bus: lowpass (snapshots) → reverb (buses with reverb) → limiter (buses with one) → peak meter, loudness (master).
+// Node after each bus: equalizer → lowpass (snapshots) → compressor → echo → reverb → limiter (each on buses that have it) → peak meter,
+// loudness (master).
 // The main thread writes the atomics, the audio thread keeps the rest
 struct FxNode {
     ma_node_base base;
@@ -220,8 +225,20 @@ struct FxNode {
     std::atomic<float> ceiling{1.0f}, limiterGain{1.0f};
     std::atomic<bool> loudnessOn{false}, loudnessReset{false};
     std::atomic<float> loudness[6] = {}; // LoudnessInfo's fields in order
+    std::atomic<float> eq[Equalizer::kValues] = {};
+    std::atomic<bool> compressorOn{false};
+    std::atomic<float> comp[5] = {};         // threshold, ratio, attack, release, makeup
+    std::atomic<FxNode*> sidechain{nullptr}; // buses live until shutdown
+    std::atomic<float> compressorGain{1.0f};
+    std::atomic<float> level{0.0f};          // peak of the last chunk (what a sidechain reads)
+    std::atomic<bool> echoOn{false};
+    std::atomic<float> echo[3] = {};         // time, feedback, mix
     uint32_t rate = 48000;
     // audio thread only
+    Equalizer equalizer;
+    bool compressing = false, echoing = false;
+    Compressor compressor;
+    Echo repeats;
     float applied = 0.0f;
     float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f, a1 = 0.0f, a2 = 0.0f;
     float z[2][2] = {};
@@ -246,6 +263,10 @@ void fxProcess(ma_node* node, const float** framesIn, ma_uint32* frameCountIn, f
     if (input) std::copy(framesIn[0], framesIn[0] + frames * channels, out);
     else std::fill(out, out + frames * channels, 0.0f); // nothing connected (a reverb tail still rings)
     const ma_uint32 used = std::min(channels, 2u);
+
+    float eq[Equalizer::kValues];
+    for (int i = 0; i < Equalizer::kValues; ++i) eq[i] = fx->eq[i].load(std::memory_order_relaxed);
+    fx->equalizer.process(out, frames, channels, eq, fx->rate);
 
     // Lowpass (2-pole Butterworth, RBJ cookbook)
     const float cutoff = fx->cutoff.load(std::memory_order_relaxed);
@@ -272,6 +293,28 @@ void fxProcess(ma_node* node, const float** framesIn, ma_uint32* frameCountIn, f
                 fx->z[c][1] = fx->b2 * x - fx->a2 * y;
                 x = y;
             }
+
+    const bool compress = fx->compressorOn.load(std::memory_order_acquire);
+    if (compress) {
+        if (!fx->compressing) fx->compressor.clear();
+        const FxNode* key = fx->sidechain.load(std::memory_order_acquire);
+        float v[5];
+        for (int i = 0; i < 5; ++i) v[i] = fx->comp[i].load(std::memory_order_relaxed);
+        const float gain = fx->compressor.process(out, frames, channels, key ? key->level.load(std::memory_order_relaxed) : -1.0f, v[0], v[1], v[2], v[3],
+                                                  v[4], fx->rate);
+        fx->compressorGain.store(gain, std::memory_order_relaxed);
+    } else if (fx->compressing) {
+        fx->compressorGain.store(1.0f, std::memory_order_relaxed);
+    }
+    fx->compressing = compress;
+
+    const bool echo = fx->echoOn.load(std::memory_order_acquire);
+    if (echo) {
+        if (!fx->echoing) fx->repeats.clear();
+        fx->repeats.process(out, frames, channels, fx->echo[0].load(std::memory_order_relaxed), fx->echo[1].load(std::memory_order_relaxed),
+                            fx->echo[2].load(std::memory_order_relaxed), fx->rate);
+    }
+    fx->echoing = echo;
 
     // Reverb (dry passes as is, wet is added; wet eases across the chunk)
     const bool on = fx->reverbOn.load(std::memory_order_acquire);
@@ -319,9 +362,10 @@ void fxProcess(ma_node* node, const float** framesIn, ma_uint32* frameCountIn, f
         if (fx->meter.process(out, frames, channels) || reset) publishLoudness(*fx, fx->meter.info());
     }
 
-    float peak = fx->peak.load(std::memory_order_relaxed) * 0.97f; // decays slowly
-    for (ma_uint32 i = 0; i < frames * channels; ++i) peak = std::max(peak, std::fabs(out[i]));
-    fx->peak.store(peak, std::memory_order_relaxed);
+    float level = 0.0f;
+    for (ma_uint32 i = 0; i < frames * channels; ++i) level = std::max(level, std::fabs(out[i]));
+    fx->level.store(level, std::memory_order_relaxed);
+    fx->peak.store(std::max(level, fx->peak.load(std::memory_order_relaxed) * 0.97f), std::memory_order_relaxed); // decays slowly
     if (input) *frameCountIn = frames;
     *frameCountOut = frames;
 }
@@ -357,13 +401,15 @@ struct MusicTrack {
     float weights[kMaxStems] = {};
     uint32_t stemCount = 0;
     uint64_t start = 0;        // engine frame the track starts at
-    uint64_t origin = 0;       // engine frame of beat 0 (start + offset)
+    uint64_t from = 0;         // frame of the stems it starts at (playMusicFrom)
+    int64_t origin = 0;        // engine frame of beat 0 (start + offset - from: before 0 for a track that began in its middle)
     uint64_t end = UINT64_MAX; // engine frame it's silent after (stopping)
 };
 
 struct Clip {
     std::string file;
     bool decoded = false;
+    uint64_t bytes = 0; // decoded
     ma_sound source; // pre-decoded source (copied to play, only when decoded)
 };
 
@@ -375,6 +421,7 @@ struct EventInfo {
     uint32_t bus = 0;
     double lastPlay = -1e9;
     uint32_t lastClip = 0xFFFFFFFFu;
+    bool warned = false; // played while its bank wasn't loaded
 };
 
 constexpr uint32_t kMissing = 0xFFFFFFFFu;
@@ -409,7 +456,23 @@ struct Voice {
     float audibility = 0.0f;
     float distance = 0.0f;
     float occlusion = 0.0f, occlusionTarget = 0.0f;
-    uint64_t startAt = 0; // stinger: engine frame to start at (0 = right away)
+    uint64_t startAt = 0; // stinger, delay: engine frame to start at (0 = right away)
+    bool waiting = false; // repeating event between two clips
+    double nextAt = 0.0;  // when the next one plays
+    bool paused = false;
+    uint64_t pausedAt = 0; // engine frame
+    double from = 0.0;     // point of the clip it starts at (seek before it is mixed), seconds
+    Vec3 lastPosition, velocity; // m/s, eased (Doppler)
+};
+
+// A dialogue line that waits for its turn
+struct Line {
+    std::string event;
+    bool spatial = false;
+    Vec3 position;
+    std::vector<std::pair<std::string, float>> params;
+    uint32_t priority = 0;
+    double asked = 0.0;
 };
 
 float lerpf(float a, float b, float t) { return a + (b - a) * t; }
@@ -419,7 +482,29 @@ float distanceOf(Vec3 a, Vec3 b) {
     return std::sqrt(x * x + y * y + z * z);
 }
 
+// Speed of something that moved from `last` to `position`, eased over 50 ms
+void follow(Vec3& velocity, Vec3& last, Vec3 position, double dt) {
+    if (dt <= 0.0) return;
+    const float t = static_cast<float>(dt), k = std::min(t / 0.05f, 1.0f);
+    Vec3 v{(position.x - last.x) / t, (position.y - last.y) / t, (position.z - last.z) / t};
+    if (v.x * v.x + v.y * v.y + v.z * v.z > kTeleport * kTeleport) v = velocity = {};
+    velocity = {lerpf(velocity.x, v.x, k), lerpf(velocity.y, v.y, k), lerpf(velocity.z, v.z, k)};
+    last = position;
+}
+
+bool repeats(const EventDef& d) { return !d.loop && (d.repeatMin > 0.0f || d.repeatMax > 0.0f); }
+
 } // namespace
+
+float attenuation(Falloff falloff, float minDistance, float maxDistance, float distance) {
+    const float t = std::clamp((distance - minDistance) / std::max(maxDistance - minDistance, 0.01f), 0.0f, 1.0f);
+    if (falloff == Falloff::Squared) return (1.0f - t) * (1.0f - t);
+    if (falloff == Falloff::Inverse && t > 0.0f && t < 1.0f) { // min / distance, shifted to reach 0 at max
+        const float full = std::max(minDistance, 0.1f), end = full / std::max(maxDistance, full + 0.01f); // not "near": a windows.h macro
+        return std::clamp((full / std::max(distance, full) - end) / (1.0f - end), 0.0f, 1.0f);
+    }
+    return 1.0f - t;
+}
 
 // A mono float PCM stream played through a miniaudio data source (voice chat): one writer (game thread), one reader (audio thread)
 struct PcmStream {
@@ -481,6 +566,16 @@ struct Mixer::Impl {
     std::vector<std::unique_ptr<MusicTrack>> tracks; // in start order (the last one not stopping is the current track)
     ReverbParams reverbFrom, reverbNow, reverbTarget;
     float reverbElapsed = 0.0f, reverbSeconds = 0.0f;
+    std::vector<std::string> loadedBanks;
+    uint64_t clipBytes = 0;
+    bool overBudget = false;
+    Vec3 listenerLast, listenerVelocity;
+    bool listenerPlaced = false;
+    std::vector<Line> lines; // waiting, in the order they were asked for
+    Handle line;             // the one playing
+    uint32_t linePriority = 0;
+    bool lineStarted = false; // its subtitle doesn't have the line's length yet
+    double lineFree = 0.0;    // the next one may start
 
     void log(LogLevel level, const std::string& text) const {
         if (desc.log) desc.log(level, text);
@@ -515,7 +610,14 @@ struct Mixer::Impl {
 
     void applyBusVolume(Bus& b) { ma_sound_group_set_volume(&b.group, b.volume * b.mix * b.duck * b.snapshot); }
 
-    void setBuses(const std::vector<BusDef>& defs) {
+    void setBuses(const std::vector<BusDef>& given) {
+        std::vector<BusDef> defs; // buses without a definition (any more) first, at the defaults
+        for (const auto& b : buses)
+            if (std::none_of(given.begin(), given.end(), [&](const BusDef& d) { return d.name == b->name; })) {
+                defs.emplace_back();
+                defs.back().name = b->name;
+            }
+        defs.insert(defs.end(), given.begin(), given.end());
         for (const BusDef& d : defs) {
             if (d.name.empty()) continue;
             const uint32_t index = bus(d.name);
@@ -531,6 +633,20 @@ struct Mixer::Impl {
             if (d.limiter && b.fx.limiter.size == 0) b.fx.limiter.allocate(b.fx.rate); // before limiterOn, like the reverb
             b.fx.ceiling.store(std::pow(10.0f, std::clamp(d.ceiling, -60.0f, 0.0f) / 20.0f), std::memory_order_relaxed);
             b.fx.limiterOn.store(d.limiter, std::memory_order_release);
+            const float eq[Equalizer::kValues] = {std::max(d.highpass, 0.0f), std::clamp(d.eqLow, -24.0f, 24.0f), d.eqLowHz, std::clamp(d.eqMid, -24.0f, 24.0f),
+                                                  d.eqMidHz, std::clamp(d.eqHigh, -24.0f, 24.0f), d.eqHighHz};
+            for (int i = 0; i < Equalizer::kValues; ++i) b.fx.eq[i].store(eq[i], std::memory_order_relaxed);
+            const float comp[5] = {std::clamp(d.compThreshold, -80.0f, 0.0f), std::max(d.compRatio, 1.0f), std::max(d.compAttack, 0.0f),
+                                   std::max(d.compRelease, 0.0f), std::clamp(d.compMakeup, -24.0f, 24.0f)};
+            for (int i = 0; i < 5; ++i) b.fx.comp[i].store(comp[i], std::memory_order_relaxed);
+            b.fx.sidechain.store(d.sidechain.empty() || d.sidechain == d.name ? nullptr : &buses[bus(d.sidechain)]->fx, std::memory_order_release);
+            b.fx.compressorOn.store(d.compressor, std::memory_order_release);
+            const bool echo = d.echoTime > 0.0f;
+            if (echo && b.fx.repeats.buffer.empty()) b.fx.repeats.allocate(b.fx.rate); // before echoOn
+            b.fx.echo[0].store(std::min(d.echoTime, Echo::kMaxSeconds), std::memory_order_relaxed);
+            b.fx.echo[1].store(std::clamp(d.echoFeedback, 0.0f, 0.95f), std::memory_order_relaxed);
+            b.fx.echo[2].store(std::clamp(d.echoMix, 0.0f, 1.0f), std::memory_order_relaxed);
+            b.fx.echoOn.store(echo, std::memory_order_release);
             applyBusVolume(b);
             if (index == 0) continue; // master is at the top
             uint32_t parent = bus(d.parent.empty() ? "master" : d.parent);
@@ -588,6 +704,52 @@ struct Mixer::Impl {
             return;
         }
         c.decoded = true;
+        ma_uint64 length = 0;
+        ma_format format = ma_format_f32;
+        ma_uint32 channels = 0;
+        ma_sound_get_length_in_pcm_frames(&c.source, &length);
+        ma_sound_get_data_format(&c.source, &format, &channels, nullptr, nullptr, 0);
+        c.bytes = length * ma_get_bytes_per_frame(format, channels);
+        clipBytes += c.bytes;
+        const bool over = desc.clipBudgetBytes > 0 && clipBytes > desc.clipBudgetBytes;
+        if (over && !overBudget)
+            log(LogLevel::Warn, "clips take " + std::to_string(clipBytes >> 20) + " MiB, over the budget of " + std::to_string(desc.clipBudgetBytes >> 20) +
+                                    " MiB (at " + c.file + ")");
+        overBudget = over;
+    }
+
+    // ---------------------------------------------------------------- Banks
+    bool bankLoaded(std::string_view name) const { return name.empty() || std::find(loadedBanks.begin(), loadedBanks.end(), name) != loadedBanks.end(); }
+    bool inMemory(const EventDef& d) const { return !d.stream && bankLoaded(d.bank); }
+
+    // Frees decoded clips no loaded event uses. Playing sounds hold their own reference to the data
+    void freeUnused() {
+        std::vector<bool> used(clips.size(), false);
+        for (const EventInfo& e : events)
+            if (inMemory(e.def))
+                for (const uint32_t c : e.clips)
+                    if (c != kMissing) used[c] = true;
+        for (size_t i = 0; i < clips.size(); ++i) {
+            Clip& c = *clips[i];
+            if (used[i] || !c.decoded) continue;
+            ma_sound_uninit(&c.source);
+            c.decoded = false;
+            clipBytes -= c.bytes;
+            c.bytes = 0;
+        }
+        overBudget = overBudget && clipBytes > desc.clipBudgetBytes;
+    }
+
+    void loadBank(std::string_view name) {
+        if (bankLoaded(name)) return;
+        loadedBanks.emplace_back(name);
+        for (EventInfo& e : events) {
+            if (e.def.bank != name) continue;
+            e.warned = false;
+            if (!e.def.stream)
+                for (const uint32_t c : e.clips)
+                    if (c != kMissing) decode(*clips[c]);
+        }
     }
 
     void setEvents(std::vector<EventDef> defs) {
@@ -595,7 +757,7 @@ struct Mixer::Impl {
         for (EventDef& d : defs) {
             EventInfo e;
             e.def = std::move(d);
-            for (const ClipRef& c : e.def.clips) e.clips.push_back(clip(c.file, e.def.stream));
+            for (const ClipRef& c : e.def.clips) e.clips.push_back(clip(c.file, !inMemory(e.def)));
             e.bus = bus(e.def.bus.empty() ? "sfx" : e.def.bus);
             for (const EventInfo& old : events) // cooldowns/last clips carry over even after a reload
                 if (old.def.name == e.def.name) {
@@ -607,6 +769,7 @@ struct Mixer::Impl {
         for (EventInfo& old : events) // the audition event (playFile) is not part of the definitions
             if (old.def.name == kAuditionEvent) next.push_back(std::move(old));
         events = std::move(next);
+        freeUnused();
         // Playing sounds find their new definitions by name (vanished events stop)
         for (uint32_t i = 0; i < kVoiceSlots; ++i) {
             Voice& v = voices[i];
@@ -618,7 +781,7 @@ struct Mixer::Impl {
     }
 
     // Defines (or redefines) the hidden audition event for one file and stops what it was playing
-    void setAudition(const std::string& file, float volume) {
+    void setAudition(const std::string& file, float volume, bool loop) {
         for (uint32_t i = 0; i < kVoiceSlots; ++i)
             if (voices[i].used && voices[i].eventName == kAuditionEvent) release(voices[i]);
         EventInfo e;
@@ -627,6 +790,7 @@ struct Mixer::Impl {
         e.def.spatial = false;
         e.def.bus = "ui";
         e.def.volume = volume;
+        e.def.loop = loop;
         e.clips.push_back(clip(file, false));
         e.bus = bus("ui");
         for (EventInfo& old : events)
@@ -690,6 +854,63 @@ struct Mixer::Impl {
         ++v.generation;
     }
 
+    // Moves a layer to a point of its clip (seconds): a loop wraps around, a sound that plays once ends
+    void place(Layer& l, double seconds, bool loop) {
+        ma_uint64 length = 0;
+        ma_sound_get_length_in_pcm_frames(&l.sound, &length);
+        if (length == 0) return;
+        const auto at = static_cast<ma_uint64>(std::max(seconds, 0.0) * ma_engine_get_sample_rate(&engine));
+        ma_sound_seek_to_pcm_frame(&l.sound, loop ? at % length : std::min(at, length));
+    }
+
+    void pause(Voice& v, bool on) {
+        if (v.paused == on) return;
+        v.paused = on;
+        const uint64_t frame = engineFrame();
+        if (on) v.pausedAt = frame;
+        else if (v.startAt > v.pausedAt) v.startAt += frame - v.pausedAt; // the rest of its delay
+        if (!v.real) return;
+        for (uint32_t i = 0; i < v.layerCount; ++i) {
+            ma_sound& s = v.layers[i].sound;
+            if (on) {
+                ma_sound_stop(&s);
+                continue;
+            }
+            if (v.startAt > frame) ma_sound_set_start_time_in_pcm_frames(&s, v.startAt);
+            if (!ma_sound_at_end(&s)) ma_sound_start(&s); // starting an ended layer would play it again
+        }
+    }
+
+    void seek(Voice& v, double seconds) {
+        v.from = v.virtualCursor = std::max(seconds, 0.0);
+        if (!v.real) return;
+        for (uint32_t i = 0; i < v.layerCount; ++i) place(v.layers[i], v.from, events[v.event].def.loop);
+    }
+
+    Playhead playhead(const Voice& v) const {
+        Playhead p;
+        p.valid = true;
+        p.clip = events[v.event].def.container == Container::Blend ? 0 : v.clip;
+        p.paused = v.paused;
+        p.waiting = v.waiting || v.startAt > (v.paused ? v.pausedAt : engineFrame());
+        p.seconds = events[v.event].def.loop ? v.virtualCursor : v.from;
+        if (!v.real) return p;
+        const double rate = ma_engine_get_sample_rate(&engine);
+        ma_uint64 cursor = 0, length = 0;
+        // The longest layer of a blend
+        for (uint32_t i = 0; i < v.layerCount; ++i) {
+            ma_uint64 c = 0, n = 0;
+            ma_sound_get_cursor_in_pcm_frames(&v.layers[i].sound, &c);
+            ma_sound_get_length_in_pcm_frames(&v.layers[i].sound, &n);
+            if (i > 0 && n <= length) continue;
+            cursor = c;
+            length = n;
+        }
+        p.seconds = static_cast<double>(cursor) / rate;
+        p.length = static_cast<double>(length) / rate;
+        return p;
+    }
+
     bool realize(Voice& v, double cursor) {
         const EventInfo& e = events[v.event];
         const EventDef& d = e.def;
@@ -717,7 +938,7 @@ struct Mixer::Impl {
                 }
             }
             ma_result r;
-            const ma_uint32 flags = d.spatial ? 0 : MA_SOUND_FLAG_NO_SPATIALIZATION;
+            const ma_uint32 flags = v.spatial ? 0 : MA_SOUND_FLAG_NO_SPATIALIZATION; // play2D of a 3D event has no place in the world
             if (c.decoded && !d.stream)
                 r = ma_sound_init_copy(&engine, &c.source, flags, nullptr, &l.sound);
             else if (tooBig(c.file))
@@ -732,24 +953,17 @@ struct Mixer::Impl {
             l.sound_ = true;
             ma_node_attach_output_bus(&l.sound, 0, l.lpf_ ? static_cast<ma_node*>(&l.lpf) : target, 0);
             ma_sound_set_looping(&l.sound, d.loop);
-            if (d.spatial) {
-                ma_sound_set_attenuation_model(&l.sound, ma_attenuation_model_linear);
-                ma_sound_set_min_distance(&l.sound, d.minDistance);
-                ma_sound_set_max_distance(&l.sound, std::max(d.maxDistance, d.minDistance + 0.01f));
-            }
-            if (cursor > 0.0) { // a loop returning from virtual: continue from the counted position
-                ma_uint64 length = 0;
-                ma_sound_get_length_in_pcm_frames(&l.sound, &length);
-                const ma_uint32 rate = ma_engine_get_sample_rate(&engine);
-                if (length > 0) ma_sound_seek_to_pcm_frame(&l.sound, static_cast<ma_uint64>(cursor * rate) % length);
-            }
+            if (v.spatial) ma_sound_set_attenuation_model(&l.sound, ma_attenuation_model_linear);
+            if (cursor > 0.0) place(l, cursor, d.loop); // a loop returning from virtual, or a start from a point
             ++v.layerCount;
         }
         if (v.layerCount == 0) return false;
         v.real = true;
         apply(v);
-        const bool later = v.startAt > ma_engine_get_time_in_pcm_frames(&engine);
+        const uint64_t frame = engineFrame(), fade = cursor > 0.0 ? 0 : frames(d.fadeIn);
+        const bool later = v.startAt > frame;
         for (uint32_t i = 0; i < v.layerCount; ++i) {
+            if (fade > 0) ma_sound_set_fade_start_in_pcm_frames(&v.layers[i].sound, 0.0f, 1.0f, fade, later ? v.startAt : frame);
             if (later) ma_sound_set_start_time_in_pcm_frames(&v.layers[i].sound, v.startAt);
             ma_sound_start(&v.layers[i].sound);
         }
@@ -764,6 +978,7 @@ struct Mixer::Impl {
         float volume = d.volume * v.volumeScale * lerpf(d.volumeAtMin, d.volumeAtMax, t) * occlusionGain(v, d);
         if (v.fading)
             volume *= static_cast<float>(std::clamp((v.fadeEnd - time) / std::max(v.fadeEnd - v.fadeStart, 1e-4), 0.0, 1.0));
+        if (v.spatial && d.falloff != Falloff::Linear) volume *= attenuation(d.falloff, d.minDistance, d.maxDistance, v.distance);
         const float pitch = std::max(0.01f, d.pitch * v.pitchScale * lerpf(d.pitchAtMin, d.pitchAtMax, t));
         const float cutoff = cutoffOf(v, d, t);
         for (uint32_t i = 0; i < v.layerCount; ++i) {
@@ -775,7 +990,14 @@ struct Mixer::Impl {
             }
             ma_sound_set_volume(&l.sound, volume * weight);
             ma_sound_set_pitch(&l.sound, pitch);
-            if (d.spatial) ma_sound_set_position(&l.sound, v.position.x, v.position.y, -v.position.z); // left-handed → miniaudio right-handed
+            if (v.spatial) { // left-handed → miniaudio right-handed
+                ma_sound_set_position(&l.sound, v.position.x, v.position.y, -v.position.z);
+                ma_sound_set_min_distance(&l.sound, d.minDistance);
+                ma_sound_set_max_distance(&l.sound, std::max(d.maxDistance, d.minDistance + 0.01f));
+                ma_sound_set_rolloff(&l.sound, d.falloff == Falloff::Linear ? 1.0f : 0.0f); // the others are in volume
+                ma_sound_set_doppler_factor(&l.sound, std::max(d.doppler, 0.0f));
+                ma_sound_set_velocity(&l.sound, v.velocity.x, v.velocity.y, -v.velocity.z);
+            }
             if (l.lpf_ && std::fabs(cutoff - l.cutoff) > 1.0f) {
                 l.cutoff = cutoff;
                 ma_lpf_config lc = ma_lpf_config_init(ma_format_f32, ma_engine_get_channels(&engine), ma_engine_get_sample_rate(&engine), cutoff, 2);
@@ -789,10 +1011,9 @@ struct Mixer::Impl {
         const float t = curveT(v, d);
         float gain = d.volume * v.volumeScale * lerpf(d.volumeAtMin, d.volumeAtMax, t) * occlusionGain(v, d);
         v.distance = 0.0f;
-        if (d.spatial) {
+        if (v.spatial) {
             v.distance = distanceOf(v.position, listener);
-            const float range = std::max(d.maxDistance - d.minDistance, 0.01f);
-            gain *= std::clamp(1.0f - (v.distance - d.minDistance) / range, 0.0f, 1.0f);
+            gain *= attenuation(d.falloff, d.minDistance, d.maxDistance, v.distance);
         }
         return gain;
     }
@@ -809,12 +1030,31 @@ struct Mixer::Impl {
         const EventDef& d = e.def;
         v.pending = false;
         v.startTime = time;
+        pick(v);
+        const float wait = std::max(d.delay, 0.0f) + (d.delayRandom > 0.0f ? rng.range(0.0f, d.delayRandom) : 0.0f);
+        if (wait > 0.0f) v.startAt = std::max<uint64_t>(v.startAt, engineFrame()) + frames(wait);
+        e.lastPlay = time;
+        ++stats.playsThisFrame;
+        if (!bankLoaded(d.bank) && !d.stream && !e.warned) {
+            e.warned = true;
+            log(LogLevel::Warn, "event " + d.name + " plays from disk: bank " + d.bank + " isn't loaded");
+        }
+    }
+
+    // The clip and the random volume and pitch of one play (a repeating event picks again each time)
+    void pick(Voice& v) {
+        EventInfo& e = events[v.event];
+        const EventDef& d = e.def;
         v.volumeScale = 1.0f + (d.volumeRandom > 0.0f ? rng.range(-d.volumeRandom, d.volumeRandom) : 0.0f);
         v.pitchScale = 1.0f + (d.pitchRandom > 0.0f ? rng.range(-d.pitchRandom, d.pitchRandom) : 0.0f);
         const uint32_t n = static_cast<uint32_t>(e.clips.size());
         if (d.container == Container::Switch && n > 0) {
             const float p = param(v, d.param, 0.0f);
             v.clip = static_cast<uint32_t>(std::clamp(std::lround(p), 0l, static_cast<long>(n) - 1));
+        } else if (d.container == Container::Sequence && n > 0) {
+            v.clip = e.lastClip < n ? (e.lastClip + 1) % n : 0;
+        } else if (n > 1 && d.container == Container::Random && !d.weights.empty()) {
+            v.clip = weighted(d, n, e.lastClip);
         } else if (n > 1) { // random: the last clip isn't picked again
             v.clip = rng.below(n - 1);
             if (v.clip >= e.lastClip && e.lastClip < n) ++v.clip;
@@ -822,8 +1062,34 @@ struct Mixer::Impl {
             v.clip = 0;
         }
         e.lastClip = v.clip;
-        e.lastPlay = time;
-        ++stats.playsThisFrame;
+    }
+
+    // A clip by EventDef::weights. The last one isn't picked again unless it's the only one with a weight
+    uint32_t weighted(const EventDef& d, uint32_t n, uint32_t last) {
+        const auto weight = [&](uint32_t i) { return i < d.weights.size() ? std::max(d.weights[i], 0.0f) : 1.0f; };
+        float total = 0.0f;
+        for (uint32_t i = 0; i < n; ++i)
+            if (i != last) total += weight(i);
+        if (total <= 0.0f) return last < n ? last : 0;
+        float at = rng.range(0.0f, total);
+        uint32_t chosen = 0;
+        for (uint32_t i = 0; i < n; ++i) {
+            if (i == last || weight(i) <= 0.0f) continue;
+            chosen = i;
+            if (at < weight(i)) break;
+            at -= weight(i);
+        }
+        return chosen;
+    }
+
+    // A repeating event waits for its next clip
+    void rest(Voice& v) {
+        const EventDef& d = events[v.event].def;
+        unrealize(v);
+        v.waiting = true;
+        v.audibility = 0.0f;
+        const float from = std::max(std::min(d.repeatMin, d.repeatMax), 0.0f), to = std::max(d.repeatMin, d.repeatMax);
+        v.nextAt = time + static_cast<double>(rng.range(from, to));
     }
 
     Handle handleOf(uint32_t index) const { return {index, voices[index].generation}; }
@@ -834,6 +1100,9 @@ struct Mixer::Impl {
     }
 
     Handle request(std::string_view name, bool spatial, Vec3 position, std::initializer_list<Param> params) {
+        return request(name, spatial, position, params.begin(), params.size());
+    }
+    Handle request(std::string_view name, bool spatial, Vec3 position, const Param* params, size_t count) {
         if (!ready) return {};
         const EventInfo* e = find(name);
         if (!e) {
@@ -856,12 +1125,17 @@ struct Mixer::Impl {
             v.spatial = spatial && e->def.spatial;
             v.position = position;
             v.params.clear();
-            for (const Param& p : params) v.params.emplace_back(p.name, p.value);
+            for (size_t p = 0; p < count; ++p) v.params.emplace_back(params[p].name, params[p].value);
             v.strength = e->def.param.empty() ? e->def.volume : param(v, e->def.param, e->def.paramMin);
             v.layerCount = 0;
             v.virtualCursor = 0.0;
             v.occlusion = v.occlusionTarget = 0.0f;
             v.startAt = 0;
+            v.waiting = false;
+            v.paused = false;
+            v.from = 0.0;
+            v.lastPosition = position;
+            v.velocity = {};
             return handleOf(i);
         }
         cull(e->def.name, "voice limit");
@@ -931,13 +1205,30 @@ struct Mixer::Impl {
     // Picking voices to actually mix: priority × audibility. Other loops become virtual (only the playback position is counted), short sounds are cut
     void manageVoices(double dt) {
         std::vector<uint32_t> active;
+        uint32_t held = 0; // paused
         for (uint32_t i = 0; i < kVoiceSlots; ++i) {
             Voice& v = voices[i];
             if (!v.used || v.pending) continue;
-            if (finished(v) || (v.fading && time >= v.fadeEnd)) {
+            const EventDef& d = events[v.event].def;
+            if (v.paused) { // stays as it is: no end, no next clip, no place among the mixed voices
+                if (v.waiting) v.nextAt += dt;
+                ++held;
+                continue;
+            }
+            const bool done = finished(v);
+            if ((v.fading && time >= v.fadeEnd) || ((done || v.waiting) && !repeats(d))) {
                 release(v);
                 continue;
             }
+            if (done) rest(v);
+            if (v.waiting) {
+                if (time < v.nextAt) continue;
+                v.waiting = false;
+                v.startAt = 0;
+                v.from = 0.0;
+                pick(v);
+            }
+            follow(v.velocity, v.lastPosition, v.position, dt);
             const float step = static_cast<float>(dt) / kOcclusionEase;
             v.occlusion += std::clamp(v.occlusionTarget - v.occlusion, -step, step);
             v.audibility = estimate(v);
@@ -952,7 +1243,8 @@ struct Mixer::Impl {
             return va.startTime > vb.startTime;
         });
         uint32_t real = 0;
-        stats.realVoices = stats.virtualVoices = 0;
+        stats.realVoices = 0;
+        stats.virtualVoices = held;
         for (const uint32_t i : active) {
             Voice& v = voices[i];
             const bool loop = events[v.event].def.loop;
@@ -960,7 +1252,7 @@ struct Mixer::Impl {
             if (audible) {
                 if (!v.real) {
                     // First start, or returning from virtual (short sounds come here only on first start)
-                    if (!realize(v, loop ? v.virtualCursor : 0.0)) {
+                    if (!realize(v, loop ? v.virtualCursor : v.from)) {
                         cull(v.eventName, "missing clip");
                         release(v);
                         continue;
@@ -970,6 +1262,10 @@ struct Mixer::Impl {
                 }
                 ++real;
                 ++stats.realVoices;
+                continue;
+            }
+            if (repeats(events[v.event].def)) { // tries again with the next clip
+                rest(v);
                 continue;
             }
             if (!loop) { // short sounds aren't kept virtual
@@ -985,6 +1281,99 @@ struct Mixer::Impl {
             }
             ++stats.virtualVoices;
         }
+    }
+
+    // ---------------------------------------------------------------- Dialogue lines
+    void say(std::string_view name, bool spatial, Vec3 position, std::initializer_list<Param> params) {
+        if (!ready) return;
+        const EventInfo* e = find(name);
+        if (!e) {
+            cull(std::string(name), "missing event");
+            return;
+        }
+        for (const Line& l : lines)
+            if (l.event == name) return; // already waits
+        Line l{std::string(name), spatial, position, {}, e->def.priority, time};
+        for (const Param& p : params) l.params.emplace_back(p.name, p.value);
+        lines.push_back(std::move(l));
+    }
+
+    // The waiting line that plays next: the highest priority, then the first asked for
+    size_t nextLine() const {
+        size_t best = 0;
+        for (size_t i = 1; i < lines.size(); ++i)
+            if (lines[i].priority > lines[best].priority) best = i;
+        return best;
+    }
+
+    // Stops a line; its subtitle goes with it
+    void stopLine(float fadeSeconds) {
+        if (const Voice* v = voiceOf(line)) {
+            const std::string& key = events[v->event].def.subtitle;
+            std::erase_if(subtitles, [&](const Subtitle& s) { return !key.empty() && s.key == key; });
+        }
+        stop(line, fadeSeconds);
+        line = {};
+    }
+
+    void updateLines() {
+        for (size_t i = 0; i < lines.size();) {
+            const EventInfo* e = find(lines[i].event);
+            if (e && time - lines[i].asked <= static_cast<double>(e->def.lineWait)) {
+                ++i;
+                continue;
+            }
+            cull(lines[i].event, e ? "line waited too long" : "missing event");
+            lines.erase(lines.begin() + static_cast<std::ptrdiff_t>(i));
+        }
+        const Voice* now = voiceOf(line);
+        if (line.valid() && !now) { // ended
+            line = {};
+            lineFree = time + kLineGap;
+        }
+        if (lines.empty()) return;
+        const size_t next = nextLine();
+        if (now) {
+            if (lines[next].priority <= linePriority) return;
+            cull(now->eventName, "line interrupted");
+            stopLine(0.1f);
+        } else if (time < lineFree) {
+            return;
+        }
+        const Line l = std::move(lines[next]);
+        lines.erase(lines.begin() + static_cast<std::ptrdiff_t>(next));
+        std::vector<Param> params;
+        for (const auto& [name, value] : l.params) params.push_back({name.c_str(), value});
+        line = request(l.event, l.spatial, l.position, params.data(), params.size());
+        linePriority = l.priority;
+        lineStarted = true;
+    }
+
+    // The subtitle of a line that just started lasts as long as the line
+    void timeLineSubtitle() {
+        if (!std::exchange(lineStarted, false)) return;
+        Voice* v = voiceOf(line);
+        if (!v || !v->real) return;
+        const EventDef& d = events[v->event].def;
+        float seconds = 0.0f;
+        if (d.subtitle.empty() || d.loop || ma_sound_get_length_in_seconds(&v->layers[0].sound, &seconds) != MA_SUCCESS || seconds <= 0.0f) return;
+        seconds /= std::max(ma_sound_get_pitch(&v->layers[0].sound), 0.01f);
+        if (const uint64_t frame = engineFrame(); v->startAt > frame) seconds += static_cast<float>(v->startAt - frame) / static_cast<float>(ma_engine_get_sample_rate(&engine));
+        for (Subtitle& s : subtitles)
+            if (s.key == d.subtitle) s.secondsLeft = seconds;
+    }
+
+    void stop(Handle h, float fadeSeconds) {
+        Voice* v = voiceOf(h);
+        if (!v) return;
+        const float fade = std::max(fadeSeconds, events[v->event].def.fadeOut);
+        if (fade <= 0.0f || !v->real || v->paused) {
+            release(*v);
+            return;
+        }
+        v->fading = true;
+        v->fadeStart = time;
+        v->fadeEnd = time + static_cast<double>(fade);
     }
 
     // ---------------------------------------------------------------- Mix: snapshots, ducking, reverb
@@ -1005,7 +1394,7 @@ struct Mixer::Impl {
         const uint64_t frame = engineFrame();
         for (uint32_t i = 0; i < kVoiceSlots; ++i) {
             const Voice& v = voices[i];
-            if (v.used && v.real && v.audibility >= kInaudible && v.startAt <= frame) mark(events[v.event].bus);
+            if (v.used && v.real && !v.paused && v.audibility >= kInaudible && v.startAt <= frame) mark(events[v.event].bus);
         }
         for (const auto& t : tracks)
             if (t->start <= frame && frame < t->end) mark(bus(t->bus));
@@ -1069,10 +1458,11 @@ struct Mixer::Impl {
         const uint64_t soon = engineFrame() + lookahead();
         const MusicDef* d = findMusic(t.name);
         if (at == Quantize::Immediate || !d) return soon;
-        if (soon <= t.origin) return t.origin;
+        const int64_t after = static_cast<int64_t>(soon) - t.origin;
+        if (after <= 0) return static_cast<uint64_t>(t.origin);
         const double unit = beatFrames(*d) * (at == Quantize::Bar ? std::max(d->beatsPerBar, 1u) : 1u);
-        const double n = std::ceil(static_cast<double>(soon - t.origin) / unit);
-        return t.origin + static_cast<uint64_t>(std::llround(n * unit));
+        const double n = std::ceil(static_cast<double>(after) / unit);
+        return static_cast<uint64_t>(t.origin + std::llround(n * unit));
     }
 
     float stemWeight(const MusicDef& d, uint32_t stem, uint32_t count) const {
@@ -1095,20 +1485,28 @@ struct Mixer::Impl {
         t.stemCount = 0;
     }
 
-    void startTrack(const MusicDef& d, uint64_t at) {
+    void startTrack(const MusicDef& d, uint64_t at, uint64_t from = 0) {
         auto t = std::make_unique<MusicTrack>();
         t->name = d.name;
         t->bus = d.bus.empty() ? "music" : d.bus;
         t->start = at;
-        t->origin = at + frames(d.offset);
+        t->from = from;
+        t->origin = static_cast<int64_t>(at + frames(d.offset)) - static_cast<int64_t>(from);
         ma_node* target = &buses[bus(t->bus)]->group;
         const uint64_t fade = frames(d.crossfade);
         const uint32_t count = static_cast<uint32_t>(std::min<size_t>(d.stems.size(), kMaxStems));
         for (uint32_t i = 0; i < count; ++i) {
             ma_sound& s = t->stems[t->stemCount];
-            if (d.stems[i].file.empty() || tooBig(d.stems[i].file) ||
-                ma_sound_init_from_file(&engine, d.stems[i].file.c_str(), MA_SOUND_FLAG_STREAM | MA_SOUND_FLAG_NO_SPATIALIZATION, nullptr, nullptr,
-                                        &s) != MA_SUCCESS) {
+            ma_sound_config config = ma_sound_config_init_2(&engine);
+            config.pFilePath = d.stems[i].file.c_str();
+            config.flags = MA_SOUND_FLAG_STREAM | MA_SOUND_FLAG_NO_SPATIALIZATION;
+            config.initialSeekPointInPCMFrames = from; // before the first page is read, so the stems stay in step
+            if (d.loop) { // from the start: the first pages of the stream are read right here
+                config.flags |= MA_SOUND_FLAG_LOOPING;
+                config.loopPointBegInPCMFrames = frames(d.loopStart);
+                if (d.loopEnd > std::max(d.loopStart, 0.0f)) config.loopPointEndInPCMFrames = frames(d.loopEnd);
+            }
+            if (d.stems[i].file.empty() || tooBig(d.stems[i].file) || ma_sound_init_ex(&engine, &config, &s) != MA_SUCCESS) {
                 log(LogLevel::Warn, "music " + d.name + ": cannot open stem " + d.stems[i].name);
                 continue;
             }
@@ -1146,6 +1544,29 @@ struct Mixer::Impl {
             stopTrack(*cur, when, frames(d->crossfade));
         }
         startTrack(*d, when);
+    }
+
+    void playMusicFrom(std::string_view name, double seconds) {
+        const MusicDef* d = findMusic(name);
+        if (!d) {
+            cull(std::string(name), "missing music");
+            return;
+        }
+        stopMusic(0.0f);
+        startTrack(*d, engineFrame() + lookahead(), static_cast<uint64_t>(std::max(seconds, 0.0) * ma_engine_get_sample_rate(&engine)));
+    }
+
+    // Position in the stems of a track that plays, from the frames it has played (a stream's own cursor runs ahead of what is heard)
+    double musicSeconds(const MusicTrack& t, const MusicDef& d, uint64_t length) const {
+        uint64_t at = t.from + (engineFrame() - t.start);
+        if (d.loop && length > 0) {
+            const uint64_t begin = std::min(frames(d.loopStart), length - 1);
+            const uint64_t end = d.loopEnd > std::max(d.loopStart, 0.0f) ? std::min(frames(d.loopEnd), length) : length;
+            if (at >= end && end > begin) at = begin + (at - end) % (end - begin);
+        } else if (length > 0) {
+            at = std::min(at, length);
+        }
+        return static_cast<double>(at) / ma_engine_get_sample_rate(&engine);
     }
 
     void stopMusic(float fadeSeconds) {
@@ -1229,6 +1650,13 @@ void Mixer::shutdown() {
     for (auto& c : m->clips)
         if (c->decoded) ma_sound_uninit(&c->source);
     m->clips.clear();
+    m->clipBytes = 0;
+    m->overBudget = false;
+    m->loadedBanks.clear();
+    m->lines.clear();
+    m->line = {};
+    m->lineFree = 0.0;
+    m->listenerPlaced = false;
     for (size_t i = m->buses.size(); i-- > 0;) { // child buses first
         ma_node_uninit(&m->buses[i]->fx.base, nullptr);
         ma_sound_group_uninit(&m->buses[i]->group);
@@ -1253,6 +1681,7 @@ uint32_t Mixer::openStream(std::string_view bus, uint32_t sampleRate, bool spati
         return 0;
     }
     s->soundOk = true;
+    ma_sound_set_doppler_factor(&s->sound, 0.0f); // voices keep their pitch
     ma_sound_start(&s->sound);
     s->id = m->nextStream++;
     const uint32_t id = s->id;
@@ -1333,25 +1762,83 @@ void Mixer::setPosition(Handle h, Vec3 position) {
     if (Voice* v = m->voiceOf(h)) v->position = position;
 }
 
-void Mixer::stop(Handle h, float fadeSeconds) {
-    Voice* v = m->voiceOf(h);
-    if (!v) return;
-    if (fadeSeconds <= 0.0f || !v->real) {
-        m->release(*v);
-        return;
-    }
-    v->fading = true;
-    v->fadeStart = m->time;
-    v->fadeEnd = m->time + fadeSeconds;
-}
+void Mixer::stop(Handle h, float fadeSeconds) { m->stop(h, fadeSeconds); }
 
 void Mixer::stopAll() {
     if (!m->ready) return;
     for (uint32_t i = 0; i < kVoiceSlots; ++i)
         if (m->voices[i].used) m->release(m->voices[i]);
+    m->lines.clear();
+}
+
+void Mixer::say(std::string_view event, Vec3 position, std::initializer_list<Param> params) { m->say(event, true, position, params); }
+
+void Mixer::say2D(std::string_view event, std::initializer_list<Param> params) { m->say(event, false, {}, params); }
+
+void Mixer::stopLines(float fadeSeconds) {
+    m->lines.clear();
+    m->stopLine(fadeSeconds);
+}
+
+void Mixer::lines(std::vector<LineInfo>& out) const {
+    out.clear();
+    if (const Voice* v = m->voiceOf(m->line)) out.push_back({v->eventName, true, m->linePriority, 0.0f});
+    const size_t first = out.size();
+    for (const Line& l : m->lines) out.push_back({l.event, false, l.priority, static_cast<float>(m->time - l.asked)});
+    std::stable_sort(out.begin() + static_cast<std::ptrdiff_t>(first), out.end(), [](const LineInfo& a, const LineInfo& b) { return a.priority > b.priority; });
+}
+
+void Mixer::loadBank(std::string_view bank) {
+    if (m->ready) m->loadBank(bank);
+}
+
+void Mixer::unloadBank(std::string_view bank) {
+    if (std::erase(m->loadedBanks, std::string(bank)) && m->ready) m->freeUnused();
+}
+
+bool Mixer::bankLoaded(std::string_view bank) const { return m->bankLoaded(bank); }
+
+void Mixer::banks(std::vector<BankInfo>& out) const {
+    out.clear();
+    std::vector<std::vector<uint32_t>> counted; // clips of each bank, once
+    for (const EventInfo& e : m->events) {
+        if (e.def.name == kAuditionEvent) continue;
+        size_t i = 0;
+        while (i < out.size() && out[i].name != e.def.bank) ++i;
+        if (i == out.size()) {
+            out.push_back({e.def.bank, m->bankLoaded(e.def.bank), 0, 0});
+            counted.emplace_back();
+        }
+        ++out[i].events;
+        if (!m->inMemory(e.def)) continue;
+        for (const uint32_t c : e.clips) {
+            if (c == kMissing || std::find(counted[i].begin(), counted[i].end(), c) != counted[i].end()) continue;
+            counted[i].push_back(c);
+            out[i].bytes += m->clips[c]->bytes;
+        }
+    }
+    std::sort(out.begin(), out.end(), [](const BankInfo& a, const BankInfo& b) { return a.name < b.name; });
 }
 
 bool Mixer::playing(Handle h) const { return m->voiceOf(h) != nullptr; }
+
+void Mixer::pause(Handle h, bool on) {
+    if (Voice* v = m->voiceOf(h)) m->pause(*v, on);
+}
+
+bool Mixer::paused(Handle h) const {
+    const Voice* v = m->voiceOf(h);
+    return v && v->paused;
+}
+
+void Mixer::seek(Handle h, double seconds) {
+    if (Voice* v = m->voiceOf(h)) m->seek(*v, seconds);
+}
+
+Playhead Mixer::playhead(Handle h) const {
+    const Voice* v = m->voiceOf(h);
+    return v ? m->playhead(*v) : Playhead{};
+}
 
 void Mixer::setGlobalParam(std::string_view name, float value) {
     for (auto& [n, v] : m->globals)
@@ -1365,6 +1852,8 @@ void Mixer::setGlobalParam(std::string_view name, float value) {
 void Mixer::setListener(Vec3 position, Vec3 forward) {
     if (!m->ready) return;
     m->listener = position;
+    if (!m->listenerPlaced) m->listenerLast = position; // the first place isn't a movement
+    m->listenerPlaced = true;
     ma_engine_listener_set_position(&m->engine, 0, position.x, position.y, -position.z); // left-handed coordinates → miniaudio right-handed
     ma_engine_listener_set_direction(&m->engine, 0, forward.x, forward.y, -forward.z);
     ma_engine_listener_set_world_up(&m->engine, 0, 0.0f, 1.0f, 0.0f);
@@ -1455,6 +1944,10 @@ void Mixer::playMusic(std::string_view track, Quantize at) {
     if (m->ready) m->playMusic(track, &at);
 }
 
+void Mixer::playMusicFrom(std::string_view track, double seconds) {
+    if (m->ready) m->playMusicFrom(track, seconds);
+}
+
 void Mixer::stopMusic(float fadeSeconds) {
     if (m->ready) m->stopMusic(fadeSeconds);
 }
@@ -1484,9 +1977,13 @@ MusicInfo Mixer::music() const {
     if (const MusicDef* d = m->findMusic(playing->name)) {
         info.bpm = d->bpm;
         info.beatsPerBar = std::max(d->beatsPerBar, 1u);
-        const double beats = frame > playing->origin ? static_cast<double>(frame - playing->origin) / m->beatFrames(*d) : 0.0;
+        const double beats = std::max(static_cast<double>(static_cast<int64_t>(frame) - playing->origin) / m->beatFrames(*d), 0.0);
         info.bar = static_cast<uint32_t>(beats / info.beatsPerBar);
         info.beat = static_cast<float>(std::fmod(beats, static_cast<double>(info.beatsPerBar)));
+        ma_uint64 length = 0;
+        ma_sound_get_length_in_pcm_frames(&playing->stems[0], &length);
+        info.length = static_cast<double>(length) / ma_engine_get_sample_rate(&m->engine);
+        info.seconds = m->musicSeconds(*playing, *d, length);
     }
     return info;
 }
@@ -1498,10 +1995,15 @@ void Mixer::update(double dt) {
     for (Subtitle& s : m->subtitles) s.secondsLeft -= static_cast<float>(dt);
     std::erase_if(m->subtitles, [](const Subtitle& s) { return s.secondsLeft <= 0.0f; });
     m->stats.playsThisFrame = m->stats.culledThisFrame = 0;
+    follow(m->listenerVelocity, m->listenerLast, m->listener, dt);
+    ma_engine_listener_set_velocity(&m->engine, 0, m->listenerVelocity.x, m->listenerVelocity.y, -m->listenerVelocity.z);
+    m->updateLines();
     m->startPending();
     m->manageVoices(dt);
+    m->timeLineSubtitle();
     m->updateMusic(dt);
     m->updateMix(dt);
+    m->stats.clipBytes = m->clipBytes;
     m->stats.updateMs = (now() - begin) * 1000.0;
 }
 
@@ -1512,10 +2014,12 @@ uint64_t Mixer::render(float* out, uint64_t frames) {
     return read;
 }
 
-Handle Mixer::playFile(const std::string& file, float volume) {
+Handle Mixer::playFile(const std::string& file, float volume, double from, bool loop) {
     if (!m->ready || file.empty()) return {};
-    m->setAudition(file, std::max(volume, 0.0f));
-    return m->request(kAuditionEvent, false, {}, {});
+    m->setAudition(file, std::max(volume, 0.0f), loop);
+    const Handle h = m->request(kAuditionEvent, false, {}, {});
+    seek(h, from);
+    return h;
 }
 
 bool Mixer::peaks(const std::string& file, uint32_t bins, std::vector<float>& out, double& seconds) const {
@@ -1567,7 +2071,7 @@ void Mixer::voices(std::vector<VoiceInfo>& out) const {
     for (uint32_t i = 0; i < kVoiceSlots; ++i) {
         const Voice& v = m->voices[i];
         if (!v.used || v.pending) continue;
-        out.push_back({v.eventName, !v.real, m->events[v.event].def.loop, v.audibility, v.distance, m->time - v.startTime, v.occlusion});
+        out.push_back({v.eventName, !v.real, m->events[v.event].def.loop, v.audibility, v.distance, m->time - v.startTime, v.occlusion, v.waiting, v.paused});
     }
 }
 
@@ -1579,7 +2083,8 @@ void Mixer::buses(std::vector<BusInfo>& out) const {
         const Bus& b = *m->buses[i];
         out.push_back({b.name, b.volume, b.fx.peak.load(std::memory_order_relaxed), b.mix, i ? m->buses[b.parent]->name : std::string(), b.duck,
                        b.snapshot, b.lowpass, b.reverb, b.fx.limiterOn.load(std::memory_order_relaxed),
-                       b.fx.limiterGain.load(std::memory_order_relaxed)});
+                       b.fx.limiterGain.load(std::memory_order_relaxed), b.fx.compressorOn.load(std::memory_order_relaxed),
+                       b.fx.compressorGain.load(std::memory_order_relaxed)});
     }
 }
 
