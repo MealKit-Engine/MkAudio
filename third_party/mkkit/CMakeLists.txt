@@ -10,7 +10,7 @@
 # Functions: mkkit_embed_file(<target> <file> <symbol>) (cmake/EmbedFile.cmake), for the app icon PNG
 # Standalone (the kit's own tests): cmake -S . -B build/linux -G Ninja && cmake --build build/linux && ctest --test-dir build/linux
 cmake_minimum_required(VERSION 3.25)
-project(mkkit VERSION 0.10.1 LANGUAGES CXX)
+project(mkkit VERSION 0.11.0 LANGUAGES CXX)
 
 option(MKKIT_BUILD_TESTS "Build MkKit tests" ${PROJECT_IS_TOP_LEVEL})
 set(MKKIT_IMGUI_VERSION "1.92.9b")
@@ -75,6 +75,7 @@ if(MKKIT_IMGUI_TARGET)
         include/mkkit/Projects.h
         include/mkkit/StatusBar.h
         include/mkkit/Dialogs.h
+        include/mkkit/Dock.h
         src/MealKitLogo.h
         src/Style.cpp
         src/Controls.cpp
@@ -86,7 +87,8 @@ if(MKKIT_IMGUI_TARGET)
         src/List.cpp
         src/Projects.cpp
         src/StatusBar.cpp
-        src/Dialogs.cpp)
+        src/Dialogs.cpp
+        src/Dock.cpp)
     target_link_libraries(mkkit_core PUBLIC mkkit_strings ${MKKIT_IMGUI_TARGET})
 
     # Built only where linked: they need SDL (a host with its own window code links mkkit_core)
@@ -132,6 +134,18 @@ if(MKKIT_BUILD_TESTS)
             target_compile_options(mkkit_font_tests PRIVATE /utf-8)
         endif()
         add_test(NAME mkkit_font_tests COMMAND mkkit_font_tests)
+
+        # Maximizing a panel (Dock.h) with simulated mouse and keys, no window
+        add_executable(mkkit_dock_tests tests/DockTests.cpp src/Dock.cpp src/Shell.cpp src/Commands.cpp src/Palette.cpp src/Controls.cpp
+            src/Style.cpp src/Fonts.cpp ${MKKIT_TEST_IMGUI_DIR}/imgui.cpp ${MKKIT_TEST_IMGUI_DIR}/imgui_draw.cpp
+            ${MKKIT_TEST_IMGUI_DIR}/imgui_tables.cpp ${MKKIT_TEST_IMGUI_DIR}/imgui_widgets.cpp)
+        target_include_directories(mkkit_dock_tests PRIVATE include ${MKKIT_TEST_IMGUI_DIR})
+        target_link_libraries(mkkit_dock_tests PRIVATE mkkit_strings)
+        if(MSVC)
+            target_compile_options(mkkit_dock_tests PRIVATE /utf-8)
+            target_compile_definitions(mkkit_dock_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        add_test(NAME mkkit_dock_tests COMMAND mkkit_dock_tests)
     endif()
 endif()
 

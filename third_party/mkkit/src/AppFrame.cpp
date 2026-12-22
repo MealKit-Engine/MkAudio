@@ -2,9 +2,11 @@
 
 #include <SDL3/SDL.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 
 static_assert(SDL_VERSION == SDL_VERSIONNUM(3, 4, 18), "MkKit is pinned to SDL 3.4.18 (README \"Versions the host provides\")");
 
@@ -28,21 +30,27 @@ void CommonArgs::sendInputs(long frame) const {
     if (frames <= 0 || frame < kFirst) return;
     const long step = (frame - kFirst) % kEach;
     const std::size_t index = static_cast<std::size_t>((frame - kFirst) / kEach);
-    if (index >= inputs.size()) return;
     ImGuiIO& io = ImGui::GetIO();
-    const std::string& input = inputs[index];
     float x = 0.0f, y = 0.0f;
+    // Every frame, and on after the last one: the SDL backend reports where the real mouse is each frame
+    for (std::size_t i = std::min(index + 1, inputs.size()); i-- > 0;)
+        if (std::sscanf(inputs[i].c_str(), "%f,%f", &x, &y) == 2) {
+            io.AddMousePosEvent(x, y);
+            break;
+        }
+    if (index >= inputs.size()) return;
+    const std::string& input = inputs[index];
     if (std::sscanf(input.c_str(), "%f,%f", &x, &y) == 2) {
-        if (step == 0) io.AddMousePosEvent(x, y);
-        else if (step == 3 || step == 5) io.AddMouseButtonEvent(0, step == 3);
+        if (step == 3 || step == 5) io.AddMouseButtonEvent(0, step == 3);
         return;
     }
     if (step != 3 && step != 5) return;
     std::string name = input;
-    if (name.rfind("Ctrl+", 0) == 0) {
-        io.AddKeyEvent(ImGuiMod_Ctrl, step == 3);
-        name.erase(0, 5);
-    }
+    for (const auto& [prefix, mod] : {std::pair{"Ctrl+", ImGuiMod_Ctrl}, {"Shift+", ImGuiMod_Shift}, {"Alt+", ImGuiMod_Alt}})
+        if (name.rfind(prefix, 0) == 0) {
+            io.AddKeyEvent(mod, step == 3);
+            name.erase(0, std::strlen(prefix));
+        }
     for (int key = ImGuiKey_NamedKey_BEGIN; key < ImGuiKey_NamedKey_END; ++key)
         if (name == ImGui::GetKeyName(static_cast<ImGuiKey>(key))) io.AddKeyEvent(static_cast<ImGuiKey>(key), step == 3);
 }

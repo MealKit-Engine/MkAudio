@@ -27,6 +27,7 @@ inline constexpr ImGuiKeyChord kRefresh = ImGuiKey_F5; // occasional screens; wo
 inline constexpr ImGuiKeyChord kDuplicate = ImGuiMod_Ctrl | ImGuiKey_D;
 inline constexpr ImGuiKeyChord kDelete = ImGuiKey_Delete;
 inline constexpr ImGuiKeyChord kRename = ImGuiKey_F2;
+inline constexpr ImGuiKeyChord kMaximize = ImGuiMod_Shift | ImGuiKey_Space;
 } // namespace keys
 
 // The app's tr(): command and section names in the table are the English source texts (mark them with trn())

@@ -18,9 +18,12 @@ void Shell::setup(Translate translate, const std::string& userDir, bool iconFont
     table.push_back({.name = trn("Keyboard Shortcuts"), .chord = keys::kShortcuts,
                      .run = [this] { m_showShortcuts = !m_showShortcuts, m_focus = m_showShortcuts; }, .section = trn("Edit"),
                      .flags = kWhileTyping});
+    table.push_back({.name = trn("Maximize Panel"), .chord = keys::kMaximize, .run = [this] { dock.toggle(); }, .section = trn("View"),
+                     .available = [this] { return dock.used(); }});
+    dock.attach();
     commands.translate = translate;
     commands.set(std::move(table));
-    shortcuts.iconFont = iconFont;
+    shortcuts.iconFont = dock.iconFont = iconFont;
     if (shortcuts.sections.empty()) shortcuts.sections = {trn("File"), trn("Edit"), trn("View")};
     if (userDir.empty()) return;
     commands.loadShortcuts(userDir + "shortcuts.txt");
@@ -44,6 +47,19 @@ void Shell::frame(const Palette::Source& source, bool blocked) {
     commands.runShortcuts(blocked || palette.isOpen());
     drawShortcutWindow();
     palette.draw(commands, nullptr, source);
+}
+
+void Shell::panelItems(std::initializer_list<const char*> names) {
+    for (const char* name : names) {
+        const Command* c = commands.find(name);
+        IM_ASSERT(c && "a panel without its command");
+        if (!c || !Commands::available(*c)) continue;
+        const std::string text = std::string(commands.label(name)) + "###" + name, keys = Commands::chordText(c->chord);
+        const bool open = dock.isOpen(name);
+        if (!ImGui::MenuItem(text.c_str(), keys.empty() ? nullptr : keys.c_str(), open, Commands::enabled(*c))) continue;
+        if (open) dock.close(name);
+        else commands.run(name);
+    }
 }
 
 void Shell::drawShortcutWindow() {

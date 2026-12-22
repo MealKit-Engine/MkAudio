@@ -31,6 +31,11 @@ constexpr Translation kKorean[] = {
     {"Edit", "편집"},
     {"View", "보기"},
     {"Window", "창"},
+    // Panels
+    {"Panels", "패널"},
+    {"Maximize Panel", "패널 최대화"},
+    {"Restore the layout", "레이아웃 되돌리기"},
+    {"Restore the layout (double-click the tab)", "레이아웃 되돌리기 (탭 더블클릭)"},
     // Projects: start screen, project menu, "Open in"
     {"Recent projects", "최근 프로젝트"},
     {"Open folder...", "폴더 열기..."},
