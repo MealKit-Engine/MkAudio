@@ -1222,7 +1222,20 @@ void testTransport() {
     std::remove(file.c_str());
 }
 
+// Drops are numbered, so a poller that reads culls() now and then neither misses nor repeats one
+void testDropNumbers() {
+    mkaudio::Mixer mixer;
+    mkaudio::Desc desc;
+    desc.noDevice = true;
+    CHECK(mixer.init(desc));
+    for (int i = 0; i < 300; ++i) mixer.play2D("nobody");
+    const auto& culls = mixer.culls();
+    CHECK(culls.size() == 256 && culls.front().number == 45 && culls.back().number == 300);
+    for (size_t i = 1; i < culls.size(); ++i) CHECK(culls[i].number == culls[i - 1].number + 1);
+}
+
 int main() {
+    testDropNumbers();
     testEventFile3();
     testContainersAndTiming();
     testDistance();

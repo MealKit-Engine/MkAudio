@@ -17,7 +17,7 @@ namespace {
 
 constexpr uint32_t kVoiceSlots = 256;    // real + virtual + waiting to start
 constexpr uint32_t kMaxLayers = 4;       // number of clips a blend container plays together
-constexpr size_t kCullHistory = 64;      // record of culled sounds
+constexpr size_t kCullHistory = 256;     // record of culled sounds
 constexpr float kInaudible = 0.002f;     // below this counts as inaudible (virtual voice)
 constexpr uint32_t kMaxStems = 8;        // stems of one music track
 constexpr float kOcclusionEase = 0.12f;  // seconds occlusion takes to follow a new amount
@@ -556,6 +556,7 @@ struct Mixer::Impl {
     std::unique_ptr<Voice[]> voices;
     std::vector<std::pair<std::string, float>> globals;
     std::deque<CullInfo> culls;
+    uint64_t cullCount = 0;
     Stats stats;
     Random rng;
     double time = 0.0;
@@ -664,7 +665,7 @@ struct Mixer::Impl {
     }
 
     void cull(const std::string& event, const char* reason) {
-        culls.push_back({event, reason, time});
+        culls.push_back({event, reason, time, ++cullCount});
         if (culls.size() > kCullHistory) culls.pop_front();
         ++stats.culledThisFrame;
     }

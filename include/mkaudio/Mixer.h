@@ -238,8 +238,9 @@ struct SnapshotInfo {
 };
 struct CullInfo {
     std::string event;
-    const char* reason; // "cooldown", "max instances", "max instances (stolen)", "voice limit", "same frame", "missing event", "missing clip", "inaudible", "line waited too long", "line interrupted"
+    const char* reason; // "cooldown", "max instances", "max instances (stolen)", "voice limit", "same frame", "missing event", "missing clip", "inaudible", "line waited too long", "line interrupted", "missing music"
     double time = 0.0;
+    uint64_t number = 0; // 1, 2, 3 ... in the order they were dropped: what a poller of culls() has seen already
 };
 struct BusInfo {
     std::string name;
