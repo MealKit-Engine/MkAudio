@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mkaudio/EventParts.h"
 #include "mkaudio/Loudness.h"
 
 #include <cstdint>
@@ -27,7 +28,6 @@ struct Vec3 {
     float x = 0.0f, y = 0.0f, z = 0.0f;
 };
 
-enum class Container : uint8_t { Random, Switch, Blend, Sequence }; // Sequence: the clips in order, one per play
 // How a 3D sound gets quieter from minDistance (full) to maxDistance (silent)
 enum class Falloff : uint8_t {
     Linear,  // evenly
@@ -37,11 +37,6 @@ enum class Falloff : uint8_t {
 enum class Steal : uint8_t { Oldest, Quietest, None };
 // Where a music transition or stinger lands: right away, the next beat, the next bar of the playing track
 enum class Quantize : uint8_t { Immediate, Beat, Bar };
-
-struct ClipRef {
-    std::string name; // name used in messages (e.g. "sounds/hit_1.wav")
-    std::string file; // file path to open (empty = missing clip: playing it gives "missing clip")
-};
 
 // One sound event. Takes positions in a left-handed system (+z forward)
 struct EventDef {
@@ -78,6 +73,18 @@ struct EventDef {
     float doppler = 0.0f;  // pitch change from movement (1 = real, 0 = off). The mixer takes the speed from setPosition/setListener
     std::string bank;      // clips are in memory only while this bank is loaded (loadBank); empty = always
     float lineWait = 5.0f; // say(): seconds the line may wait for its turn before it's dropped
+    // Event file format 3. The fields above stay the short form of an event that is a list of clips and one parameter
+    std::string base; // the preset it was made from (EventFile::presets). Its values are already in this event: the mixer doesn't look at it
+    std::vector<ParamDef> params;
+    std::vector<ModulatorDef> modulators;
+    std::vector<CurveDef> curves;
+    std::vector<NodeDef> nodes; // clips, groups and tracks, in file order; those directly in the event come after `clips`
+    std::vector<MarkerDef> markers;
+    float chance = 1.0f; // 0..1, how often a play sounds
+    uint32_t avoid = 1;  // random: this many last clips aren't picked again
+    // Each clip plays at a random place this far from the emitter (meters, ± height)
+    float scatterMin = 0.0f, scatterMax = 0.0f, scatterHeight = 0.0f;
+    float length = 0.0f, loopStart = 0.0f; // of a timeline, seconds (length 0 = the end of the last part)
 };
 
 // Volume (0..1) at a distance

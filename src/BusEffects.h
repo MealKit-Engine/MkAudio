@@ -1,6 +1,6 @@
 #pragma once
 
-// Effects of a bus that work on interleaved samples in place (Mixer.cpp FxNode): equalizer, compressor, echo.
+// Effects of a bus that work on interleaved samples in place (MixerImpl.h FxNode): equalizer, compressor, echo, reverb, limiter.
 // The audio thread runs them; allocate() is called on the main thread before the effect is turned on.
 #include <algorithm>
 #include <cmath>
@@ -132,6 +132,119 @@ struct Echo {
             }
             at = (at + 1) % size;
         }
+    }
+};
+
+// Freeverb (Jezar at Dreampoint, public domain): 8 parallel lowpass-feedback combs + 4 series allpasses per channel
+struct Comb {
+    std::vector<float> buf;
+    size_t pos = 0;
+    float store = 0.0f;
+    float process(float in, float feedback, float damp) {
+        const float out = buf[pos];
+        store = out * (1.0f - damp) + store * damp;
+        buf[pos] = in + store * feedback;
+        if (++pos >= buf.size()) pos = 0;
+        return out;
+    }
+};
+struct Allpass {
+    std::vector<float> buf;
+    size_t pos = 0;
+    float process(float in) {
+        const float b = buf[pos];
+        buf[pos] = in + b * 0.5f;
+        if (++pos >= buf.size()) pos = 0;
+        return b - in;
+    }
+};
+struct Freeverb {
+    Comb comb[2][8];
+    Allpass allpass[2][4];
+    bool allocated = false;
+    void allocate(uint32_t rate) { // tunings are for 44.1 kHz, the right channel is 23 samples longer
+        static const int combs[8] = {1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617};
+        static const int allpasses[4] = {556, 441, 341, 225};
+        const double scale = rate / 44100.0;
+        for (int c = 0; c < 2; ++c) {
+            for (int i = 0; i < 8; ++i) comb[c][i].buf.assign(static_cast<size_t>((combs[i] + 23 * c) * scale) + 1, 0.0f);
+            for (int i = 0; i < 4; ++i) allpass[c][i].buf.assign(static_cast<size_t>((allpasses[i] + 23 * c) * scale) + 1, 0.0f);
+        }
+        allocated = true;
+    }
+    void clear() {
+        for (int c = 0; c < 2; ++c) {
+            for (Comb& k : comb[c]) {
+                std::fill(k.buf.begin(), k.buf.end(), 0.0f);
+                k.store = 0.0f;
+            }
+            for (Allpass& a : allpass[c]) std::fill(a.buf.begin(), a.buf.end(), 0.0f);
+        }
+    }
+};
+
+// Peak limiter that looks ahead: each sample gets the lowest gain any sample of the next kLimiterSeconds needs, averaged over the same
+// time. An average of gains that all fit a sample fits it too, so nothing passes the ceiling and the gain has no corners.
+constexpr double kLimiterSeconds = 0.005, kLimiterRelease = 0.1;
+struct Limiter {
+    struct Need {
+        uint64_t frame;
+        float gain;
+    };
+    std::vector<float> delay;  // stereo frames waiting
+    std::vector<float> gains;  // the last gains, averaged
+    std::vector<Need> needs;   // lowest gains of the window, rising (a ring)
+    size_t size = 0, at = 0, head = 0, count = 0;
+    uint64_t frame = 0;
+    double sum = 0.0;
+    float env = 1.0f, release = 0.0f;
+    void allocate(uint32_t rate) {
+        size = std::max<size_t>(static_cast<size_t>(rate * kLimiterSeconds), 2);
+        delay.resize(size * 2);
+        gains.resize(size);
+        needs.resize(size + 1);
+        release = 1.0f - static_cast<float>(std::exp(-1.0 / (kLimiterRelease * rate)));
+        clear();
+    }
+    void clear() {
+        std::fill(delay.begin(), delay.end(), 0.0f);
+        std::fill(gains.begin(), gains.end(), 1.0f);
+        at = head = count = 0;
+        frame = 0;
+        sum = static_cast<double>(size);
+        env = 1.0f;
+    }
+    // Limits in place and returns the lowest gain used
+    float process(float* samples, uint32_t frames, uint32_t channels, float ceiling) {
+        const uint32_t used = std::min(channels, 2u);
+        float lowest = 1.0f;
+        for (uint32_t f = 0; f < frames; ++f) {
+            float* s = samples + f * channels;
+            float peak = 0.0f;
+            for (uint32_t c = 0; c < used; ++c) peak = std::max(peak, std::fabs(s[c]));
+            const float need = peak > ceiling ? ceiling / peak : 1.0f;
+            while (count && needs[(head + count - 1) % needs.size()].gain >= need) --count;
+            needs[(head + count++) % needs.size()] = {frame, need};
+            if (needs[head].frame + size <= frame) {
+                head = (head + 1) % needs.size();
+                --count;
+            }
+            ++frame;
+            const float hold = needs[head].gain;
+            env = hold < env ? hold : env + (hold - env) * release;
+            sum += static_cast<double>(env) - gains[at];
+            gains[at] = env;
+            for (uint32_t c = 0; c < used; ++c) delay[at * 2 + c] = s[c];
+            if (++at == size) {
+                at = 0;
+                sum = 0.0; // no rounding error piles up
+                for (const float g : gains) sum += g;
+            }
+            const float gain = static_cast<float>(sum / static_cast<double>(size));
+            lowest = std::min(lowest, gain);
+            for (uint32_t c = 0; c < used; ++c) s[c] = std::clamp(delay[at * 2 + c] * gain, -ceiling, ceiling); // the clamp only catches rounding
+        }
+        return lowest;
     }
 };
 

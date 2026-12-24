@@ -4,7 +4,7 @@
 #   MKAUDIO_MINIAUDIO_DIR   folder containing miniaudio.h
 #   MKAUDIO_STB_DIR         folder containing stb_vorbis.c
 cmake_minimum_required(VERSION 3.25)
-project(mkaudio VERSION 0.7.1 LANGUAGES C CXX)
+project(mkaudio VERSION 0.8.0 LANGUAGES C CXX)
 
 if(NOT MKAUDIO_MINIAUDIO_DIR)
     set(MKAUDIO_MINIAUDIO_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/miniaudio)
@@ -17,17 +17,25 @@ option(MKAUDIO_BUILD_TOOL "Build the MkAudio authoring tool (SDL3 + Dear ImGui)"
 
 add_library(mkaudio STATIC
     include/mkaudio/Mixer.h
+    include/mkaudio/EventParts.h
     include/mkaudio/Events.h
     include/mkaudio/Golden.h
     include/mkaudio/Loudness.h
     include/mkaudio/Check.h
     include/mkaudio/Capture.h
     src/Mixer.cpp
+    src/MixerImpl.h
+    src/MixerVoices.cpp
+    src/MixerBuses.cpp
+    src/MixerMusic.cpp
     src/BusEffects.h
     src/Check.cpp
     src/Golden.cpp
     src/Loudness.cpp
     src/Events.cpp
+    src/EventText.h
+    src/EventItems.h
+    src/EventItems.cpp
     src/Capture.cpp
     src/MiniaudioConfig.h
     src/MiniaudioImpl.cpp)
@@ -37,7 +45,7 @@ target_compile_features(mkaudio PUBLIC cxx_std_20)
 target_compile_definitions(mkaudio PUBLIC MKAUDIO_VERSION="${PROJECT_VERSION}")
 if(MSVC)
     target_compile_options(mkaudio PRIVATE /permissive- /utf-8 /Zc:__cplusplus)
-    set_source_files_properties(src/Mixer.cpp src/Events.cpp PROPERTIES COMPILE_OPTIONS "/W4")
+    set_source_files_properties(src/Mixer.cpp src/MixerVoices.cpp src/MixerBuses.cpp src/MixerMusic.cpp src/Events.cpp src/EventItems.cpp PROPERTIES COMPILE_OPTIONS "/W4")
     set_source_files_properties(src/MiniaudioImpl.cpp PROPERTIES COMPILE_OPTIONS "/W0") # external library implementation
 else()
     target_compile_options(mkaudio PRIVATE -Wall -Wextra)
@@ -53,8 +61,9 @@ endif()
 
 if(MKAUDIO_BUILD_TESTS)
     enable_testing()
-    add_executable(mkaudio_tests tests/MixerTests.cpp)
+    add_executable(mkaudio_tests tests/MixerTests.cpp tests/FormatTests.cpp tests/Format2Golden.h tests/TestKit.h)
     target_link_libraries(mkaudio_tests PRIVATE mkaudio)
+    target_compile_definitions(mkaudio_tests PRIVATE MKAUDIO_TESTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests")
     if(MSVC)
         target_compile_options(mkaudio_tests PRIVATE /W4 /permissive- /utf-8)
         target_compile_definitions(mkaudio_tests PRIVATE _CRT_SECURE_NO_WARNINGS)

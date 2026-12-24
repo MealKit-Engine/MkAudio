@@ -95,6 +95,10 @@ void App::goTo(const Problem& p) {
     if (p.kind == "event") {
         select(p.name);
         m_shell.dock.show("Event");
+    } else if (p.kind == "preset") {
+        for (size_t i = 0; i < m_file.presets.size(); ++i)
+            if (m_file.presets[i].name == p.name) selectPreset(static_cast<int>(i));
+        m_shell.dock.show("Event");
     } else if (p.kind == "music") {
         for (size_t i = 0; i < m_file.music.size(); ++i)
             if (m_file.music[i].name == p.name) m_musicSelected = static_cast<int>(i);

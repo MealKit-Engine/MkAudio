@@ -1,0 +1,167 @@
+# MealKit audio events. Edit them in MkAudio or by hand: "event|mixbus|snapshot|music <name>", then "key value" lines.
+@format audio-events 2
+
+mixbus master
+limiter true
+ceiling -2
+
+mixbus sfx
+volume 0.9
+
+mixbus world
+parent sfx
+volume 0.8
+highpass 120
+eqLow -4
+eqLowHz 250
+eqMid 3
+eqMidHz 900
+eqHigh 2.5
+eqHighHz 4000
+
+mixbus squeezed
+parent sfx
+compressor true
+compThreshold -24
+compRatio 6
+compAttack 0.02
+compRelease 0.15
+compMakeup 6
+
+mixbus echoing
+parent world
+echoTime 0.12
+echoFeedback 0.5
+echoMix 0.6
+
+mixbus room
+reverb true
+duckBy voice
+duckVolume 0.3
+duckAttack 0.1
+duckRelease 0.9
+sidechain voice
+
+snapshot pause
+fade 0.25
+volume music 0.6
+lowpass music 1500
+lowpass sfx 900
+
+music explore
+stems low.wav mid.wav
+bpm 96
+beatsPerBar 3
+offset 0.1
+transition beat
+crossfade 0.2
+stemParam tension
+paramMin 1
+paramMax 5
+stemFade 2
+volume 0.45
+bus world
+loopStart 0.5
+loopEnd 1.25
+
+music once
+stems long.wav
+transition immediate
+loop false
+
+event plain
+clips low.wav
+
+event picked
+clips low.wav mid.wav high.wav
+weights 1 2.5 0.5
+volumeRandom 0.3
+pitchRandom 0.2
+
+event curves
+clips long.wav
+param speed
+paramMin 3
+paramMax 15
+volume 0.9
+pitch 1.1
+volumeAtMin 0.5
+volumeAtMax 1.2
+pitchAtMin 1.3
+pitchAtMax 0.8
+lowpassAtMin 400
+lowpassAtMax 9000
+
+event blended
+clips low.wav mid.wav long.wav
+container blend
+param mix
+fadeIn 0.3
+fadeOut 0.4
+loop true
+
+event switched
+clips mid.wav high.wav
+container switch
+param surface
+
+event stepped
+clips high.wav low.wav
+container sequence
+delay 0.13
+bus echoing
+
+event toned
+clips long.wav
+bus world
+
+event squeezed
+clips long.wav
+bus squeezed
+
+event repeating
+clips mid.wav high.wav
+delayRandom 0.1
+repeatMin 0.1
+repeatMax 0.35
+
+event everything
+clips low.wav mid.wav
+weights 1 3
+param speed
+paramMin 1
+paramMax 2
+volume 0.123457
+volumeRandom 0.1
+pitch 0.9
+pitchRandom 0.1
+delay 0.1
+delayRandom 0.2
+fadeIn 0.3
+fadeOut 0.4
+repeatMin 2
+repeatMax 5
+volumeAtMin 0.1
+volumeAtMax 0.9
+pitchAtMin 0.8
+pitchAtMax 1.2
+lowpassAtMin 500
+lowpassAtMax 5000
+spatial false
+minDistance 3
+maxDistance 45
+falloff inverse
+doppler 1
+bus world
+loop true
+stream true
+bank forest
+priority 70
+maxInstances 4
+steal quietest
+cooldown 0.05
+subtitle sub.everything
+subtitleSeconds 4
+lineWait 3
+occlusionVolume 0.2
+occlusionLowpass 500

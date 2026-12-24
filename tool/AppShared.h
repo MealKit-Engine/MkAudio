@@ -1,6 +1,6 @@
 #pragma once
 
-// What App.cpp and the panels in their own files share: glyphs, paths, docking of a panel a saved layout doesn't know.
+// What App.cpp and the panels in their own files share: glyphs, paths, clips of an event, docking of a panel a saved layout doesn't know.
 #include "mkaudio/Mixer.h"
 
 #include <imgui.h>
@@ -48,6 +48,22 @@ void drawWave(ImDrawList& draw, ImVec2 min, ImVec2 max, const std::vector<float>
 
 // The dialogue lines playing and waiting as a section of the current panel; nothing when there are none (Transport.cpp)
 void drawLines(const std::vector<LineInfo>& lines);
+
+// Events that are made of parts (EventPresets.cpp)
+const char* containerText(Container c);
+int clipCount(const EventDef& e); // in the plain list and in the parts
+const ClipRef* clipAt(const EventDef& e, size_t index); // of the plain list, or the first of the parts; null: no clip
+
+// The semibold font while a value isn't its preset's (EventPresets.cpp)
+struct OwnFont {
+    explicit OwnFont(bool own);
+    ~OwnFont();
+    OwnFont(const OwnFont&) = delete;
+    OwnFont& operator=(const OwnFont&) = delete;
+
+private:
+    bool m_on;
+};
 
 // Windows added after a layout was saved (imgui.ini) open as tabs next to the Event window
 inline void dockWithEvent() {

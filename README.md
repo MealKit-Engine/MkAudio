@@ -80,6 +80,56 @@ falloff inverse
 bank forest
 ```
 
+### Presets and parts (format 3)
+
+An event can start from a **preset** and be made of **parts**: parameters, modulators, curves, and clips, groups and tracks inside each other. A header line declares a part, `<id>.<key> <value>` sets it, and `<id>.in <parent>` nests it, so every line says what it belongs to and two people's changes merge line by line.
+
+```text
+@format audio-events 3
+
+preset footstep
+volumeRandom 0.1
+maxDistance 25
+
+event step
+base footstep
+container switch
+param surface
+parameter surface
+surface.max 1
+surface.state grass 0
+surface.state wood 1
+group grass shuffle
+grass.clips sounds/grass_1.wav sounds/grass_2.wav sounds/grass_3.wav
+grass.when grass
+clip wood sounds/wood.wav
+wood.when wood
+wood.volume 0.8
+
+event engine
+clips sounds/engine.wav
+loop true
+parameter rpm
+rpm.max 7000
+rpm.speed 4000
+modulator shake lfo
+shake.rate 6
+curve rpm pitch 0:0.6 3000:1:smooth 7000:1.5
+curve shake volume 0:0.9 1:1
+```
+
+| Line | Declares |
+|---|---|
+| `parameter ID` | a value of the game or a built-in one (`.source distance`, `angle`, `speed`), with a range, a speed limit and names for values (`.state`) |
+| `modulator ID lfo\|adsr\|follower` | something that moves by itself, 0 to 1 |
+| `curve SOURCE TARGET X:Y[:SHAPE] ...` | a parameter or modulator on `volume`, `pitch` or `lowpass` of the event or of one part (`wood.volume`); shapes: `hold`, `smooth`, `in`, `out`, `exp` |
+| `clip ID PATH`, `group ID CONTAINER`, `track ID` | the structure |
+| `marker ID SECONDS` | a named time |
+
+An event keeps the preset's values where it has no line of its own. A part of the preset is changed in place (`wood.volume 1`), a header of a kind replaces all parts of that kind, and `none curves` (`parameters`, `modulators`, `structure`, `markers`) drops them.
+
+Files without any of this are still written as format 2, byte for byte as before, so older versions read them. `mkaudio/Events.h` has the whole format, and `changePreset`, `setBase`, `expandClips` and `forEachClip` for tools.
+
 `mkaudio::loadEventFile` reads it (keys left out keep their defaults) and `saveEventFile` writes it back the same way.
 
 Clip files are opened from disk by default. When they live in a pack file or memory, set `Desc::readFile` (path → whole file bytes); the mixer reads clips, streamed music included, through it.
@@ -103,6 +153,8 @@ Golden render tests: `MkAudio --golden --project <folder>` renders every event a
 **Loudness**: the Loudness panel shows how loud the preview is as people hear it (LUFS, ITU-R BS.1770: now, over 3 s, over the whole time) and its highest true peak, and **Measure loudness** lists every event and music track at its game volume, so one that is far louder than the rest stands out. A sound louder than 0 dBTP distorts: turn on **Limiter** in a bus's effects (`limiter true`, `ceiling <dB>`; usually on `master`), which turns the bus down for the moments that would pass the ceiling (5 ms look-ahead). Neither costs anything when off. Without a window: `MkAudio --loudness --project <folder> [--event <name>] [--max-peak <dB>]` prints the same table and exits with 1 when a sound can't be read or passes the peak. The library side is `mkaudio/Loudness.h` (`LoudnessMeter`), `Mixer::setLoudnessMeter` and `mkaudio/Golden.h` (`measureEvent`, `measureMusic`).
 
 **Bring to** in the same panel sets the volume of the selected event, or of every event, so its loudest 400 ms comes to the level you give (`mkaudio::matchedVolume`).
+
+**Presets** keep values many events share, e.g. the distance and volume of every footstep. Pick one in the **Preset** row of an event, or choose "Make a preset from this event" there (its clips, parts and subtitle stay its own). What differs from the preset is bold; a click on its name offers **Back to the preset**. The presets are a section above the events: click one to edit it, and every event made from it follows, except where it has a value of its own. Renaming one renames it in those events, and deleting one leaves them their values. What no longer fits after a change (a volume of a group the preset doesn't have any more) is dropped, and a notice lists it. An event made of parts shows its groups, tracks and clips to read and hear; edit those in the file for now.
 
 **Problems** checks the events as you edit: missing or unreadable clips, buses nobody defined, settings that do nothing, stems of different lengths, loops that aren't whole bars, long clips kept in memory, audio files nothing uses. A click shows the event. Without a window: `MkAudio --check --project <folder> [--max-memory <MB>] [--strict]` prints `CHECK error|warning ...` and exits with 1 on an error (with `--strict` also on a warning). The library side is `mkaudio/Check.h`.
 

@@ -1,0 +1,346 @@
+#pragma once
+
+// The mixer's insides, shared by Mixer.cpp (public functions, clips, banks, dialogue lines), MixerVoices.cpp, MixerBuses.cpp and MixerMusic.cpp
+#include "mkaudio/Mixer.h"
+
+#include "BusEffects.h"
+#include "MiniaudioConfig.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <memory>
+#include <utility>
+
+namespace mkaudio {
+
+constexpr uint32_t kVoiceSlots = 256;    // real + virtual + waiting to start
+constexpr uint32_t kMaxLayers = 4;       // number of clips a blend container plays together
+constexpr size_t kCullHistory = 256;     // record of culled sounds
+constexpr float kInaudible = 0.002f;     // below this counts as inaudible (virtual voice)
+constexpr uint32_t kMaxStems = 8;        // stems of one music track
+constexpr float kOcclusionEase = 0.12f;  // seconds occlusion takes to follow a new amount
+constexpr float kOpenCutoff = 20000.0f;  // lowpass "open" (Hz)
+constexpr double kLineGap = 0.2;         // seconds between two dialogue lines
+constexpr float kTeleport = 150.0f;      // m/s: a faster move is a jump, not a movement to hear (Doppler)
+constexpr double kLookahead = 0.05;      // seconds ahead music/stinger times are scheduled (the audio thread mixes in chunks)
+
+// Reads clip files through Desc::readFile (Mixer.cpp)
+struct ReaderVfs {
+    ma_vfs_callbacks cb{}; // first member: miniaudio casts the ma_vfs* to ma_vfs_callbacks*
+    const std::function<bool(const std::string&, std::vector<uint8_t>&)>* read = nullptr;
+    uint64_t maxBytes = 0; // Desc::maxFileBytes
+};
+
+// Cosmetic randomness (PCG32, unrelated to determinism)
+struct Random {
+    uint64_t state = 0x853c49e6748fea9bull;
+    explicit Random(uint64_t seed = 1) { reseed(seed); }
+    void reseed(uint64_t seed) {
+        state = 0;
+        next();
+        state += seed;
+        next();
+    }
+    uint32_t next() {
+        const uint64_t old = state;
+        state = old * 6364136223846793005ull + 1442695040888963407ull;
+        const uint32_t shifted = static_cast<uint32_t>(((old >> 18u) ^ old) >> 27u);
+        const uint32_t rot = static_cast<uint32_t>(old >> 59u);
+        return (shifted >> rot) | (shifted << ((~rot + 1u) & 31u));
+    }
+    uint32_t below(uint32_t n) { return n ? next() % n : 0; }
+    float range(float a, float b) { return a + (b - a) * (static_cast<float>(next() >> 8) / 16777216.0f); }
+};
+
+// Node after each bus: equalizer → lowpass (snapshots) → compressor → echo → reverb → limiter (each on buses that have it) → peak meter,
+// loudness (master).
+// The main thread writes the atomics, the audio thread keeps the rest
+struct FxNode {
+    ma_node_base base;
+    std::atomic<float> peak{0.0f};
+    std::atomic<float> cutoff{0.0f}; // Hz, 0 = off
+    std::atomic<bool> reverbOn{false};
+    std::atomic<float> wet{0.0f}, room{0.5f}, damp{0.5f}, width{1.0f};
+    std::atomic<bool> limiterOn{false};
+    std::atomic<float> ceiling{1.0f}, limiterGain{1.0f};
+    std::atomic<bool> loudnessOn{false}, loudnessReset{false};
+    std::atomic<float> loudness[6] = {}; // LoudnessInfo's fields in order
+    std::atomic<float> eq[Equalizer::kValues] = {};
+    std::atomic<bool> compressorOn{false};
+    std::atomic<float> comp[5] = {};         // threshold, ratio, attack, release, makeup
+    std::atomic<FxNode*> sidechain{nullptr}; // buses live until shutdown
+    std::atomic<float> compressorGain{1.0f};
+    std::atomic<float> level{0.0f};          // peak of the last chunk (what a sidechain reads)
+    std::atomic<bool> echoOn{false};
+    std::atomic<float> echo[3] = {};         // time, feedback, mix
+    uint32_t rate = 48000;
+    // audio thread only
+    Equalizer equalizer;
+    bool compressing = false, echoing = false;
+    Compressor compressor;
+    Echo repeats;
+    float applied = 0.0f;
+    float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f, a1 = 0.0f, a2 = 0.0f;
+    float z[2][2] = {};
+    float currentWet = 0.0f;
+    Freeverb verb;
+    bool limiting = false;
+    Limiter limiter;
+    LoudnessMeter meter;
+};
+
+void publishLoudness(FxNode& fx, const LoudnessInfo& i);
+extern ma_node_vtable g_fxVtable;
+
+struct Bus {
+    std::string name;
+    ma_sound_group group;
+    FxNode fx;
+    float volume = 1.0f; // player volume
+    float mix = 1.0f;    // mix volume (BusDef)
+    uint32_t parent = 0; // master (0) is its own parent
+    bool reverb = false;
+    std::string duckBy;
+    float duckVolume = 0.4f, duckAttack = 0.08f, duckRelease = 0.6f;
+    float duck = 1.0f;     // current ducking gain
+    float snapshot = 1.0f; // current snapshot volume
+    float lowpass = 0.0f;  // current snapshot lowpass
+    bool busy = false;     // something sounds on it this frame (ducking trigger)
+};
+
+struct SnapshotState {
+    SnapshotDef def;
+    bool on = false;
+    float weight = 0.0f;
+};
+
+struct MusicTrack {
+    std::string name;
+    std::string bus;
+    ma_sound stems[kMaxStems];
+    float weights[kMaxStems] = {};
+    uint32_t stemCount = 0;
+    uint64_t start = 0;        // engine frame the track starts at
+    uint64_t from = 0;         // frame of the stems it starts at (playMusicFrom)
+    int64_t origin = 0;        // engine frame of beat 0 (start + offset - from: before 0 for a track that began in its middle)
+    uint64_t end = UINT64_MAX; // engine frame it's silent after (stopping)
+};
+
+struct Clip {
+    std::string file;
+    bool decoded = false;
+    uint64_t bytes = 0; // decoded
+    ma_sound source; // pre-decoded source (copied to play, only when decoded)
+};
+
+constexpr const char* kAuditionEvent = "\x01" "audition"; // Mixer::playFile
+
+struct EventInfo {
+    EventDef def;
+    std::vector<uint32_t> clips; // m->clips indices (kMissing for missing clips)
+    uint32_t bus = 0;
+    double lastPlay = -1e9;
+    uint32_t lastClip = 0xFFFFFFFFu;
+    bool warned = false; // played while its bank wasn't loaded
+};
+
+constexpr uint32_t kMissing = 0xFFFFFFFFu;
+
+struct Layer {
+    ma_sound sound;
+    ma_lpf_node lpf;
+    bool sound_ = false;
+    bool lpf_ = false;
+    float cutoff = 0.0f; // the lowpass currently applied (not rebuilt if the same)
+};
+
+struct Voice {
+    uint32_t generation = 1;
+    bool used = false;
+    bool pending = true; // waiting for the update() after play()
+    bool real = false;   // being mixed
+    std::string eventName;
+    uint32_t event = 0;
+    bool spatial = false;
+    Vec3 position;
+    std::vector<std::pair<std::string, float>> params;
+    float strength = 0.0f; // strength for same-frame grouping (curve parameter, volume if none)
+    float volumeScale = 1.0f, pitchScale = 1.0f;
+    uint32_t clip = 0; // clip chosen by random/switch (all for blend)
+    Layer layers[kMaxLayers];
+    uint32_t layerCount = 0;
+    double startTime = 0.0;
+    double virtualCursor = 0.0; // playback position counted by a virtual voice (seconds)
+    double fadeStart = 0.0, fadeEnd = 0.0;
+    bool fading = false;
+    float audibility = 0.0f;
+    float distance = 0.0f;
+    float occlusion = 0.0f, occlusionTarget = 0.0f;
+    uint64_t startAt = 0; // stinger, delay: engine frame to start at (0 = right away)
+    bool waiting = false; // repeating event between two clips
+    double nextAt = 0.0;  // when the next one plays
+    bool paused = false;
+    uint64_t pausedAt = 0; // engine frame
+    double from = 0.0;     // point of the clip it starts at (seek before it is mixed), seconds
+    Vec3 lastPosition, velocity; // m/s, eased (Doppler)
+};
+
+// A dialogue line that waits for its turn
+struct Line {
+    std::string event;
+    bool spatial = false;
+    Vec3 position;
+    std::vector<std::pair<std::string, float>> params;
+    uint32_t priority = 0;
+    double asked = 0.0;
+};
+
+inline float lerpf(float a, float b, float t) { return a + (b - a) * t; }
+
+inline float distanceOf(Vec3 a, Vec3 b) {
+    const float x = a.x - b.x, y = a.y - b.y, z = a.z - b.z;
+    return std::sqrt(x * x + y * y + z * z);
+}
+
+// Speed of something that moved from `last` to `position`, eased over 50 ms
+void follow(Vec3& velocity, Vec3& last, Vec3 position, double dt);
+
+inline bool repeats(const EventDef& d) { return !d.loop && (d.repeatMin > 0.0f || d.repeatMax > 0.0f); }
+
+struct PcmStream; // Mixer.cpp
+
+struct Mixer::Impl {
+    std::vector<std::unique_ptr<PcmStream>> streams;
+    uint32_t nextStream = 1;
+    ma_engine engine;
+    ReaderVfs vfs; // with Desc::readFile
+    bool ready = false;
+    bool muted = false;
+    Desc desc;
+    std::vector<std::unique_ptr<Bus>> buses; // [0] = master
+    std::vector<std::unique_ptr<Clip>> clips;
+    std::vector<EventInfo> events;
+    std::unique_ptr<Voice[]> voices;
+    std::vector<std::pair<std::string, float>> globals;
+    std::deque<CullInfo> culls;
+    uint64_t cullCount = 0;
+    Stats stats;
+    Random rng;
+    double time = 0.0;
+    std::vector<Subtitle> subtitles;
+    Vec3 listener;
+    std::vector<SnapshotState> snapshots;
+    std::vector<MusicDef> music;
+    std::vector<std::unique_ptr<MusicTrack>> tracks; // in start order (the last one not stopping is the current track)
+    ReverbParams reverbFrom, reverbNow, reverbTarget;
+    float reverbElapsed = 0.0f, reverbSeconds = 0.0f;
+    std::vector<std::string> loadedBanks;
+    uint64_t clipBytes = 0;
+    bool overBudget = false;
+    Vec3 listenerLast, listenerVelocity;
+    bool listenerPlaced = false;
+    std::vector<Line> lines; // waiting, in the order they were asked for
+    Handle line;             // the one playing
+    uint32_t linePriority = 0;
+    bool lineStarted = false; // its subtitle doesn't have the line's length yet
+    double lineFree = 0.0;    // the next one may start
+
+    void log(LogLevel level, const std::string& text) const;
+
+    void cull(const std::string& event, const char* reason);
+
+    // ---------------------------------------------------------------- Buses
+    uint32_t bus(std::string_view name);
+    void applyBusVolume(Bus& b) { ma_sound_group_set_volume(&b.group, b.volume * b.mix * b.duck * b.snapshot); }
+    void setBuses(const std::vector<BusDef>& given);
+
+    // ---------------------------------------------------------------- Events/clips
+    uint32_t clip(const std::string& file, bool stream);
+    // Disk files bigger than Desc::maxFileBytes are refused (files from a pack are checked when they are read)
+    bool tooBig(const std::string& path);
+    // Sound effects are decoded into memory when definitions are received (no disk reads at playback)
+    void decode(Clip& c);
+
+    // ---------------------------------------------------------------- Banks
+    bool bankLoaded(std::string_view name) const { return name.empty() || std::find(loadedBanks.begin(), loadedBanks.end(), name) != loadedBanks.end(); }
+    bool inMemory(const EventDef& d) const { return !d.stream && bankLoaded(d.bank); }
+    // Frees decoded clips no loaded event uses. Playing sounds hold their own reference to the data
+    void freeUnused();
+    void loadBank(std::string_view name);
+    void setEvents(std::vector<EventDef> defs);
+    // Defines (or redefines) the hidden audition event for one file and stops what it was playing
+    void setAudition(const std::string& file, float volume, bool loop);
+    const EventInfo* find(std::string_view name) const;
+
+    // ---------------------------------------------------------------- Voices
+    float param(const Voice& v, const std::string& name, float fallback) const;
+    // 0..1 position of a curve parameter
+    float curveT(const Voice& v, const EventDef& d) const;
+    // Lowpass of a voice: parameter curve and occlusion (the lower one). Nearly open when neither applies
+    float cutoffOf(const Voice& v, const EventDef& d, float t) const;
+    float occlusionGain(const Voice& v, const EventDef& d) const { return v.spatial ? lerpf(1.0f, d.occlusionVolume, v.occlusion) : 1.0f; }
+    void unrealize(Voice& v);
+    void release(Voice& v);
+    // Moves a layer to a point of its clip (seconds): a loop wraps around, a sound that plays once ends
+    void place(Layer& l, double seconds, bool loop);
+    void pause(Voice& v, bool on);
+    void seek(Voice& v, double seconds);
+    Playhead playhead(const Voice& v) const;
+    bool realize(Voice& v, double cursor);
+    // Puts parameters/position/fades into the real voice
+    void apply(Voice& v);
+    float estimate(Voice& v) const; // volume × distance attenuation (virtual voice/limit decisions)
+    bool finished(const Voice& v) const;
+    void start(Voice& v);
+    // The clip and the random volume and pitch of one play (a repeating event picks again each time)
+    void pick(Voice& v);
+    // A clip by EventDef::weights. The last one isn't picked again unless it's the only one with a weight
+    uint32_t weighted(const EventDef& d, uint32_t n, uint32_t last);
+    // A repeating event waits for its next clip
+    void rest(Voice& v);
+    Handle handleOf(uint32_t index) const { return {index, voices[index].generation}; }
+    Voice* voiceOf(Handle h) const;
+    Handle request(std::string_view name, bool spatial, Vec3 position, std::initializer_list<Param> params);
+    Handle request(std::string_view name, bool spatial, Vec3 position, const Param* params, size_t count);
+    void stop(Handle h, float fadeSeconds);
+    // Requests waiting to start: per-event cooldown, concurrency limit (what to cut on overflow), same-frame grouping (loudest first)
+    void startPending();
+    // Picking voices to actually mix: priority × audibility. Other loops become virtual (only the playback position is counted), short sounds are cut
+    void manageVoices(double dt);
+
+    // ---------------------------------------------------------------- Dialogue lines
+    void say(std::string_view name, bool spatial, Vec3 position, std::initializer_list<Param> params);
+    // The waiting line that plays next: the highest priority, then the first asked for
+    size_t nextLine() const;
+    // Stops a line; its subtitle goes with it
+    void stopLine(float fadeSeconds);
+    void updateLines();
+    // The subtitle of a line that just started lasts as long as the line
+    void timeLineSubtitle();
+
+    // ---------------------------------------------------------------- Mix: snapshots, ducking, reverb
+    void updateMix(double dt);
+
+    // ---------------------------------------------------------------- Music
+    uint64_t engineFrame() const { return ma_engine_get_time_in_pcm_frames(&engine); }
+    uint64_t lookahead() const { return static_cast<uint64_t>(kLookahead * ma_engine_get_sample_rate(&engine)); }
+    uint64_t frames(float seconds) const { return static_cast<uint64_t>(std::max(seconds, 0.0f) * ma_engine_get_sample_rate(&engine)); }
+    const MusicDef* findMusic(std::string_view name) const;
+    MusicTrack* current() const; // the last track not stopping
+    double beatFrames(const MusicDef& d) const { return 60.0 / std::max(d.bpm, 1.0f) * ma_engine_get_sample_rate(&engine); }
+    // Next beat/bar of a track after now (+ lookahead)
+    uint64_t boundary(const MusicTrack& t, Quantize at) const;
+    float stemWeight(const MusicDef& d, uint32_t stem, uint32_t count) const;
+    void stopTrack(MusicTrack& t, uint64_t at, uint64_t fade);
+    void freeTrack(MusicTrack& t);
+    void startTrack(const MusicDef& d, uint64_t at, uint64_t from = 0);
+    void playMusic(std::string_view name, const Quantize* at);
+    void playMusicFrom(std::string_view name, double seconds);
+    // Position in the stems of a track that plays, from the frames it has played (a stream's own cursor runs ahead of what is heard)
+    double musicSeconds(const MusicTrack& t, const MusicDef& d, uint64_t length) const;
+    void stopMusic(float fadeSeconds);
+    void updateMusic(double dt);
+};
+
+} // namespace mkaudio

@@ -23,6 +23,7 @@
 #include <future>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -101,6 +102,52 @@ private:
     void drawEventEditor();
     void drawEventSound(EventDef& e);
     void drawEventRules(EventDef& e);
+    // Presets (EventPresets.cpp). The Event panel shows the selected preset, or else the selected event
+    struct PresetEdit { // one drag or click: what was there before it, and what of it found no place
+        std::vector<EventDef> presets, events;
+        std::string name;
+        std::vector<std::string> lost, known; // known: didn't fit before it either
+    };
+    bool presetShown() const;
+    void selectEvent(int index);
+    void selectPreset(int index);
+    const EventDef* baseOf(const EventDef& e, bool preset) const; // null: none, unknown, or one made from itself
+    void editPreset(const std::function<void(EventDef&)>& draw);
+    void settlePreset();
+    void sayLost(const std::vector<std::string>& lost);
+    void newPreset();
+    void duplicatePreset();
+    void deletePreset();
+    void makePreset(); // from the selected event
+    void newEventFrom(const std::string& preset);
+    void drawPresetRow(EventDef& e, bool preset);
+    void drawPresetList();
+    void drawParts(const EventDef& e);
+    int m_presetSelected = -1;
+    bool m_presetsOpen = false;
+    std::optional<PresetEdit> m_presetEdit;
+    std::function<void()> m_after; // what the event editor does once it is drawn, since it changes the lists or the selection
+    // What differs from the preset is bold, and its menu has "Back to the preset". m_base: the preset of the event being drawn, or null
+    const EventDef* m_base = nullptr;
+    template <class... T>
+    bool own(const EventDef& e, T EventDef::*... field) const {
+        return m_base && ((e.*field != m_base->*field) || ...);
+    }
+    bool backMenu(const char* id, bool own, bool anyButton = false);
+    float settingLabel(const char* name, const char* tooltip, bool own, bool& back);
+    // form::label() of the row that sets these fields
+    template <class... T>
+    float setting(EventDef& e, const char* name, const char* tooltip, T EventDef::*... field) {
+        bool back = false;
+        const float width = settingLabel(name, tooltip, own(e, field...), back);
+        if (back) ((e.*field = m_base->*field), ...);
+        return width;
+    }
+    // For the item just drawn, when it isn't a row with a name (a checkbox, a title)
+    template <class... T>
+    void settingMenu(EventDef& e, const char* id, T EventDef::*... field) {
+        if (backMenu(id, own(e, field...))) ((e.*field = m_base->*field), ...);
+    }
     std::string clipCombo(const char* id, const char* preview);
     void drawBuses();
     void drawMusic();

@@ -1,5 +1,6 @@
 #include "mkaudio/Check.h"
 
+#include "EventItems.h"
 #include "MiniaudioConfig.h"
 
 #include <algorithm>
@@ -7,6 +8,7 @@
 #include <cstdio>
 #include <map>
 #include <set>
+#include <unordered_map>
 
 namespace mkaudio {
 namespace {
@@ -18,6 +20,14 @@ std::string text(const char* format, double a, double b = 0.0) {
     std::snprintf(buffer, sizeof(buffer), format, a, b);
     return buffer;
 }
+
+// Something that picks from what is in it: the event or a group
+struct Holder {
+    Container container;
+    bool param;
+    size_t children;
+    bool weighted;
+};
 
 } // namespace
 
@@ -55,6 +65,10 @@ const char* issueText(Issue issue) {
     case Issue::LoopRegion: return "the loop region is outside the track: %s";
     case Issue::LoopBars: return "the loop isn't whole bars, so switches come off the beat: %s bars";
     case Issue::UnusedClip: return "no event or track uses it%s";
+    case Issue::UnknownPreset: return "there is no preset %s";
+    case Issue::PresetLoop: return "it is made from itself, through %s";
+    case Issue::UnknownParent: return "never plays, it isn't inside a group or track of this event (at most 8 deep): %s";
+    case Issue::EmptyGroup: return "nothing is in %s";
     case Issue::Memory: return "clips in memory are over the budget: %s";
     }
     return "%s";
@@ -80,7 +94,7 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
     const auto clips = [&](const char* kind, const std::string& name, const std::vector<ClipRef>& list) {
         if (list.empty()) add(Issue::NoClips, true, kind, name);
         for (const ClipRef& c : list) {
-            if (c.file.empty()) add(Issue::MissingClip, true, kind, name, c.name);
+            if (c.file.empty()) add(Issue::MissingClip, true, kind, name, c.name.empty() ? "-" : c.name);
             else if (info(c.file).seconds <= 0.0) add(Issue::UnreadableClip, true, kind, name, c.name);
         }
     };
@@ -120,21 +134,63 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
         if (std::fabs(bars - std::round(bars)) * 60.0 / static_cast<double>(m.bpm) * m.beatsPerBar > 0.01) add(Issue::LoopBars, false, "music", m.name, text("%.2f", bars));
     }
 
+    const PresetGraph presets(file.presets);
+    const auto base = [&](const char* kind, const EventDef& e) {
+        if (!e.base.empty() && presets.find(e.base) < 0) add(Issue::UnknownPreset, false, kind, e.name, e.base);
+    };
+    for (size_t i = 0; i < file.presets.size(); ++i) {
+        base("preset", file.presets[i]);
+        if (presets.loops[i]) add(Issue::PresetLoop, false, "preset", file.presets[i].name, file.presets[i].base);
+    }
+
     std::set<std::string> inMemory;
     uint64_t bytes = 0;
     for (const EventDef& e : file.events) {
-        clips("event", e.name, e.clips);
+        std::vector<ClipRef> all;
+        forEachClip(e, [&](const ClipRef& c) { all.push_back(c); });
+        clips("event", e.name, all);
         bus("event", e.name, e.bus);
-        if ((e.container == Container::Switch || e.container == Container::Blend) && e.clips.size() > 1 && e.param.empty())
-            add(Issue::NoParam, false, "event", e.name, containerName(e.container));
+        base("event", e);
+
+        const auto weighted = [](const std::vector<float>& weights) { return std::any_of(weights.begin(), weights.end(), [](float w) { return w != 1.0f; }); };
+        std::unordered_map<std::string, size_t> ids; // parts by name
+        std::vector<Holder> holders{{e.container, !e.param.empty(), e.clips.size(), weighted(e.weights)}}; // the event, then each part
+        for (const NodeDef& n : e.nodes) {
+            ids.emplace(n.id, holders.size());
+            holders.push_back({n.container, !n.param.empty(), n.kind == NodeKind::Group ? n.clips.size() : 0, n.kind == NodeKind::Group && weighted(n.weights)});
+        }
+        for (const NodeDef& n : e.nodes) {
+            const auto parentOf = [&](const NodeDef& node) { // 0: not a group or track
+                const auto at = ids.find(node.in);
+                return at == ids.end() || e.nodes[at->second - 1].kind == NodeKind::Clip ? size_t{0} : at->second;
+            };
+            size_t parent = n.in.empty() ? 0 : parentOf(n);
+            uint32_t depth = 0;
+            for (size_t at = parent; at && depth <= kMaxNesting; ++depth) at = e.nodes[at - 1].in.empty() ? 0 : parentOf(e.nodes[at - 1]);
+            if ((!n.in.empty() && !parent) || depth > kMaxNesting) add(Issue::UnknownParent, true, "event", e.name, n.id);
+            if (!n.in.empty() && !parent) continue;
+            if (n.kind == NodeKind::Track || (parent == 0 && n.part != Part::Body)) continue; // these play by themselves
+            ++holders[parent].children;
+            holders[parent].weighted = holders[parent].weighted || n.weight != 1.0f;
+        }
+        for (size_t i = 0; i < holders.size(); ++i) {
+            const Holder& h = holders[i];
+            const NodeKind kind = i ? e.nodes[i - 1].kind : NodeKind::Group;
+            if (kind == NodeKind::Clip) continue;
+            if (i && h.children == 0) add(Issue::EmptyGroup, false, "event", e.name, e.nodes[i - 1].id);
+            if (kind == NodeKind::Track) continue;
+            if ((h.container == Container::Switch || h.container == Container::Blend) && h.children > 1 && !h.param)
+                add(Issue::NoParam, false, "event", e.name, containerName(h.container));
+            if (h.container != Container::Random && h.weighted) add(Issue::WeightsIgnored, false, "event", e.name, containerName(h.container));
+        }
+        for (const ModulatorDef& m : e.modulators)
+            if (m.kind == ModulatorKind::Follower) bus("event", e.name, m.bus);
         if (e.container == Container::Blend && e.clips.size() > 4) add(Issue::TooManyClips, false, "event", e.name, "4");
-        if (e.container != Container::Random && std::any_of(e.weights.begin(), e.weights.end(), [](float w) { return w != 1.0f; }))
-            add(Issue::WeightsIgnored, false, "event", e.name, containerName(e.container));
         if (e.loop && (e.repeatMin > 0.0f || e.repeatMax > 0.0f)) add(Issue::RepeatIgnored, false, "event", e.name);
         if (e.spatial && e.maxDistance <= e.minDistance)
             add(Issue::Distances, false, "event", e.name, text("%g m, %g m", static_cast<double>(e.minDistance), static_cast<double>(e.maxDistance)));
         if (e.stream) continue;
-        for (const ClipRef& c : e.clips) {
+        for (const ClipRef& c : all) {
             if (c.file.empty()) continue;
             const ClipInfo& i = info(c.file);
             if (i.seconds > options.longSeconds)
@@ -146,8 +202,8 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
         add(Issue::Memory, true, "", "", text("%.1f MB of %.1f MB", static_cast<double>(bytes) / 1048576.0, static_cast<double>(options.maxClipBytes) / 1048576.0));
 
     std::set<std::string> used;
-    for (const EventDef& e : file.events)
-        for (const ClipRef& c : e.clips) used.insert(c.name);
+    for (const std::vector<EventDef>* defs : {&file.presets, &file.events}) // a clip only a preset names is used too: without the file the preset breaks
+        for (const EventDef& e : *defs) forEachClip(e, [&](const ClipRef& c) { used.insert(c.name); });
     for (const MusicDef& m : file.music)
         for (const ClipRef& c : m.stems) used.insert(c.name);
     for (const std::string& f : options.audioFiles)

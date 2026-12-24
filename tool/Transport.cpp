@@ -300,7 +300,7 @@ void App::drawPreview() {
     }
     // What is on the deck: the event and the clip it plays, or one clip alone
     const bool alone = m_sound.kind == DeckKind::Clip;
-    const ClipRef* clip = !alone && e && !e->clips.empty() ? &e->clips[std::min<size_t>(m_sound.clip, e->clips.size() - 1)] : nullptr;
+    const ClipRef* clip = !alone && e ? clipAt(*e, m_sound.clip) : nullptr;
     const Wave* w = alone ? waveOf(m_sound.name) : clip ? wave(clip->name) : nullptr;
     {
         const ImVec2 min = ImGui::GetCursorScreenPos(), size(std::max(ImGui::GetContentRegionAvail().x, 1.0f), 40.0f * form::dpi());

@@ -7,16 +7,16 @@
 #include <mkkit/StringsTest.h>
 
 #include <algorithm>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
 
 namespace {
 
-// CullInfo::reason in every cull(...) call of src/Mixer.cpp, so a new reason can't be forgotten
-std::vector<std::string> dropReasons() {
-    std::vector<std::string> reasons;
-    std::ifstream in(std::string(TOOL_SOURCE_DIR) + "/../src/Mixer.cpp", std::ios::binary);
+// CullInfo::reason in every cull(...) call of a source file
+void addDropReasons(const std::filesystem::path& file, std::vector<std::string>& reasons) {
+    std::ifstream in(file, std::ios::binary);
     for (std::string line; std::getline(in, line);) {
         const size_t call = line.find("cull(");
         if (call == std::string::npos) continue;
@@ -27,6 +27,13 @@ std::vector<std::string> dropReasons() {
             if (quote == std::string::npos) break;
         }
     }
+}
+
+// ... and of all of src/*.cpp, so a new reason can't be forgotten
+std::vector<std::string> dropReasons() {
+    std::vector<std::string> reasons;
+    for (const auto& entry : std::filesystem::directory_iterator(std::string(TOOL_SOURCE_DIR) + "/../src"))
+        if (entry.path().extension() == ".cpp") addDropReasons(entry.path(), reasons);
     return reasons;
 }
 
@@ -39,12 +46,12 @@ int main() {
     for (const char* known : {"cooldown", "max instances", "max instances (stolen)", "voice limit", "same frame", "missing event", "missing clip", "inaudible",
                               "line waited too long", "line interrupted", "missing music"}) {
         if (std::find(reasons.begin(), reasons.end(), known) != reasons.end()) continue;
-        std::printf("  FAIL Mixer.cpp: no cull(...) call with the reason \"%s\"\n", known);
+        std::printf("  FAIL src: no cull(...) call with the reason \"%s\"\n", known);
         ++missing;
     }
     for (const std::string& reason : reasons) {
         if (mkaudio::tool::hasTranslation(reason.c_str())) continue;
-        std::printf("  FAIL Mixer.cpp: no Korean for the drop reason \"%s\"\n", reason.c_str());
+        std::printf("  FAIL src: no Korean for the drop reason \"%s\"\n", reason.c_str());
         ++missing;
     }
     for (int i = 0; i <= static_cast<int>(mkaudio::Issue::Memory); ++i) {

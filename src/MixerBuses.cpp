@@ -1,0 +1,274 @@
+// Buses: their effects node (audio thread), definitions, ducking, snapshots and reverb
+#include "MixerImpl.h"
+
+#include <cstring>
+
+namespace mkaudio {
+
+void publishLoudness(FxNode& fx, const LoudnessInfo& i) {
+    const float values[6] = {i.momentary, i.shortTerm, i.integrated, i.maxMomentary, i.truePeak, i.seconds};
+    for (int k = 0; k < 6; ++k) fx.loudness[k].store(values[k], std::memory_order_relaxed);
+}
+
+namespace {
+
+void fxProcess(ma_node* node, const float** framesIn, ma_uint32* frameCountIn, float** framesOut, ma_uint32* frameCountOut) {
+    FxNode* fx = reinterpret_cast<FxNode*>(node);
+    const ma_uint32 channels = ma_node_get_output_channels(node, 0);
+    const bool input = framesIn && framesIn[0];
+    const ma_uint32 frames = input ? std::min(*frameCountIn, *frameCountOut) : *frameCountOut;
+    float* out = framesOut[0];
+    if (input) std::copy(framesIn[0], framesIn[0] + frames * channels, out);
+    else std::fill(out, out + frames * channels, 0.0f); // nothing connected (a reverb tail still rings)
+    const ma_uint32 used = std::min(channels, 2u);
+
+    float eq[Equalizer::kValues];
+    for (int i = 0; i < Equalizer::kValues; ++i) eq[i] = fx->eq[i].load(std::memory_order_relaxed);
+    fx->equalizer.process(out, frames, channels, eq, fx->rate);
+
+    // Lowpass (2-pole Butterworth, RBJ cookbook)
+    const float cutoff = fx->cutoff.load(std::memory_order_relaxed);
+    const bool lowpass = cutoff > 0.0f && cutoff < static_cast<float>(fx->rate) * 0.45f;
+    if (lowpass && std::fabs(cutoff - fx->applied) > 0.5f) {
+        if (fx->applied == 0.0f) std::memset(fx->z, 0, sizeof(fx->z));
+        fx->applied = cutoff;
+        const float w = 6.2831853f * cutoff / static_cast<float>(fx->rate);
+        const float cosw = std::cos(w), alpha = std::sin(w) / (2.0f * 0.70710678f), a0 = 1.0f + alpha;
+        fx->b0 = (1.0f - cosw) * 0.5f / a0;
+        fx->b1 = (1.0f - cosw) / a0;
+        fx->b2 = fx->b0;
+        fx->a1 = -2.0f * cosw / a0;
+        fx->a2 = (1.0f - alpha) / a0;
+    } else if (!lowpass) {
+        fx->applied = 0.0f;
+    }
+    if (lowpass)
+        for (ma_uint32 f = 0; f < frames; ++f)
+            for (ma_uint32 c = 0; c < used; ++c) { // transposed direct form II
+                float& x = out[f * channels + c];
+                const float y = fx->b0 * x + fx->z[c][0];
+                fx->z[c][0] = fx->b1 * x - fx->a1 * y + fx->z[c][1];
+                fx->z[c][1] = fx->b2 * x - fx->a2 * y;
+                x = y;
+            }
+
+    const bool compress = fx->compressorOn.load(std::memory_order_acquire);
+    if (compress) {
+        if (!fx->compressing) fx->compressor.clear();
+        const FxNode* key = fx->sidechain.load(std::memory_order_acquire);
+        float v[5];
+        for (int i = 0; i < 5; ++i) v[i] = fx->comp[i].load(std::memory_order_relaxed);
+        const float gain = fx->compressor.process(out, frames, channels, key ? key->level.load(std::memory_order_relaxed) : -1.0f, v[0], v[1], v[2], v[3],
+                                                  v[4], fx->rate);
+        fx->compressorGain.store(gain, std::memory_order_relaxed);
+    } else if (fx->compressing) {
+        fx->compressorGain.store(1.0f, std::memory_order_relaxed);
+    }
+    fx->compressing = compress;
+
+    const bool echo = fx->echoOn.load(std::memory_order_acquire);
+    if (echo) {
+        if (!fx->echoing) fx->repeats.clear();
+        fx->repeats.process(out, frames, channels, fx->echo[0].load(std::memory_order_relaxed), fx->echo[1].load(std::memory_order_relaxed),
+                            fx->echo[2].load(std::memory_order_relaxed), fx->rate);
+    }
+    fx->echoing = echo;
+
+    // Reverb (dry passes as is, wet is added; wet eases across the chunk)
+    const bool on = fx->reverbOn.load(std::memory_order_acquire);
+    const float targetWet = on ? fx->wet.load(std::memory_order_relaxed) : 0.0f;
+    if (on && fx->verb.allocated && frames > 0 && (targetWet > 0.0f || fx->currentWet > 0.0f)) {
+        const float feedback = fx->room.load(std::memory_order_relaxed) * 0.28f + 0.7f;
+        const float damp = fx->damp.load(std::memory_order_relaxed) * 0.4f;
+        const float width = fx->width.load(std::memory_order_relaxed);
+        const float startWet = fx->currentWet;
+        for (ma_uint32 f = 0; f < frames; ++f) {
+            const float w = startWet + (targetWet - startWet) * static_cast<float>(f + 1) / static_cast<float>(frames);
+            const float wet1 = w * 3.0f * (width * 0.5f + 0.5f), wet2 = w * 3.0f * ((1.0f - width) * 0.5f);
+            float* s = out + f * channels;
+            const float in = (s[0] + s[used - 1]) * 0.015f;
+            float lr[2] = {0.0f, 0.0f};
+            for (int c = 0; c < 2; ++c) {
+                for (Comb& k : fx->verb.comb[c]) lr[c] += k.process(in, feedback, damp);
+                for (Allpass& a : fx->verb.allpass[c]) lr[c] = a.process(lr[c]);
+            }
+            if (used == 2) {
+                s[0] += lr[0] * wet1 + lr[1] * wet2;
+                s[1] += lr[1] * wet1 + lr[0] * wet2;
+            } else {
+                s[0] += (lr[0] + lr[1]) * 0.5f * (wet1 + wet2);
+            }
+        }
+        fx->currentWet = targetWet;
+        if (targetWet == 0.0f) fx->verb.clear(); // finished fading out: an old tail doesn't come back next time
+    }
+
+    const bool limit = fx->limiterOn.load(std::memory_order_acquire);
+    if (limit) {
+        if (!fx->limiting) fx->limiter.clear();
+        const float gain = fx->limiter.process(out, frames, channels, fx->ceiling.load(std::memory_order_relaxed));
+        const float shown = fx->limiterGain.load(std::memory_order_relaxed);
+        fx->limiterGain.store(std::min(gain, shown + (1.0f - shown) * 0.05f), std::memory_order_relaxed); // comes back slowly, to be readable
+    } else if (fx->limiting) {
+        fx->limiterGain.store(1.0f, std::memory_order_relaxed);
+    }
+    fx->limiting = limit;
+
+    if (fx->loudnessOn.load(std::memory_order_acquire)) {
+        const bool reset = fx->loudnessReset.exchange(false, std::memory_order_acq_rel);
+        if (reset) fx->meter.reset(fx->rate);
+        if (fx->meter.process(out, frames, channels) || reset) publishLoudness(*fx, fx->meter.info());
+    }
+
+    float level = 0.0f;
+    for (ma_uint32 i = 0; i < frames * channels; ++i) level = std::max(level, std::fabs(out[i]));
+    fx->level.store(level, std::memory_order_relaxed);
+    fx->peak.store(std::max(level, fx->peak.load(std::memory_order_relaxed) * 0.97f), std::memory_order_relaxed); // decays slowly
+    if (input) *frameCountIn = frames;
+    *frameCountOut = frames;
+}
+
+} // namespace
+
+ma_node_vtable g_fxVtable = {fxProcess, nullptr, 1, 1, MA_NODE_FLAG_CONTINUOUS_PROCESSING | MA_NODE_FLAG_ALLOW_NULL_INPUT};
+
+uint32_t Mixer::Impl::bus(std::string_view name) {
+    for (uint32_t i = 0; i < buses.size(); ++i)
+        if (buses[i]->name == name) return i;
+    auto b = std::make_unique<Bus>();
+    b->name = std::string(name);
+    // bus → fx (lowpass, reverb, meter) → (master bus → master fx) → device
+    ma_sound_group* parent = buses.empty() ? nullptr : &buses[0]->group;
+    if (ma_sound_group_init(&engine, 0, parent, &b->group) != MA_SUCCESS) {
+        log(LogLevel::Warn, "cannot create bus " + b->name);
+        return 0;
+    }
+    const ma_uint32 channels = ma_engine_get_channels(&engine);
+    ma_node_config config = ma_node_config_init();
+    config.vtable = &g_fxVtable;
+    config.pInputChannels = &channels;
+    config.pOutputChannels = &channels;
+    b->fx.rate = ma_engine_get_sample_rate(&engine);
+    if (ma_node_init(ma_engine_get_node_graph(&engine), &config, nullptr, &b->fx.base) == MA_SUCCESS) {
+        ma_node* next = parent ? static_cast<ma_node*>(parent) : ma_engine_get_endpoint(&engine);
+        ma_node_attach_output_bus(&b->group, 0, &b->fx, 0);
+        ma_node_attach_output_bus(&b->fx, 0, next, 0);
+    }
+    buses.push_back(std::move(b));
+    return static_cast<uint32_t>(buses.size() - 1);
+}
+
+void Mixer::Impl::setBuses(const std::vector<BusDef>& given) {
+    std::vector<BusDef> defs; // buses without a definition (any more) first, at the defaults
+    for (const auto& b : buses)
+        if (std::none_of(given.begin(), given.end(), [&](const BusDef& d) { return d.name == b->name; })) {
+            defs.emplace_back();
+            defs.back().name = b->name;
+        }
+    defs.insert(defs.end(), given.begin(), given.end());
+    for (const BusDef& d : defs) {
+        if (d.name.empty()) continue;
+        const uint32_t index = bus(d.name);
+        Bus& b = *buses[index];
+        b.mix = std::max(d.volume, 0.0f);
+        b.duckBy = d.duckBy == d.name ? std::string() : d.duckBy;
+        b.duckVolume = std::clamp(d.duckVolume, 0.0f, 1.0f);
+        b.duckAttack = std::max(d.duckAttack, 0.0f);
+        b.duckRelease = std::max(d.duckRelease, 0.0f);
+        if (d.reverb && !b.fx.verb.allocated) b.fx.verb.allocate(b.fx.rate); // before reverbOn (the audio thread reads it after)
+        b.reverb = d.reverb;
+        b.fx.reverbOn.store(d.reverb, std::memory_order_release);
+        if (d.limiter && b.fx.limiter.size == 0) b.fx.limiter.allocate(b.fx.rate); // before limiterOn, like the reverb
+        b.fx.ceiling.store(std::pow(10.0f, std::clamp(d.ceiling, -60.0f, 0.0f) / 20.0f), std::memory_order_relaxed);
+        b.fx.limiterOn.store(d.limiter, std::memory_order_release);
+        const float eq[Equalizer::kValues] = {std::max(d.highpass, 0.0f), std::clamp(d.eqLow, -24.0f, 24.0f), d.eqLowHz, std::clamp(d.eqMid, -24.0f, 24.0f),
+                                              d.eqMidHz, std::clamp(d.eqHigh, -24.0f, 24.0f), d.eqHighHz};
+        for (int i = 0; i < Equalizer::kValues; ++i) b.fx.eq[i].store(eq[i], std::memory_order_relaxed);
+        const float comp[5] = {std::clamp(d.compThreshold, -80.0f, 0.0f), std::max(d.compRatio, 1.0f), std::max(d.compAttack, 0.0f),
+                               std::max(d.compRelease, 0.0f), std::clamp(d.compMakeup, -24.0f, 24.0f)};
+        for (int i = 0; i < 5; ++i) b.fx.comp[i].store(comp[i], std::memory_order_relaxed);
+        b.fx.sidechain.store(d.sidechain.empty() || d.sidechain == d.name ? nullptr : &buses[bus(d.sidechain)]->fx, std::memory_order_release);
+        b.fx.compressorOn.store(d.compressor, std::memory_order_release);
+        const bool echo = d.echoTime > 0.0f;
+        if (echo && b.fx.repeats.buffer.empty()) b.fx.repeats.allocate(b.fx.rate); // before echoOn
+        b.fx.echo[0].store(std::min(d.echoTime, Echo::kMaxSeconds), std::memory_order_relaxed);
+        b.fx.echo[1].store(std::clamp(d.echoFeedback, 0.0f, 0.95f), std::memory_order_relaxed);
+        b.fx.echo[2].store(std::clamp(d.echoMix, 0.0f, 1.0f), std::memory_order_relaxed);
+        b.fx.echoOn.store(echo, std::memory_order_release);
+        applyBusVolume(b);
+        if (index == 0) continue; // master is at the top
+        uint32_t parent = bus(d.parent.empty() ? "master" : d.parent);
+        for (uint32_t p = parent; p != 0; p = buses[p]->parent) // following parents and reaching itself means a cycle
+            if (p == index) {
+                log(LogLevel::Warn, "bus " + d.name + ": parent " + d.parent + " makes a loop - using master");
+                parent = 0;
+                break;
+            }
+        if (parent != b.parent) {
+            b.parent = parent;
+            ma_node_attach_output_bus(&b.fx, 0, &buses[parent]->group, 0);
+        }
+    }
+}
+
+void Mixer::Impl::updateMix(double dt) {
+    const float fdt = static_cast<float>(dt);
+    for (SnapshotState& s : snapshots) {
+        const float step = s.def.fade > 0.0f ? fdt / s.def.fade : 1.0f;
+        s.weight = std::clamp(s.weight + (s.on ? step : -step), 0.0f, 1.0f);
+    }
+    // What sounds this frame (a voice or a track marks its bus and the parents)
+    for (auto& b : buses) b->busy = false;
+    const auto mark = [&](uint32_t index) {
+        for (uint32_t p = index;; p = buses[p]->parent) {
+            buses[p]->busy = true;
+            if (p == 0) break;
+        }
+    };
+    const uint64_t frame = engineFrame();
+    for (uint32_t i = 0; i < kVoiceSlots; ++i) {
+        const Voice& v = voices[i];
+        if (v.used && v.real && !v.paused && v.audibility >= kInaudible && v.startAt <= frame) mark(events[v.event].bus);
+    }
+    for (const auto& t : tracks)
+        if (t->start <= frame && frame < t->end) mark(bus(t->bus));
+    // Reverb eases toward its target
+    reverbElapsed += fdt;
+    const float k = reverbSeconds > 0.0f ? std::min(reverbElapsed / reverbSeconds, 1.0f) : 1.0f;
+    reverbNow = {lerpf(reverbFrom.roomSize, reverbTarget.roomSize, k), lerpf(reverbFrom.damping, reverbTarget.damping, k),
+                 lerpf(reverbFrom.wet, reverbTarget.wet, k), lerpf(reverbFrom.width, reverbTarget.width, k)};
+    for (auto& bp : buses) {
+        Bus& b = *bp;
+        float volume = 1.0f, lowpass = 0.0f;
+        for (const SnapshotState& s : snapshots) {
+            if (s.weight <= 0.0f) continue;
+            for (const SnapshotBus& sb : s.def.buses) {
+                if (sb.bus != b.name) continue;
+                volume *= lerpf(1.0f, std::max(sb.volume, 0.0f), s.weight);
+                if (sb.lowpass > 0.0f) {
+                    const float c = kOpenCutoff * std::pow(std::min(sb.lowpass, kOpenCutoff) / kOpenCutoff, s.weight);
+                    lowpass = lowpass > 0.0f ? std::min(lowpass, c) : c;
+                }
+            }
+        }
+        b.snapshot = volume;
+        b.lowpass = lowpass >= kOpenCutoff * 0.99f ? 0.0f : lowpass;
+        b.fx.cutoff.store(b.lowpass, std::memory_order_relaxed);
+        bool ducked = false;
+        if (!b.duckBy.empty())
+            for (const auto& o : buses)
+                if (o->name == b.duckBy) ducked = o->busy;
+        const float depth = 1.0f - b.duckVolume;
+        if (ducked) b.duck = b.duckAttack > 0.0f ? std::max(b.duckVolume, b.duck - depth * fdt / b.duckAttack) : b.duckVolume;
+        else b.duck = b.duckRelease > 0.0f ? std::min(1.0f, b.duck + depth * fdt / b.duckRelease) : 1.0f;
+        applyBusVolume(b);
+        if (b.reverb) {
+            b.fx.wet.store(std::clamp(reverbNow.wet, 0.0f, 1.0f), std::memory_order_relaxed);
+            b.fx.room.store(std::clamp(reverbNow.roomSize, 0.0f, 1.0f), std::memory_order_relaxed);
+            b.fx.damp.store(std::clamp(reverbNow.damping, 0.0f, 1.0f), std::memory_order_relaxed);
+            b.fx.width.store(std::clamp(reverbNow.width, 0.0f, 1.0f), std::memory_order_relaxed);
+        }
+    }
+}
+
+} // namespace mkaudio

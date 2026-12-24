@@ -32,16 +32,21 @@ enum class Issue : uint8_t {
     StemLength,      // stems drift apart
     LoopRegion,      // loopStart/loopEnd outside the track or the wrong way round
     LoopBars,        // the loop isn't a whole number of bars
-    UnusedClip,      // an audio file no event or track uses
-    Memory,          // all clips together are over the budget
+    UnusedClip,      // an audio file no event, preset or track uses
+    UnknownPreset,   // base names a preset that isn't there
+    PresetLoop,      // a preset made from itself
+    UnknownParent,   // a part inside something that isn't a group or track, inside itself, or too deep (kMaxNesting)
+    EmptyGroup,      // a group or track with nothing in it
+    Memory,          // all clips together are over the budget (stays the last one)
 };
+inline constexpr uint32_t kMaxNesting = 8; // groups and tracks inside each other
 // English text with one %s for Problem::detail
 const char* issueText(Issue issue);
 
 struct Problem {
     Issue issue = Issue::NoClips;
     bool error = false;  // the game is missing a sound; false = a warning
-    std::string kind;    // "event", "music", "mixbus", "snapshot", "clip", "" for the whole file
+    std::string kind;    // "event", "preset", "music", "mixbus", "snapshot", "clip", "" for the whole file
     std::string name;
     std::string detail;
 };
