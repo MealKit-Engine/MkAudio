@@ -338,7 +338,7 @@ void App::drawPreview() {
     const auto& culls = m_mixer.culls();
     if (e && !culls.empty() && culls.back().event == e->name && m_time - culls.back().time < 2.0 && !m_sound.active) {
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextColored(mkkit::warning(), "%s", trf("dropped: %s", culls.back().reason).c_str());
+        ImGui::TextColored(mkkit::warning(), "%s", trf("dropped: %s", tr(culls.back().reason)).c_str());
         ImGui::PopTextWrapPos();
     }
 
@@ -372,14 +372,17 @@ void App::drawPreview() {
     }
     std::vector<LineInfo> lines;
     m_mixer.lines(lines);
-    if (!lines.empty()) {
-        form::section(tr("Dialogue lines"));
-        for (const LineInfo& l : lines) {
-            if (l.playing) ImGui::TextUnformatted(l.event.c_str());
-            else ImGui::TextDisabled("%s", trf("%s waits, %.1f s", l.event.c_str(), static_cast<double>(l.waited)).c_str());
-        }
-    }
+    drawLines(lines);
     ImGui::End();
+}
+
+void drawLines(const std::vector<LineInfo>& lines) {
+    if (lines.empty()) return;
+    form::section(tr("Dialogue lines"));
+    for (const LineInfo& l : lines) {
+        if (l.playing) ImGui::TextUnformatted(l.event.c_str());
+        else ImGui::TextDisabled("%s", trf("%s waits, %.1f s", l.event.c_str(), static_cast<double>(l.waited)).c_str());
+    }
 }
 
 } // namespace mkaudio::tool

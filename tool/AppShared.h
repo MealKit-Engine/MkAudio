@@ -1,6 +1,8 @@
 #pragma once
 
 // What App.cpp and the panels in their own files share: glyphs, paths, docking of a panel a saved layout doesn't know.
+#include "mkaudio/Mixer.h"
+
 #include <imgui.h>
 #include <imgui_internal.h>
 
@@ -43,6 +45,9 @@ inline std::string utf8Of(const std::filesystem::path& p) {
 
 // Loudness over time, mirrored around the middle. played (0..1): the part before it is drawn in the accent color (App.cpp)
 void drawWave(ImDrawList& draw, ImVec2 min, ImVec2 max, const std::vector<float>& peaks, float step, float played = -1.0f);
+
+// The dialogue lines playing and waiting as a section of the current panel; nothing when there are none (Transport.cpp)
+void drawLines(const std::vector<LineInfo>& lines);
 
 // Windows added after a layout was saved (imgui.ini) open as tabs next to the Event window
 inline void dockWithEvent() {

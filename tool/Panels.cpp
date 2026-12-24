@@ -260,14 +260,22 @@ void App::drawProfiler() {
     std::vector<int> peaks(m_sampleNames.size(), 0);
     for (const Sample& s : m_samples)
         for (const Sample::Row& r : s.rows) peaks[r.name] = std::max(peaks[r.name], r.mixed + r.silent);
-    std::vector<std::pair<std::string, std::vector<const CullInfo*>>> dropped;
-    if (!m_profileGame)
-        for (const CullInfo& c : m_mixer.culls()) { // the mixer's clock runs with m_time
-            if (c.time < begin || c.time > now) continue;
-            auto at = std::find_if(dropped.begin(), dropped.end(), [&](const auto& d) { return d.first == c.event; });
-            if (at == dropped.end()) at = dropped.insert(dropped.end(), {c.event, {}});
-            at->second.push_back(&c);
-        }
+    struct Drop {
+        double time;
+        const char* reason;
+    };
+    std::vector<std::pair<std::string, std::vector<Drop>>> dropped;
+    const auto addDrop = [&](const std::string& event, double time, const char* reason) {
+        if (time < begin || time > now) return;
+        auto at = std::find_if(dropped.begin(), dropped.end(), [&](const auto& d) { return d.first == event; });
+        if (at == dropped.end()) at = dropped.insert(dropped.end(), {event, {}});
+        at->second.push_back({time, reason});
+    };
+    if (m_profileGame) {
+        for (const LiveDrop& d : m_liveDrops.drops) addDrop(d.event, d.time, d.reason.c_str());
+    } else {
+        for (const CullInfo& c : m_mixer.culls()) addDrop(c.event, c.time, c.reason); // the mixer's clock runs with m_time
+    }
     std::vector<std::string> rows;
     for (size_t i = 0; i < peaks.size(); ++i)
         if (peaks[i] > 0) rows.push_back(m_sampleNames[i]);
@@ -275,6 +283,12 @@ void App::drawProfiler() {
         if (std::find(rows.begin(), rows.end(), d.first) == rows.end()) rows.push_back(d.first);
     std::sort(rows.begin(), rows.end());
     if (rows.empty()) ImGui::TextDisabled("%s", tr("Nothing has played yet."));
+    if (m_profileGame) {
+        ImGui::PushTextWrapPos(0.0f);
+        if (!m_liveDrops.known()) ImGui::TextDisabled("%s", tr("This game's engine is older: it doesn't say which sounds were dropped."));
+        else if (const uint64_t missed = m_liveDrops.missed(begin)) ImGui::TextDisabled("%s", trf("%d more were dropped between two looks", static_cast<int>(missed)).c_str());
+        ImGui::PopTextWrapPos();
+    }
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 2.0f * dpi));
     for (const std::string& name : rows) {
         const size_t index = static_cast<size_t>(std::find(m_sampleNames.begin(), m_sampleNames.end(), name) - m_sampleNames.begin());
@@ -296,21 +310,30 @@ void App::drawProfiler() {
         const char* reason = nullptr;
         for (const auto& d : dropped) {
             if (d.first != name) continue;
-            for (const CullInfo* c : d.second) {
-                const float x = min.x + static_cast<float>((c->time - begin) / kProfileSeconds) * (max.x - min.x);
+            for (const Drop& c : d.second) {
+                const float x = min.x + static_cast<float>((c.time - begin) / kProfileSeconds) * (max.x - min.x);
                 draw.AddRectFilled(ImVec2(x - dpi, min.y), ImVec2(x + dpi, max.y), ImGui::GetColorU32(mkkit::danger()));
-                if (ImGui::IsItemHovered() && std::fabs(ImGui::GetIO().MousePos.x - x) < 4.0f * dpi) reason = c->reason;
+                if (ImGui::IsItemHovered() && std::fabs(ImGui::GetIO().MousePos.x - x) < 4.0f * dpi) reason = c.reason;
             }
         }
-        if (reason) ImGui::SetTooltip("%s", trf("dropped: %s", reason).c_str());
+        if (reason) ImGui::SetTooltip("%s", trf("dropped: %s", tr(reason)).c_str());
         else if (at) ImGui::SetTooltip("%s", trf("%d mixed, %d virtual", rowOf(*at).mixed, rowOf(*at).silent).c_str());
     }
     ImGui::PopStyleVar();
 
-    if (!m_profileGame) {
+    const Json& live = m_liveJson;
+    if (!m_profileGame || live["banks"].type == Json::Type::Array) { // an older game doesn't say
         form::section(tr("Clips in memory"));
         std::vector<BankInfo> banks;
-        m_mixer.banks(banks);
+        uint64_t together = 0;
+        if (m_profileGame) {
+            for (const Json& b : live["banks"].array)
+                banks.push_back({b["name"].str(), b["loaded"].flag(), static_cast<uint32_t>(b["events"].num()), static_cast<uint64_t>(b["bytes"].num())});
+            together = static_cast<uint64_t>(live["stats"]["clipBytes"].num());
+        } else {
+            m_mixer.banks(banks);
+            together = m_mixer.stats().clipBytes;
+        }
         for (const BankInfo& b : banks) {
             form::label(b.name.empty() ? tr("Always loaded") : b.name.c_str());
             ImGui::AlignTextToFramePadding();
@@ -318,7 +341,7 @@ void App::drawProfiler() {
         }
         form::label(tr("Together"));
         ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(mkkit::format("%.1f MB", static_cast<double>(mib(m_mixer.stats().clipBytes))).c_str());
+        ImGui::TextUnformatted(mkkit::format("%.1f MB", static_cast<double>(mib(together))).c_str());
     }
     ImGui::End();
 }

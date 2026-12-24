@@ -1,5 +1,7 @@
 #pragma once
 
+#include "LiveDrops.h"
+
 #include "mkaudio/Check.h"
 #include "mkaudio/Events.h"
 #include "mkaudio/Golden.h"
@@ -267,6 +269,8 @@ private:
     std::vector<bool> m_liveOn;
     std::string m_liveState; // audio/state of the selected game (JSON)
     Json m_liveJson;
+    uint32_t m_livePid = 0; // the game m_liveJson and m_liveDrops are about
+    LiveDrops m_liveDrops; // for the Profiler, only while it shows the running game
     double m_liveCheck = 0.0, m_stateCheck = 0.0;
     std::string m_liveError;
 

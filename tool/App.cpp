@@ -724,7 +724,7 @@ void App::drawEventList() {
     ImGui::EndDisabled();
     ImGui::Separator();
     if (m_externalChange) {
-        ImGui::TextColored(mkkit::warning(), tr("sounds.events changed on disk"));
+        ImGui::TextColored(mkkit::warning(), "%s", tr("sounds.events changed on disk"));
         if (ImGui::SmallButton(tr("Reload (lose my changes)"))) load(true);
         ImGui::Separator();
     }
@@ -920,7 +920,7 @@ void App::drawEventSound(EventDef& e) {
     }
     if (!knownBus(m_file, e.bus)) {
         form::label("");
-        ImGui::TextColored(mkkit::warning(), tr("not defined (made under master)"));
+        ImGui::TextColored(mkkit::warning(), "%s", tr("not defined (made under master)"));
     }
     form::label(tr("Loop"));
     if (iconButton(kIconLoop, tr("Loop"), false, tr("Plays again from the start until the game stops it"), e.loop)) e.loop = !e.loop;
@@ -967,7 +967,7 @@ void App::drawEventRules(EventDef& e) {
         std::snprintf(param, sizeof(param), "%s", e.param.c_str());
         form::label(tr("Name"));
         if (ImGui::InputTextWithHint("##param", tr("e.g. speed"), param, sizeof(param))) e.param = param;
-        ImGui::SetItemTooltip(tr("No parameter: the curves below are not used. Game code passes it as {{\"name\", value}}."));
+        ImGui::SetItemTooltip("%s", tr("No parameter: the curves below are not used. Game code passes it as {{\"name\", value}}."));
         if (!e.param.empty()) {
             form::label(tr("Range"));
             ImGui::DragFloatRange2("##range", &e.paramMin, &e.paramMax, 0.05f);
@@ -1307,7 +1307,7 @@ void App::drawBuses() {
     static char name[48] = {};
     ImGui::SetNextItemWidth(160.0f * form::dpi());
     ImGui::InputTextWithHint("##newbus", tr("bus name"), name, sizeof(name));
-    ImGui::SetItemTooltip(tr("Standard buses can be added by name to change their mix volume or parent."));
+    ImGui::SetItemTooltip("%s", tr("Standard buses can be added by name to change their mix volume or parent."));
     ImGui::SameLine();
     const bool exists = std::any_of(m_file.buses.begin(), m_file.buses.end(), [&](const BusDef& b) { return b.name == name; });
     ImGui::BeginDisabled(!validName(name) || exists);
@@ -1498,7 +1498,7 @@ void App::drawMusic() {
             std::snprintf(param, sizeof(param), "%s", d.stemParam.c_str());
             form::label(tr("Name"));
             if (ImGui::InputTextWithHint("##stemparam", tr("e.g. tension"), param, sizeof(param))) d.stemParam = param;
-            ImGui::SetItemTooltip(tr("No parameter: every stem plays. With one, stems after the first come in one by one as it rises."));
+            ImGui::SetItemTooltip("%s", tr("No parameter: every stem plays. With one, stems after the first come in one by one as it rises."));
             form::label(tr("Range"));
             ImGui::DragFloatRange2("##stem", &d.paramMin, &d.paramMax, 0.05f);
             form::label(tr("Stem fade"));
@@ -1600,7 +1600,7 @@ void App::drawMix() {
         bool changed = false;
         form::label(tr("Room size"));
         changed |= form::slider("##room", &m_reverb.roomSize, 0.0f, 1.0f, "%.2f");
-        ImGui::SetItemTooltip(tr("Reverb values come from reverb zones in the scene. Try them here on buses with reverb on (Buses window)."));
+        ImGui::SetItemTooltip("%s", tr("Reverb values come from reverb zones in the scene. Try them here on buses with reverb on (Buses window)."));
         form::label(tr("Damping"));
         changed |= form::slider("##damping", &m_reverb.damping, 0.0f, 1.0f, "%.2f");
         form::label(tr("Wet"));
@@ -1816,14 +1816,23 @@ void App::refreshLive(bool force) {
     if (m_time < m_stateCheck) return;
     m_stateCheck = m_time + (m_profileGame ? 0.1 : 0.5);
     m_liveState.clear();
+    const bool drops = m_profiling && m_profileGame && !m_profilePaused; // closed or paused: caught up from the game's history later
     for (size_t i = 0; i < m_live.size(); ++i) {
         if (!m_liveOn[i]) continue;
-        const HttpResult r = request(m_live[i], "GET", "audio/state", {}, 200);
+        if (m_live[i].pid != m_livePid) {
+            m_livePid = m_live[i].pid;
+            m_liveJson = {};
+            m_liveDrops.reset();
+        }
+        const HttpResult r = request(m_live[i], "GET", "audio/state" + (drops ? m_liveDrops.query() : LiveDrops::noDrops()), {}, 200);
         if (r.status == 200) {
             m_liveState = r.body;
             m_liveJson = {};
             if (!Json::parse(m_liveState, m_liveJson)) m_liveState.clear();
-            else m_liveFresh = true;
+            else {
+                m_liveFresh = true;
+                if (drops) m_liveDrops.take(m_liveJson, m_time);
+            }
         }
         break; // state is watched only for the first selected one
     }
@@ -1854,7 +1863,7 @@ void App::drawLive() {
     ImGui::Begin(panelTitle(kIconConnect, "Live").c_str(), open);
     if (m_live.empty()) {
         mkkit::emptyState(tr("No running game or editor for this project."));
-        ImGui::SetItemTooltip(tr("Run a development build of the game (or the MealKit editor) for this project: it appears here. Saving updates it at once."));
+        ImGui::SetItemTooltip("%s", tr("Run a development build of the game (or the MealKit editor) for this project: it appears here. Saving updates it at once."));
         ImGui::End();
         return;
     }
@@ -1880,6 +1889,10 @@ void App::drawLive() {
                             static_cast<int>(j["stats"]["virtualVoices"].num()));
         for (const Json& v : j["voices"].array)
             ImGui::Text("%s%s  %.2f  %.1f m", v["event"].str().c_str(), v["virtual"].flag() ? tr(" (virtual)") : "", v["audibility"].num(), v["distance"].num());
+        std::vector<LineInfo> lines;
+        for (const Json& l : j["lines"].array)
+            lines.push_back({l["event"].str(), l["playing"].flag(), static_cast<uint32_t>(l["priority"].num()), static_cast<float>(l["waited"].num())});
+        drawLines(lines);
         form::section(tr("Game buses"));
         for (const Json& b : j["buses"].array) {
             char overlay[48];
