@@ -1,9 +1,11 @@
 #include "mkaudio/Events.h"
 
+#include "EffectDefs.h"
 #include "EventItems.h"
 #include "EventText.h"
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -76,6 +78,7 @@ const Key kKeys[] = {
     {"scatterHeight", Kind::Exact, &EventDef::scatterHeight},
     {"length", Kind::Exact, &EventDef::length},
     {"loopStart", Kind::Exact, &EventDef::loopStart},
+    {"loudness", Kind::Exact, &EventDef::loudness},
     {"folder", Kind::String, nullptr, nullptr, nullptr, &EventDef::folder, true},
     {"tag", Kind::Words, nullptr, nullptr, nullptr, nullptr, true},
     {"color", Kind::Color, nullptr, nullptr, nullptr, nullptr, true},
@@ -293,45 +296,29 @@ bool parseQuantize(const std::string& text, Quantize& out) {
     return true;
 }
 
-// Bus effect keys that came with 0.7, in write order
-struct BusFloat {
-    const char* name;
-    float BusDef::*f;
-};
-const BusFloat kBusFloats[] = {
-    {"highpass", &BusDef::highpass},
-    {"eqLow", &BusDef::eqLow},
-    {"eqLowHz", &BusDef::eqLowHz},
-    {"eqMid", &BusDef::eqMid},
-    {"eqMidHz", &BusDef::eqMidHz},
-    {"eqHigh", &BusDef::eqHigh},
-    {"eqHighHz", &BusDef::eqHighHz},
-    {"compThreshold", &BusDef::compThreshold},
-    {"compRatio", &BusDef::compRatio},
-    {"compAttack", &BusDef::compAttack},
-    {"compRelease", &BusDef::compRelease},
-    {"compMakeup", &BusDef::compMakeup},
-    {"echoTime", &BusDef::echoTime},
-    {"echoFeedback", &BusDef::echoFeedback},
-    {"echoMix", &BusDef::echoMix},
-};
-
-// Keys of the other blocks: -1 unknown, 0 bad value, 1 read
+// Keys of the other blocks: -1 unknown, 0 bad value, 1 read. Dotted keys of a bus are read when all its effects are known
 int setBusKey(BusDef& b, const std::string& key, const std::string& value) {
     if (key == "parent") b.parent = value;
     else if (key == "duckBy") b.duckBy = value;
     else if (key == "volume") return parseFloat(value, b.volume);
     else if (key == "reverb") return parseBool(value, b.reverb);
-    else if (key == "duckVolume") return parseFloat(value, b.duckVolume);
-    else if (key == "duckAttack") return parseFloat(value, b.duckAttack);
-    else if (key == "duckRelease") return parseFloat(value, b.duckRelease);
     else if (key == "limiter") return parseBool(value, b.limiter);
-    else if (key == "ceiling") return parseFloat(value, b.ceiling);
     else if (key == "compressor") return parseBool(value, b.compressor);
     else if (key == "sidechain") b.sidechain = value;
-    else {
-        for (const BusFloat& k : kBusFloats)
-            if (key == k.name) return parseFloat(value, b.*k.f);
+    else if (key == "send") {
+        if (b.sends.size() >= kMaxItems) return 0;
+        return readSend(b.sends, value);
+    } else if (key == "effect") {
+        const std::vector<std::string> words = splitWords(value);
+        EffectKind kind = EffectKind::Eq;
+        if (words.size() != 2 || !validId(words[0]) || !effectNamed(words[1], kind) || b.effects.size() >= kMaxItems) return 0;
+        for (const EffectDef& e : b.effects)
+            if (e.id == words[0]) return 0;
+        b.effects.push_back(defaultEffect(kind));
+        b.effects.back().id = words[0];
+    } else if (const BusKey* k = busKeyNamed(key)) {
+        return k->value == &BusDef::hdrWindow || k->value == &BusDef::hdrRelease ? parseFinite(value, b.*k->value) : parseFloat(value, b.*k->value);
+    } else {
         return -1;
     }
     return 1;
@@ -339,6 +326,30 @@ int setBusKey(BusDef& b, const std::string& key, const std::string& value) {
 
 int setSnapshotKey(SnapshotDef& s, const std::string& key, const std::string& value) {
     if (key == "fade") return parseFloat(value, s.fade);
+    if (key == "output") return parseBool(value, s.output);
+    if (key == "priority") {
+        float v = 0.0f;
+        if (!parseFinite(value, v) || v != std::floor(v) || std::fabs(v) > 1e6f) return 0;
+        s.priority = static_cast<int>(v);
+        return 1;
+    }
+    if (key == "set") { // "<bus> <what> <value>", the last one of a bus and what
+        const std::vector<std::string> words = splitWords(value);
+        float v = 0.0f;
+        bool on = false;
+        if (words.size() != 3 || !validName(words[0]) || !validName(words[1])) return 0;
+        if (!parseFinite(words[2], v)) {
+            if (!parseBool(words[2], on)) return 0;
+            v = on ? 1.0f : 0.0f;
+        }
+        for (SnapshotSet& set : s.sets)
+            if (set.bus == words[0] && set.what == words[1]) {
+                set.value = v;
+                return 1;
+            }
+        s.sets.push_back({words[0], words[1], v});
+        return 1;
+    }
     if (key != "volume" && key != "lowpass") return -1;
     const size_t sp = value.find(' '); // "<bus> <value>"
     if (sp == std::string::npos) return 0;
@@ -415,6 +426,11 @@ bool parseEvents(std::string_view text, EventFile& out, std::vector<ParseMessage
         std::vector<EventLine> lines;
     };
     std::vector<Lines> blocks;
+    struct BusLine {
+        size_t bus;
+        EventLine line;
+    };
+    std::vector<BusLine> busLines; // "<effect>.<key>"
     std::unordered_set<std::string> names; // "<header> <name>" of every block so far
     bool ours = true; // not a file of another kind
     uint32_t lineNo = 0;
@@ -484,12 +500,27 @@ bool parseEvents(std::string_view text, EventFile& out, std::vector<ParseMessage
             note(lineNo, true, "'" + key + "' before the first event, mixbus, snapshot or music");
             continue;
         }
+        if (block == Block::Bus && key.find('.') != std::string::npos) {
+            busLines.push_back({out.buses.size() - 1, parts});
+            continue;
+        }
         const int r = block == Block::Bus        ? setBusKey(out.buses.back(), key, value)
                       : block == Block::Snapshot ? setSnapshotKey(out.snapshots.back(), key, value)
                                                  : setMusicKey(out.music.back(), key, value);
         const char* what = block == Block::Bus ? "bus" : block == Block::Snapshot ? "snapshot" : "music";
         if (r < 0) note(lineNo, false, std::string("unknown ") + what + " key '" + key + "' ignored");
         else if (r == 0) note(lineNo, true, "bad value for " + key + ": '" + value + "'");
+    }
+
+    for (const BusLine& l : busLines) {
+        std::vector<EffectDef>& effects = out.buses[l.bus].effects;
+        const size_t dot = l.line.key.find('.');
+        const auto at = std::find_if(effects.begin(), effects.end(), [&](const EffectDef& e) { return e.id == l.line.key.substr(0, dot); });
+        const std::string key(l.line.key), value(l.line.value);
+        const int r = at == effects.end() ? -1 : setEffectValue(*at, l.line.key.substr(dot + 1), value);
+        if (at == effects.end()) note(l.line.number, false, "'" + key + "' ignored: this bus has no effect '" + key.substr(0, dot) + "'");
+        else if (r < 0) note(l.line.number, false, "unknown bus key '" + key + "' ignored");
+        else if (r == 0) note(l.line.number, true, "bad value for " + key + ": '" + value + "'");
     }
 
     // Presets first, each after the one it is made from
@@ -516,6 +547,11 @@ bool parseEvents(std::string_view text, EventFile& out, std::vector<ParseMessage
 
 uint32_t eventsFormatOf(const EventFile& file) {
     if (!file.presets.empty()) return 3;
+    const BusDef bus;
+    for (const BusDef& b : file.buses)
+        if (!b.effects.empty() || !b.sends.empty() || b.hdrWindow != bus.hdrWindow || b.hdrRelease != bus.hdrRelease) return 3;
+    for (const SnapshotDef& s : file.snapshots)
+        if (s.priority != 0 || s.output || !s.sets.empty()) return 3;
     const Key* const added = findKey("chance"); // the first key of format 3
     for (const EventDef& e : file.events) {
         if (!e.base.empty() || hasItems(e) || e.container == Container::Shuffle || e.container == Container::Layer) return 3;
@@ -548,17 +584,27 @@ std::string writeEvents(const EventFile& file) {
         if (b.ceiling != defaultBus.ceiling) out += "ceiling " + number(b.ceiling) + "\n";
         if (b.compressor != defaultBus.compressor) out += std::string("compressor ") + (b.compressor ? "true" : "false") + "\n";
         if (b.sidechain != defaultBus.sidechain) out += "sidechain " + b.sidechain + "\n";
-        for (const BusFloat& k : kBusFloats)
-            if (b.*k.f != defaultBus.*k.f) out += std::string(k.name) + " " + number(b.*k.f) + "\n";
+        for (const BusKey& k : busKeys().first(kBusEffectKeys))
+            if (b.*k.value != defaultBus.*k.value) out += std::string(k.key.name) + " " + number(b.*k.value) + "\n";
+        if (b.hdrWindow != defaultBus.hdrWindow) out += "hdrWindow " + exactNumber(b.hdrWindow) + "\n";
+        if (b.hdrRelease != defaultBus.hdrRelease) out += "hdrRelease " + exactNumber(b.hdrRelease) + "\n";
+        for (const EffectDef& e : b.effects) {
+            out += "effect " + e.id + " " + effectName(e.kind) + "\n";
+            writeEffectValues(out, e, defaultEffect(e.kind));
+        }
+        for (const SendDef& s : b.sends) out += "send " + s.bus + " " + exactNumber(s.amount) + "\n";
     }
     static const SnapshotDef defaultSnapshot;
     for (const SnapshotDef& sn : file.snapshots) {
         out += "\nsnapshot " + sn.name + "\n";
         if (sn.fade != defaultSnapshot.fade) out += "fade " + number(sn.fade) + "\n";
+        if (sn.priority != 0) out += "priority " + std::to_string(sn.priority) + "\n";
+        if (sn.output) out += "output true\n";
         for (const SnapshotBus& sb : sn.buses) {
             if (sb.volume != 1.0f) out += "volume " + sb.bus + " " + number(sb.volume) + "\n";
             if (sb.lowpass != 0.0f) out += "lowpass " + sb.bus + " " + number(sb.lowpass) + "\n";
         }
+        for (const SnapshotSet& set : sn.sets) out += "set " + set.bus + " " + set.what + " " + exactNumber(set.value) + "\n";
     }
     static const MusicDef d;
     for (const MusicDef& mu : file.music) {
@@ -617,10 +663,7 @@ bool saveEventFile(const std::string& path, const EventFile& file) {
 }
 
 void resolveClips(EventFile& file, const std::function<std::string(const std::string&)>& resolve) {
-    for (std::vector<EventDef>* defs : {&file.presets, &file.events})
-        for (EventDef& e : *defs) forEachClip(e, [&](ClipRef& c) { c.file = resolve(c.name); });
-    for (MusicDef& m : file.music)
-        for (ClipRef& c : m.stems) c.file = resolve(c.name);
+    forEachFile(file, [&](ClipRef& c) { c.file = resolve(c.name); });
 }
 
 // ---------------------------------------------------------------- Presets
@@ -639,10 +682,13 @@ void rebase(EventDef& e, const EventDef* base, const std::string& own, const Eve
         if (!c.file.empty()) files.emplace(c.name, c.file);
     };
     forEachClip(std::as_const(e), keep);
+    forEachImpulse(std::as_const(e.effects), keep);
     readEvent(e, base, splitLines(own), note);
-    forEachClip(e, [&](ClipRef& c) {
+    const auto give = [&](ClipRef& c) {
         if (const auto at = files.find(c.name); c.file.empty() && at != files.end()) c.file = at->second;
-    });
+    };
+    forEachClip(e, give);
+    forEachImpulse(e.effects, give);
 }
 
 } // namespace

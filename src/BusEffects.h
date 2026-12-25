@@ -1,6 +1,7 @@
 #pragma once
 
-// Effects of a bus that work on interleaved samples in place (MixerImpl.h FxNode): equalizer, compressor, echo, reverb, limiter.
+// Effects that work on interleaved samples in place: equalizer, compressor, echo, reverb, limiter. A bus has them at a fixed place (MixerImpl.h FxNode),
+// a chain wherever it wants (Effects.h).
 // The audio thread runs them; allocate() is called on the main thread before the effect is turned on.
 #include <algorithm>
 #include <cmath>
@@ -25,6 +26,10 @@ struct Biquad {
     void highpass(double hz, double rate) {
         const double w = 6.283185307179586 * hz / rate, c = std::cos(w), alpha = std::sin(w) * 0.7071067811865476;
         set((1.0 + c) * 0.5, -(1.0 + c), (1.0 + c) * 0.5, 1.0 + alpha, -2.0 * c, 1.0 - alpha);
+    }
+    void lowpass(double hz, double rate) {
+        const double w = 6.283185307179586 * hz / rate, c = std::cos(w), alpha = std::sin(w) * 0.7071067811865476;
+        set((1.0 - c) * 0.5, 1.0 - c, (1.0 - c) * 0.5, 1.0 + alpha, -2.0 * c, 1.0 - alpha);
     }
     void peak(double hz, double db, double rate) {
         const double a = std::pow(10.0, db / 40.0), w = 6.283185307179586 * hz / rate, c = std::cos(w), alpha = std::sin(w) * 0.5; // Q 1
@@ -171,6 +176,13 @@ struct Freeverb {
             for (int i = 0; i < 4; ++i) allpass[c][i].buf.assign(static_cast<size_t>((allpasses[i] + 23 * c) * scale) + 1, 0.0f);
         }
         allocated = true;
+    }
+    void process(float in, float feedback, float damping, float (&out)[2]) { // one frame of the tail
+        for (int c = 0; c < 2; ++c) {
+            out[c] = 0.0f;
+            for (Comb& k : comb[c]) out[c] += k.process(in, feedback, damping);
+            for (Allpass& a : allpass[c]) out[c] = a.process(out[c]);
+        }
     }
     void clear() {
         for (int c = 0; c < 2; ++c) {

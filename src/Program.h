@@ -13,6 +13,7 @@
 namespace mkaudio {
 
 constexpr uint32_t kMissing = 0xFFFFFFFFu; // no clip, no parameter, no bus
+constexpr uint32_t kEffectSlots = kEffectValues + 1;
 constexpr uint32_t kMaxParts = 32;         // clips one sound plays together
 
 struct Program {
@@ -42,13 +43,14 @@ struct Program {
         uint32_t avoid = 1;
         bool placed = false;  // it is in the event or in another holder (its place may still be nowhere: a group inside itself)
     };
-    enum class Target : uint8_t { Volume, Pitch, Lowpass };
+    enum class Target : uint8_t { Volume, Pitch, Lowpass, Send, Effect };
     struct Curve {
         const CurveDef* def = nullptr;
         uint32_t from = 0; // EventDef::params, or modulators
         bool modulator = false;
         uint32_t holder = 0;
         Target target = Target::Volume;
+        uint32_t index = 0; // of EventDef::sends, or of Motion::effects
         float peak = 0.0f; // its highest value
         bool life = false; // an adsr on the event's volume
     };
@@ -59,6 +61,7 @@ struct Program {
     uint32_t tracks = 0, starts = 0, ends = 0; // holders: tracks, start parts, end parts
     bool timeline = false; // hasTimeline
     bool rounds = false;   // comesRound
+    uint32_t sends = 0, effects = 0; // sizes of the lists in Motion, 0 without a curve on one
     float release = 0.0f; // the longest release of an adsr that turns the event's volume, seconds
 };
 
@@ -93,6 +96,8 @@ struct Motion {
     std::vector<float> params;
     std::vector<Modulator> modulators;
     std::vector<Gain> gains; // by holder
+    std::vector<float> sends;   // times the amount of each
+    std::vector<float> effects; // kEffectSlots of each effect: its values, then `on`. NaN: no curve turns it
     float life = 1.0f; // the event's volume by its adsr. Not in gains: an end part plays after them
     bool fresh = true;       // nothing moved yet
     bool released = false;   // stop() was called: adsr go down

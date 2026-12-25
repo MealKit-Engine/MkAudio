@@ -59,9 +59,13 @@ bool playAlone(const EventFile& file, const std::vector<std::string>& names, uin
     const bool rings = std::any_of(file.events.begin(), file.events.end(), [&](const EventDef& e) {
         return needsProgram(e) && std::find(names.begin(), names.end(), e.name) != names.end();
     });
+    // Effects of an event ring on after it
+    const bool tails = std::any_of(file.events.begin(), file.events.end(), [&](const EventDef& e) {
+        return (!e.effects.empty() || !e.sends.empty()) && std::find(names.begin(), names.end(), e.name) != names.end();
+    });
     double time = 0.0, endedAt = -1.0;
     bool started = false, stopped = false;
-    while (time < limit + tail || (rings && time < limit + kLongestEnd)) {
+    while (time < limit + tail || ((rings || tails) && time < limit + kLongestEnd)) {
         if (endedAt < 0.0 && time >= limit) {
             for (const Handle& h : handles) mixer.stop(h);
             endedAt = time;
@@ -75,6 +79,7 @@ bool playAlone(const EventFile& file, const std::vector<std::string>& names, uin
         if (endedAt >= 0.0 && time >= endedAt + tail) break;
         const uint64_t got = mixer.render(buffer.data(), frameFrames);
         sink(buffer.data(), got, channels);
+        if (tails && endedAt >= 0.0 && std::any_of(buffer.begin(), buffer.end(), [](float v) { return std::fabs(v) > 0.0003f; })) endedAt = time; // -70 dB
         time += static_cast<double>(frameFrames) / rate;
     }
     if (!started) error = "the event didn't play (missing clip, or culled)";

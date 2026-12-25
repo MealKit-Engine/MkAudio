@@ -1,5 +1,7 @@
-// Buses: their effects node (audio thread), definitions, ducking, snapshots and reverb
+// Buses: their effects node (audio thread), definitions, routing, ducking, snapshot volumes and reverb
 #include "MixerImpl.h"
+
+#include "EffectDefs.h"
 
 #include <cstring>
 
@@ -87,11 +89,8 @@ void fxProcess(ma_node* node, const float** framesIn, ma_uint32* frameCountIn, f
             const float wet1 = w * 3.0f * (width * 0.5f + 0.5f), wet2 = w * 3.0f * ((1.0f - width) * 0.5f);
             float* s = out + f * channels;
             const float in = (s[0] + s[used - 1]) * 0.015f;
-            float lr[2] = {0.0f, 0.0f};
-            for (int c = 0; c < 2; ++c) {
-                for (Comb& k : fx->verb.comb[c]) lr[c] += k.process(in, feedback, damp);
-                for (Allpass& a : fx->verb.allpass[c]) lr[c] = a.process(lr[c]);
-            }
+            float lr[2];
+            fx->verb.process(in, feedback, damp, lr);
             if (used == 2) {
                 s[0] += lr[0] * wet1 + lr[1] * wet2;
                 s[1] += lr[1] * wet1 + lr[0] * wet2;
@@ -102,6 +101,8 @@ void fxProcess(ma_node* node, const float** framesIn, ma_uint32* frameCountIn, f
         fx->currentWet = targetWet;
         if (targetWet == 0.0f) fx->verb.clear(); // finished fading out: an old tail doesn't come back next time
     }
+
+    if (Chain* const chain = fx->chain.load(); chain && channels == 2) chain->process(out, frames);
 
     const bool limit = fx->limiterOn.load(std::memory_order_acquire);
     if (limit) {
@@ -157,11 +158,52 @@ uint32_t Mixer::Impl::bus(std::string_view name) {
     b->fx.rate = ma_engine_get_sample_rate(&engine);
     if (ma_node_init(ma_engine_get_node_graph(&engine), &config, nullptr, &b->fx.base) == MA_SUCCESS) {
         ma_node* next = parent ? static_cast<ma_node*>(parent) : ma_engine_get_endpoint(&engine);
+        ma_node_detach_output_bus(&b->group, 0);
         ma_node_attach_output_bus(&b->group, 0, &b->fx, 0);
         ma_node_attach_output_bus(&b->fx, 0, next, 0);
+        b->to = {next};
     }
     buses.push_back(std::move(b));
     return static_cast<uint32_t>(buses.size() - 1);
+}
+
+void Mixer::Impl::applyNumbers(Bus& b) {
+    const BusDef& d = b.now;
+    b.duckVolume = std::clamp(d.duckVolume, 0.0f, 1.0f);
+    b.duckAttack = std::max(d.duckAttack, 0.0f);
+    b.duckRelease = std::max(d.duckRelease, 0.0f);
+    b.fx.ceiling.store(std::pow(10.0f, std::clamp(d.ceiling, -60.0f, 0.0f) / 20.0f), std::memory_order_relaxed);
+    const float eq[Equalizer::kValues] = {std::max(d.highpass, 0.0f), std::clamp(d.eqLow, -24.0f, 24.0f), d.eqLowHz, std::clamp(d.eqMid, -24.0f, 24.0f),
+                                          d.eqMidHz, std::clamp(d.eqHigh, -24.0f, 24.0f), d.eqHighHz};
+    for (int i = 0; i < Equalizer::kValues; ++i) b.fx.eq[i].store(eq[i], std::memory_order_relaxed);
+    const float comp[5] = {std::clamp(d.compThreshold, -80.0f, 0.0f), std::max(d.compRatio, 1.0f), std::max(d.compAttack, 0.0f),
+                           std::max(d.compRelease, 0.0f), std::clamp(d.compMakeup, -24.0f, 24.0f)};
+    for (int i = 0; i < 5; ++i) b.fx.comp[i].store(comp[i], std::memory_order_relaxed);
+    b.fx.echo[0].store(std::min(d.echoTime, Echo::kMaxSeconds), std::memory_order_relaxed);
+    b.fx.echo[1].store(std::clamp(d.echoFeedback, 0.0f, 0.95f), std::memory_order_relaxed);
+    b.fx.echo[2].store(std::clamp(d.echoMix, 0.0f, 1.0f), std::memory_order_relaxed);
+    b.fx.echoOn.store(b.def.echoTime > 0.0f && d.echoTime > 0.0f, std::memory_order_release); // a snapshot can't turn on one that the bus doesn't have
+    const bool window = d.hdrWindow > 0.0f;
+    hdrOn = window || (hdrOn && std::any_of(buses.begin(), buses.end(), [](const auto& o) { return o->now.hdrWindow > 0.0f; }));
+    if (!hdrOn && ready)
+        for (uint32_t i = 0; i < kVoiceSlots; ++i) voices[i].hdr = 1.0f;
+}
+
+void Mixer::Impl::setEffects(Bus& b, const std::vector<EffectDef>& effects) {
+    const auto missing = [&] { // one that had no recording may have it now
+        return std::any_of(effects.begin(), effects.begin() + static_cast<std::ptrdiff_t>(std::min<size_t>(effects.size(), kMaxBusEffects)),
+                           [&](const EffectDef& e) { return e.kind == EffectKind::Convolution && !(b.chain && b.chain->find(e.id)) && impulse(e.ir.file); });
+    };
+    if (sameChain(b.def.effects, effects) && !missing()) {
+        if (b.chain) setValues(*b.chain, effects);
+        return;
+    }
+    ChainNeeds n = needs(&b);
+    n.frames = b.fx.base.cachedDataCapInFramesPerBus;
+    std::unique_ptr<Chain> next = buildChain(effects, kMaxBusEffects, n);
+    b.fx.chain.store(next.get()); // in one order for all threads with the count of rounds
+    if (b.chain) retired.emplace_back(gate.rounds(), std::move(b.chain));
+    b.chain = std::move(next);
 }
 
 void Mixer::Impl::setBuses(const std::vector<BusDef>& given) {
@@ -172,49 +214,100 @@ void Mixer::Impl::setBuses(const std::vector<BusDef>& given) {
             defs.back().name = b->name;
         }
     defs.insert(defs.end(), given.begin(), given.end());
+    std::vector<uint32_t> order; // of the file
+    std::vector<uint32_t> parents(buses.size(), 0); // only what the definitions say counts for a loop, not how it was before
     for (const BusDef& d : defs) {
         if (d.name.empty()) continue;
         const uint32_t index = bus(d.name);
         Bus& b = *buses[index];
+        if (std::find(order.begin(), order.end(), index) == order.end()) order.push_back(index);
+        setEffects(b, d.effects);
+        b.def = b.now = d;
         b.mix = std::max(d.volume, 0.0f);
         b.duckBy = d.duckBy == d.name ? std::string() : d.duckBy;
-        b.duckVolume = std::clamp(d.duckVolume, 0.0f, 1.0f);
-        b.duckAttack = std::max(d.duckAttack, 0.0f);
-        b.duckRelease = std::max(d.duckRelease, 0.0f);
         if (d.reverb && !b.fx.verb.allocated) b.fx.verb.allocate(b.fx.rate); // before reverbOn (the audio thread reads it after)
         b.reverb = d.reverb;
         b.fx.reverbOn.store(d.reverb, std::memory_order_release);
         if (d.limiter && b.fx.limiter.size == 0) b.fx.limiter.allocate(b.fx.rate); // before limiterOn, like the reverb
-        b.fx.ceiling.store(std::pow(10.0f, std::clamp(d.ceiling, -60.0f, 0.0f) / 20.0f), std::memory_order_relaxed);
+        if (d.echoTime > 0.0f && b.fx.repeats.buffer.empty()) b.fx.repeats.allocate(b.fx.rate); // before echoOn
+        applyNumbers(b);
         b.fx.limiterOn.store(d.limiter, std::memory_order_release);
-        const float eq[Equalizer::kValues] = {std::max(d.highpass, 0.0f), std::clamp(d.eqLow, -24.0f, 24.0f), d.eqLowHz, std::clamp(d.eqMid, -24.0f, 24.0f),
-                                              d.eqMidHz, std::clamp(d.eqHigh, -24.0f, 24.0f), d.eqHighHz};
-        for (int i = 0; i < Equalizer::kValues; ++i) b.fx.eq[i].store(eq[i], std::memory_order_relaxed);
-        const float comp[5] = {std::clamp(d.compThreshold, -80.0f, 0.0f), std::max(d.compRatio, 1.0f), std::max(d.compAttack, 0.0f),
-                               std::max(d.compRelease, 0.0f), std::clamp(d.compMakeup, -24.0f, 24.0f)};
-        for (int i = 0; i < 5; ++i) b.fx.comp[i].store(comp[i], std::memory_order_relaxed);
         b.fx.sidechain.store(d.sidechain.empty() || d.sidechain == d.name ? nullptr : &buses[bus(d.sidechain)]->fx, std::memory_order_release);
         b.fx.compressorOn.store(d.compressor, std::memory_order_release);
-        const bool echo = d.echoTime > 0.0f;
-        if (echo && b.fx.repeats.buffer.empty()) b.fx.repeats.allocate(b.fx.rate); // before echoOn
-        b.fx.echo[0].store(std::min(d.echoTime, Echo::kMaxSeconds), std::memory_order_relaxed);
-        b.fx.echo[1].store(std::clamp(d.echoFeedback, 0.0f, 0.95f), std::memory_order_relaxed);
-        b.fx.echo[2].store(std::clamp(d.echoMix, 0.0f, 1.0f), std::memory_order_relaxed);
-        b.fx.echoOn.store(echo, std::memory_order_release);
         applyBusVolume(b);
         if (index == 0) continue; // master is at the top
         uint32_t parent = bus(d.parent.empty() ? "master" : d.parent);
-        for (uint32_t p = parent; p != 0; p = buses[p]->parent) // following parents and reaching itself means a cycle
+        parents.resize(buses.size(), 0);
+        for (uint32_t p = parent; p != 0; p = parents[p]) // following parents and reaching itself means a cycle
             if (p == index) {
                 log(LogLevel::Warn, "bus " + d.name + ": parent " + d.parent + " makes a loop - using master");
                 parent = 0;
                 break;
             }
-        if (parent != b.parent) {
-            b.parent = parent;
-            ma_node_attach_output_bus(&b.fx, 0, &buses[parent]->group, 0);
-        }
+        parents[index] = parent;
     }
+    route(parents, order);
+    setsWritten = false; // Bus::now begins anew
+    findTargets();
+    writeSets();
+    freeImpulses();
+}
+
+void Mixer::Impl::route(const std::vector<uint32_t>& parents, const std::vector<uint32_t>& order) {
+    std::vector<std::pair<uint32_t, uint32_t>> sends; // in the order of the file: of two that lead in a circle the later one is left out
+    for (const uint32_t i : order)
+        for (size_t s = 0; s < buses[i]->def.sends.size() && s < kMaxBusSends; ++s) sends.emplace_back(i, bus(buses[i]->def.sends[s].bus)); // may make one
+    std::vector<uint32_t> all = parents;
+    all.resize(buses.size(), 0);
+    const std::vector<bool> plays = sendsThatPlay(all, sends);
+    std::vector<std::vector<ma_node*>> to(buses.size());
+    for (uint32_t i = 0; i < buses.size(); ++i) {
+        buses[i]->parent = all[i];
+        buses[i]->sendOut.clear();
+        if (i > 0) to[i].push_back(&buses[all[i]]->group);
+    }
+    for (size_t s = 0; s < sends.size(); ++s) {
+        const auto [from, target] = sends[s];
+        Bus& b = *buses[from];
+        b.sendOut.push_back(plays[s] ? static_cast<uint32_t>(to[from].size()) : 0);
+        if (plays[s]) to[from].push_back(&buses[target]->group);
+        else tell("bus " + b.name + ": " + (from == 0 ? std::string("master can't send") : "the send to " + buses[target]->name + " leads back to it") + " - left out");
+    }
+    // All that changes goes away before anything new comes: no loop is there in between
+    std::vector<uint32_t> changed;
+    for (uint32_t i = 1; i < buses.size(); ++i) {
+        Bus& b = *buses[i];
+        if (b.to == to[i]) continue;
+        changed.push_back(i);
+        ma_node_detach_output_bus(&b.fx, 0);
+        if (b.tap) gate.stop(*b.tap);
+        b.tap.reset();
+    }
+    for (const uint32_t i : changed) {
+        Bus& b = *buses[i];
+        b.to = std::move(to[i]);
+        if (b.to.size() == 1) {
+            ma_node_attach_output_bus(&b.fx, 0, b.to[0], 0);
+            continue;
+        }
+        b.tap = std::make_unique<Tap>();
+        if (openTap(*b.tap, engine, b.to)) continue;
+        b.tap.reset();
+        b.to.resize(1);
+        b.sendOut.assign(b.sendOut.size(), 0);
+        ma_node_attach_output_bus(&b.fx, 0, b.to[0], 0);
+    }
+    for (const auto& b : buses) {
+        if (!b->tap) continue;
+        b->tap->want[0].store(1.0f, std::memory_order_relaxed);
+        for (size_t s = 0; s < b->sendOut.size(); ++s)
+            if (b->sendOut[s]) b->tap->want[b->sendOut[s]].store(std::clamp(b->def.sends[s].amount, 0.0f, kMaxSend), std::memory_order_relaxed);
+    }
+    for (const uint32_t i : changed)
+        if (Bus& b = *buses[i]; b.tap) {
+            ma_node_attach_output_bus(&b.fx, 0, &b.tap->base, 0);
+            gate.start(*b.tap);
+        }
 }
 
 void Mixer::Impl::updateMix(double dt) {
@@ -222,7 +315,18 @@ void Mixer::Impl::updateMix(double dt) {
     for (SnapshotState& s : snapshots) {
         const float step = s.def.fade > 0.0f ? fdt / s.def.fade : 1.0f;
         s.weight = std::clamp(s.weight + (s.on ? step : -step), 0.0f, 1.0f);
+        s.amount += std::clamp(s.intensity - s.amount, -step, step);
     }
+    // What snapshots of a higher priority leave of one on this bus. An output preset covers nothing and isn't covered: it is for the ears, not the game
+    const auto uncovered = [&](const SnapshotState& s, const std::string& name) {
+        float left = 1.0f;
+        for (const SnapshotState& o : snapshots)
+            if (!s.def.output && !o.def.output && o.def.priority > s.def.priority && o.strength() > 0.0f &&
+                std::any_of(o.def.buses.begin(), o.def.buses.end(), [&](const SnapshotBus& sb) { return sb.bus == name; }))
+                left *= 1.0f - o.strength();
+        return left;
+    };
+    writeSets();
     // What sounds this frame (a voice or a track marks its bus and the parents)
     for (auto& b : buses) b->busy = false;
     const auto mark = [&](uint32_t index) {
@@ -247,12 +351,13 @@ void Mixer::Impl::updateMix(double dt) {
         Bus& b = *bp;
         float volume = 1.0f, lowpass = 0.0f;
         for (const SnapshotState& s : snapshots) {
-            if (s.weight <= 0.0f) continue;
+            if (s.strength() <= 0.0f) continue;
             for (const SnapshotBus& sb : s.def.buses) {
                 if (sb.bus != b.name) continue;
-                volume *= lerpf(1.0f, std::max(sb.volume, 0.0f), s.weight);
+                const float weight = s.strength() * uncovered(s, b.name);
+                volume *= lerpf(1.0f, std::max(sb.volume, 0.0f), weight);
                 if (sb.lowpass > 0.0f) {
-                    const float c = kOpenCutoff * std::pow(std::min(sb.lowpass, kOpenCutoff) / kOpenCutoff, s.weight);
+                    const float c = kOpenCutoff * std::pow(std::min(sb.lowpass, kOpenCutoff) / kOpenCutoff, weight);
                     lowpass = lowpass > 0.0f ? std::min(lowpass, c) : c;
                 }
             }

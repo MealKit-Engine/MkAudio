@@ -209,6 +209,7 @@ void Mixer::Impl::weigh(Voice& v) {
     for (Instance::Pick& p : live.picks) {
         p.gain = p.reach = p.volumeRandom;
         if (p.part != Part::End) p.gain *= m.life;
+        p.inner = p.gain;
         p.pitch = p.pitchRandom;
         p.lowpass = 0.0f;
         eachHolder(program, p.holder, p.child, [&](uint32_t at) {
@@ -216,10 +217,12 @@ void Mixer::Impl::weigh(Voice& v) {
             if (at > 0 && at <= nodes) {
                 const NodeDef& n = d.nodes[at - 1];
                 p.gain *= std::max(n.volume, 0.0f);
+                p.inner *= std::max(n.volume, 0.0f);
                 p.reach *= std::max(n.volume, 0.0f);
                 p.pitch *= std::max(n.pitch, 0.0f);
             }
             p.gain *= g.volume;
+            if (at != 0) p.inner *= g.volume;
             p.reach *= g.reach;
             p.pitch *= g.pitch;
             if (g.lowpass > 0.0f) p.lowpass = p.lowpass > 0.0f ? std::min(p.lowpass, g.lowpass) : g.lowpass;
@@ -230,6 +233,7 @@ void Mixer::Impl::weigh(Voice& v) {
             if (h.container == Container::Blend) {
                 const float weight = blendWeight(h, child, holderValue(v, h, h.min));
                 p.gain *= weight;
+                p.inner *= weight;
                 p.reach *= weight;
             }
             if (holder == 0 || holder > nodes) break; // beside the event's own container

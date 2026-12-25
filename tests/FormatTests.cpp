@@ -677,6 +677,148 @@ void testApplyChange() {
     CHECK(found.events[1].nodes[0].clip.file == "/d.wav" && found.events[1].clips[0].file == "/other.wav");
 }
 
+// Effects, sends, HDR, and what snapshots set (0.12)
+void testMixingLines() {
+    const std::string text = "mixbus hall\neffect verb convolution\nverb.ir ir/church.wav\nverb.dry 0\n\n"
+                             "mixbus ui.menu\nhdrWindow 30\nhdrRelease 0.25\n\n"
+                             "mixbus weapons\nparent sfx\nsend hall 0.25\nsend ui.menu 0.5\neffect glue compressor\nglue.threshold -20\nglue.sidechain voice\neffect grit distortion\ngrit.on false\n\n"
+                             "snapshot underwater\nfade 1\npriority 10\nvolume sfx 0.5\nset weapons grit.drive 3\nset ui.menu eqHigh -12\nset weapons send.ui.menu 0.8\nset weapons grit.on true\n\n"
+                             "snapshot night\noutput true\nset master ceiling -6\n\n"
+                             "preset talk\neffect phone radio\nphone.noise 0.1\neffect side stereo\nsend hall 0.1\n\n"
+                             "event call\nbase talk\nclips a.wav\nloudness 12\nphone.mix 0.9\nparameter far\ncurve far send.ui.menu 0:1 1:0\ncurve far phone.noise 0:0 1:1\nsend hall 0.1\nsend ui.menu 0.4\n\n"
+                             "event dry\nbase talk\nnone effects\nnone sends\nclips a.wav\n\n"
+                             "event own\nbase talk\neffect side echo\nside.time 0.2\nclips a.wav\n";
+    const EventFile f = clean(text);
+    CHECK(eventsFormatOf(f) == 3 && f.buses.size() == 3 && f.snapshots.size() == 2 && f.events.size() == 3);
+    const std::string written = writeEvents(f);
+    CHECK(contains(written, "\n@format audio-events 3\n") && writeEvents(clean(written)) == written);
+    const BusDef& weapons = f.buses[2];
+    CHECK(weapons.effects.size() == 2 && weapons.effects[0].id == "glue" && weapons.effects[0].values[0] == -20.0f && weapons.effects[0].sidechain == "voice");
+    CHECK(weapons.effects[1].kind == EffectKind::Distortion && !weapons.effects[1].on && weapons.effects[1].values[0] == 12.0f); // its default
+    CHECK(weapons.sends.size() == 2 && weapons.sends[1].bus == "ui.menu" && weapons.sends[1].amount == 0.5f);
+    CHECK(f.buses[0].effects[0].ir.name == "ir/church.wav" && f.buses[1].hdrWindow == 30.0f && f.buses[1].hdrRelease == 0.25f);
+    const SnapshotDef& wet = f.snapshots[0];
+    CHECK(wet.priority == 10 && !wet.output && wet.sets.size() == 4 && wet.buses.size() == 1);
+    CHECK(wet.sets[1].bus == "ui.menu" && wet.sets[1].what == "eqHigh" && wet.sets[1].value == -12.0f && wet.sets[2].what == "send.ui.menu" && wet.sets[3].value == 1.0f);
+    CHECK(f.snapshots[1].output && f.snapshots[1].sets.size() == 1);
+    // Presets: a key changes the preset's effect in place, a header replaces the whole kind, `none` drops it
+    const EventDef &call = f.events[0], &dry = f.events[1], &own = f.events[2];
+    CHECK(call.loudness == 12.0f && call.effects.size() == 2 && call.effects[0].values[4] == 0.9f && call.effects[0].values[3] == 0.1f && call.sends.size() == 2);
+    CHECK(dry.effects.empty() && dry.sends.empty() && own.effects.size() == 1 && own.effects[0].kind == EffectKind::Echo && own.effects[0].values[0] == 0.2f && own.sends.size() == 1);
+    CHECK(contains(blockOf(written, "event dry"), "none effects\n") && contains(blockOf(written, "event dry"), "none sends\n"));
+    CHECK(contains(blockOf(written, "event call"), "phone.mix 0.9\n") && !contains(blockOf(written, "event call"), "effect phone"));
+    CHECK(contains(blockOf(written, "mixbus weapons"), "effect glue compressor\nglue.threshold -20\nglue.sidechain voice\neffect grit distortion\ngrit.on false\n"));
+    CHECK(contains(blockOf(written, "snapshot underwater"), "set weapons send.ui.menu 0.8\n"));
+
+    // Each new line alone asks for format 3
+    for (const char* line : {"mixbus a\nsend b 0.1\n", "mixbus a\neffect x eq\n", "mixbus a\nhdrWindow 20\n", "mixbus a\nhdrRelease 1\n", "snapshot s\npriority 1\n", "snapshot s\noutput true\n",
+                             "snapshot s\nset a eqLow 1\n", "event e\nloudness 3\n", "event e\neffect x eq\n", "event e\nsend b 0.1\n"})
+        CHECK(eventsFormatOf(clean(line)) == 3);
+    CHECK(eventsFormatOf(clean("mixbus a\neqLow 3\n\nsnapshot s\nvolume a 0.5\n\nevent e\nvolume 0.5\n")) == 2);
+
+    // Keys may stand before the header, the last line of a send or a set counts
+    const EventFile late = clean("mixbus a\nx.time 0.5\nsend b 1\neffect x echo\nsend b 2\n\nsnapshot s\nset a eqLow 1\nset a eqLow 2\n");
+    CHECK(late.buses[0].effects[0].values[0] == 0.5f && late.buses[0].sends.size() == 1 && late.buses[0].sends[0].amount == 2.0f && late.snapshots[0].sets.size() == 1);
+    CHECK(late.snapshots[0].sets[0].value == 2.0f);
+}
+
+void testMixingBad() {
+    std::vector<ParseMessage> messages;
+    const EventFile f = parsed("mixbus a\n"
+                               "effect x wobble\n"  // 2 no such kind
+                               "effect x echo\n"
+                               "effect x eq\n"      // 4 the id is taken
+                               "effect a.b eq\n"    // 5
+                               "send b\n"           // 6
+                               "send b much\n"      // 7
+                               "x.time soon\n"      // 8
+                               "x.wobble 1\n"       // 9 warning
+                               "nobody.time 1\n"    // 10 warning
+                               "hdrWindow nan\n"    // 11
+                               "\n"
+                               "snapshot s\n"
+                               "priority high\n"    // 14
+                               "priority 1.5\n"     // 15
+                               "output maybe\n"     // 16
+                               "set a eqLow\n"      // 17
+                               "set a eqLow loud\n" // 18
+                               "\n"
+                               "event e\n"
+                               "effect x wobble\n"  // 21
+                               "effect send eq\n"   // 22 reserved
+                               "send b inf\n"       // 23
+                               "loudness loud\n",   // 24
+                               &messages);
+    std::vector<uint32_t> errors, warnings;
+    for (const ParseMessage& m : messages) (m.error ? errors : warnings).push_back(m.line);
+    std::sort(errors.begin(), errors.end()); // the dotted lines of a bus are read last
+    std::sort(warnings.begin(), warnings.end());
+    CHECK(errors == std::vector<uint32_t>({2, 4, 5, 6, 7, 8, 11, 14, 15, 16, 17, 18, 21, 22, 23, 24}));
+    CHECK(warnings == std::vector<uint32_t>({9, 10}));
+    CHECK(f.buses[0].effects.size() == 1 && f.buses[0].sends.empty() && f.snapshots[0].sets.empty() && f.snapshots[0].priority == 0);
+    CHECK(f.events[0].effects.empty() && f.events[0].sends.empty() && f.events[0].loudness == 0.0f);
+}
+
+void testMixingChecks() {
+    const std::string file = "mkaudio_t_ir.wav";
+    CHECK(writeWav(file, 11.0, 300.0));
+    std::string many;
+    for (int i = 0; i < 9; ++i) many += "effect e" + std::to_string(i) + " eq\n";
+    EventFile f = clean("mixbus one\nsend two 1\n\nmixbus two\nsend one 1\nsend nowhere 1\n\nmixbus master\nsend one 1\n\n"
+                        "mixbus child\nparent one\nhdrWindow 3\n\nmixbus hall\neffect verb convolution\nverb.ir ir\nverb.wet 2\n" + many + "\n"
+                        "mixbus field\nhdrWindow 30\n\nmixbus far\nparent field\n\n"
+                        "snapshot s\nset hall verb.wet 0.5\nset hall verb.gone 1\nset hall gone.wet 1\nset hall eqLow 99\nset one send.two 9\nset one send.hall 1\nset gone eqLow 1\n\n"
+                        "event own\nclips ir\neffect v convolution\nv.ir missing\nsend two 0.5\nsend hall 1\nloudness 6\nparameter p\ncurve p v.wet 0:0 1:1\ncurve p v.gone 0:0 1:1\ncurve p send.hall 0:0 1:1\n"
+                        "curve p send.one 0:0 1:1\n\n"
+                        "event heard\nclips ir\nbus far\nloudness 6\n");
+    resolveClips(f, [&](const std::string& n) { return n == "ir" ? file : std::string(); });
+    const std::vector<Problem> problems = checkEvents(f);
+    const auto count = [&](Issue issue, const char* name, const char* detail = nullptr) {
+        return std::count_if(problems.begin(), problems.end(), [&](const Problem& p) { return p.issue == issue && p.name == name && (!detail || contains(p.detail, detail)); });
+    };
+    CHECK(count(Issue::SendLoop, "two", "one") == 1 && count(Issue::SendLoop, "one") == 0 && count(Issue::SendLoop, "master", "one") == 1);
+    CHECK(count(Issue::UnknownBus, "two", "nowhere") == 1 && count(Issue::HdrUnused, "child") == 1 && count(Issue::HdrUnused, "field") == 0);
+    CHECK(count(Issue::LongImpulse, "hall") == 1 && count(Issue::EffectRange, "hall", "verb.wet") == 1 && count(Issue::EffectCount, "hall", "8") == 1);
+    CHECK(count(Issue::UnknownEffect, "s") == 3 && count(Issue::UnknownEffect, "s", "verb.gone") == 1 && count(Issue::UnknownEffect, "s", "gone.wet") == 1 && count(Issue::UnknownEffect, "s", "send.hall") == 1);
+    CHECK(count(Issue::EffectRange, "s", "eqLow") == 1 && count(Issue::EffectRange, "s", "send.two") == 1 && count(Issue::UnknownBus, "s", "gone") == 1);
+    CHECK(count(Issue::HeavyEffect, "own", "v") == 1 && count(Issue::MissingClip, "own", "missing") == 1 && count(Issue::HdrUnused, "own") == 1 && count(Issue::HdrUnused, "heard") == 0);
+    CHECK(count(Issue::UnknownEffect, "own") == 2 && count(Issue::UnknownEffect, "own", "v.gone") == 1 && count(Issue::UnknownEffect, "own", "send.one") == 1 && count(Issue::UnknownTarget, "own") == 0);
+    std::remove(file.c_str());
+    // A recording only a bus or a preset names is used
+    CheckOptions options;
+    options.audioFiles = {"a.wav", "b.wav", "spare.wav"};
+    const std::vector<Problem> unused = checkEvents(clean("mixbus m\neffect v convolution\nv.ir a.wav\n\npreset p\neffect v convolution\nv.ir b.wav\n"), options);
+    CHECK(std::count_if(unused.begin(), unused.end(), [](const Problem& p) { return p.issue == Issue::UnusedClip; }) == 1);
+}
+
+void testApplyMixing() {
+    const EventFile f = clean("preset p\neffect a eq\na.eqLow 3\nsend hall 0.1\n\n"
+                              "event one\nbase p\na.eqMid 2\n\nevent two\nbase p\na.eqLow -6\nsend hall 0.7\nsend cave 0.2\n\nevent three\nclips x.wav\n");
+    std::vector<std::string> lost;
+    const auto apply = [&](const EventDef& after, size_t to) {
+        EventDef target = f.events[to];
+        lost.clear();
+        applyChange(f, f.events[0], after, target, &lost);
+        return target;
+    };
+    EventDef after = f.events[0];
+    after.effects[0].values[3] = 5.0f; // eqMid
+    after.effects[0].on = false;
+    after.sends[0].amount = 0.4f;
+    EventDef t = apply(after, 1);
+    CHECK(lost.empty() && t.effects[0].values[1] == -6.0f && t.effects[0].values[3] == 5.0f && !t.effects[0].on && t.sends[0].amount == 0.4f && t.sends[1].amount == 0.2f);
+    t = apply(after, 2);
+    CHECK(lost.size() == 3 && t.effects.empty() && t.sends.empty());
+    after = f.events[0]; // another effect before the one that is there, and a send that goes
+    after.effects.insert(after.effects.begin(), defaultEffect(EffectKind::Tremolo));
+    after.effects[0].id = "shake";
+    after.sends.clear();
+    t = apply(after, 1);
+    CHECK(lost.empty() && t.effects.size() == 2 && t.effects[0].id == "shake" && t.effects[1].values[1] == -6.0f && t.sends.size() == 1 && t.sends[0].bus == "cave");
+    t = apply(after, 2);
+    CHECK(lost.empty() && t.effects.size() == 1 && t.effects[0].id == "shake");
+}
+
 } // namespace
 
 void formatTests() {
@@ -691,6 +833,10 @@ void formatTests() {
     testCurveValue();
     testListKeys();
     testApplyChange();
+    testMixingLines();
+    testMixingBad();
+    testMixingChecks();
+    testApplyMixing();
     testDamagedFiles();
     testBigFile();
 }

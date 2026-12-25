@@ -317,6 +317,7 @@ bool Mixer::Impl::reload(const std::string& file) {
         }
     }
     vfs.held[file] = held;
+    if (!impulses.empty()) reloadImpulse(file);
     restartMusic(file, length);
     return true;
 }

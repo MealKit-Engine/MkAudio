@@ -3,6 +3,7 @@
 // The parts an event can be made of (event file format 3, mkaudio/Events.h): parameters, modulators, curves, and clips, groups and tracks inside
 // each other. They live in EventDef's vectors in file order and refer to each other by name.
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -39,7 +40,9 @@ struct CurvePoint {
 };
 struct CurveDef {
     std::string from;   // a parameter, or a modulator (0..1)
-    std::string target; // "volume", "pitch", "lowpass", or of one part: "engine.volume"
+    // "volume", "pitch", "lowpass", or of one part: "engine.volume". "send.<bus>" times the amount of a send. "<effect>.<key>" is the value itself
+    // ("<effect>.on" too, on from 0.5)
+    std::string target;
     std::vector<CurvePoint> points;
 };
 // Value at x. Before the first and after the last point it stays; 1 without points
@@ -114,5 +117,49 @@ struct MarkerDef {
     std::string name;
     float at = 0.0f; // seconds
 };
+
+// ---------------------------------------------------------------- Effects and sends, of a bus or an event
+// Appended only
+enum class EffectKind : uint8_t {
+    Eq,
+    Compressor,
+    Echo,
+    Reverb,
+    Limiter,
+    Distortion,
+    Chorus,
+    Flanger,
+    Pitch,
+    Tremolo,
+    Radio,
+    Convolution, // the sound of a room or a thing, from a recording of it (EffectDef::ir)
+    Stereo,
+};
+inline constexpr uint32_t kEffectKinds = 13;
+// A value of an effect: "<id>.<name>" in the file. Values outside of min..max play as the nearest one
+struct EffectKey {
+    const char* name;
+    float min, max, initial;
+    bool log;         // even in ratios: a slider, and a snapshot on its way. min may still be 0 (off)
+    const char* unit; // "dB", "Hz", "s", "ms", ":1", "semitones" or ""
+};
+std::span<const EffectKey> effectKeys(EffectKind kind);
+inline constexpr uint32_t kEffectValues = 8; // the most keys a kind has
+struct EffectDef {
+    std::string id;
+    EffectKind kind = EffectKind::Eq;
+    bool on = true;                   // false: bypassed. A snapshot can turn it on
+    float values[kEffectValues] = {}; // in the order of effectKeys; defaultEffect fills them
+    std::string sidechain;            // compressor: the bus it listens to, empty = its own sound
+    ClipRef ir;                       // convolution: the recording ("ir" in the file)
+};
+EffectDef defaultEffect(EffectKind kind);
+struct SendDef { // a copy of the sound to another bus, after effects and volume
+    std::string bus;
+    float amount = 0.0f; // 0..kMaxSend
+};
+inline constexpr float kMaxSend = 4.0f;
+// What plays of a longer list
+inline constexpr uint32_t kMaxBusEffects = 8, kMaxBusSends = 8, kMaxEventEffects = 4, kMaxEventSends = 4;
 
 } // namespace mkaudio

@@ -48,6 +48,7 @@ void Mixer::Impl::unrealize(Voice& v) {
         v.live->mixed = 0;
         for (Instance::Pick& p : v.live->picks) p.open = false;
     }
+    if (v.wire) dropWire(std::move(v.wire));
     v.real = false;
 }
 
@@ -142,7 +143,7 @@ Playhead Mixer::Impl::playhead(const Voice& v) const {
 bool Mixer::Impl::openLayer(Layer& l, const Voice& v, uint32_t clip, bool lowpass, float cutoff, bool loop, double cursor, PartVoice* part, bool again) {
     const EventInfo& e = events[v.event];
     const Clip& c = *clips[clip];
-    ma_node* target = &buses[e.bus]->group;
+    ma_node* const target = wayOut(v);
     if (lowpass) {
         if (openLowpass(l.lpf, engine, cutoff) == MA_SUCCESS) {
             l.lpf_ = true;
@@ -174,6 +175,7 @@ bool Mixer::Impl::openLayer(Layer& l, const Voice& v, uint32_t clip, bool lowpas
         return false;
     }
     l.sound_ = true;
+    ma_node_detach_output_bus(&l.sound, 0); // from the end of the graph, where miniaudio put it: attaching would take it away without waiting for the audio thread
     ma_node_attach_output_bus(&l.sound, 0, l.lpf_ ? static_cast<ma_node*>(&l.lpf.base) : target, 0);
     ma_sound_set_looping(&l.sound, loop); // a new ma_sound also turns off what its slice was opened with
     if (v.spatial) ma_sound_set_attenuation_model(&l.sound, ma_attenuation_model_linear);
@@ -184,6 +186,7 @@ bool Mixer::Impl::openLayer(Layer& l, const Voice& v, uint32_t clip, bool lowpas
 bool Mixer::Impl::realize(Voice& v, double cursor) {
     const EventInfo& e = events[v.event];
     const EventDef& d = e.def;
+    openWire(v);
     if (v.live && v.live->timeline) {
         v.real = true;
         openDue(v);
@@ -191,7 +194,10 @@ bool Mixer::Impl::realize(Voice& v, double cursor) {
     }
     if (v.live) {
         openParts(v);
-        if (v.live->mixed == 0) return false;
+        if (v.live->mixed == 0) {
+            unrealize(v);
+            return false;
+        }
     } else {
         // Blend and layer play all clips together, others the one chosen clip
         std::vector<uint32_t> chosen;
@@ -204,7 +210,10 @@ bool Mixer::Impl::realize(Voice& v, double cursor) {
         v.layerCount = 0;
         for (const uint32_t ci : chosen)
             if (ci != kMissing && openLayer(v.layers[v.layerCount], v, ci, lowpass, cutoff, d.loop, cursor)) ++v.layerCount;
-        if (v.layerCount == 0) return false;
+        if (v.layerCount == 0) {
+            unrealize(v);
+            return false;
+        }
     }
     v.real = true;
     apply(v);
@@ -227,7 +236,7 @@ void Mixer::Impl::setLayer(Layer& l, const Voice& v, float volume, float pitch, 
         ma_sound_set_position(&l.sound, at.x, at.y, -at.z);
         ma_sound_set_min_distance(&l.sound, d.minDistance);
         ma_sound_set_max_distance(&l.sound, std::max(d.maxDistance, d.minDistance + 0.01f));
-        ma_sound_set_rolloff(&l.sound, d.falloff == Falloff::Linear ? 1.0f : 0.0f); // the others are in volume
+        ma_sound_set_rolloff(&l.sound, d.falloff == Falloff::Linear && !v.wire ? 1.0f : 0.0f); // the others are in volume, and with a Wire on it
         ma_sound_set_doppler_factor(&l.sound, std::max(d.doppler, 0.0f));
         ma_sound_set_velocity(&l.sound, v.velocity.x, v.velocity.y, -v.velocity.z);
     }
@@ -243,16 +252,22 @@ void Mixer::Impl::apply(Voice& v) {
     const float t = curveT(v, d);
     float volume = d.volume * v.volumeScale * lerpf(d.volumeAtMin, d.volumeAtMax, t) * occlusionGain(v, d);
     const float fade = v.fading ? static_cast<float>(std::clamp((v.fadeEnd - time) / std::max(v.fadeEnd - v.fadeStart, 1e-4), 0.0, 1.0)) : 1.0f;
-    if (v.fading && !v.live) volume *= fade;
-    volume *= v.heard;
-    if (v.spatial && d.falloff != Falloff::Linear) volume *= attenuation(d.falloff, d.minDistance, d.maxDistance, v.distance);
+    if (v.wire) { // before the effects there are only fades and what is between the layers
+        turnWire(v);
+        volume = v.live ? 1.0f : fade;
+    } else {
+        if (v.fading && !v.live) volume *= fade;
+        volume *= v.heard;
+        volume *= v.hdr;
+        if (v.spatial && d.falloff != Falloff::Linear) volume *= attenuation(d.falloff, d.minDistance, d.maxDistance, v.distance);
+    }
     const float pitch = d.pitch * v.pitchScale * lerpf(d.pitchAtMin, d.pitchAtMax, t);
     if (v.live) {
         const bool ending = v.live->timeline && v.live->timeline->ending; // the end part doesn't fade
         for (size_t i = 0; i < v.live->mixed; ++i) {
             PartVoice& part = *v.live->parts[i];
             const Instance::Pick& p = v.live->picks[part.pick];
-            part.slice.gain.store(volume * p.gain * (ending && p.part == Part::End ? 1.0f : fade), std::memory_order_relaxed);
+            part.slice.gain.store(volume * (v.wire ? p.inner : p.gain) * (ending && p.part == Part::End ? 1.0f : fade), std::memory_order_relaxed);
             setLayer(part.layer, v, 1.0f, std::max(0.01f, pitch * p.pitch), cutoffOf(v, d, t, p.lowpass));
         }
         return;
@@ -266,6 +281,14 @@ void Mixer::Impl::apply(Voice& v) {
         }
         setLayer(v.layers[i], v, volume * weight, std::max(0.01f, pitch), cutoff);
     }
+}
+
+float Mixer::Impl::wideGain(const Voice& v) const {
+    const EventDef& d = events[v.event].def;
+    float gain = d.volume * v.volumeScale * lerpf(d.volumeAtMin, d.volumeAtMax, curveT(v, d)) * occlusionGain(v, d) * v.heard * v.hdr;
+    if (v.live) gain *= v.live->motion.gains[0].volume;
+    if (v.spatial) gain *= attenuation(d.falloff, d.minDistance, d.maxDistance, v.distance);
+    return gain;
 }
 
 float Mixer::Impl::estimate(Voice& v) const {
@@ -472,6 +495,7 @@ Handle Mixer::Impl::request(std::string_view name, bool spatial, Vec3 position, 
         v.paused = false;
         v.from = 0.0;
         v.lastPosition = position;
+        v.hdr = 1.0f;
         v.heard = auditioning && !heard(&v.eventName, e->bus) ? 0.0f : 1.0f;
         return handleOf(i);
     }
@@ -602,6 +626,7 @@ void Mixer::Impl::manageVoices(double dt) {
         if (!v.real && !still) v.virtualCursor += dt * events[v.event].def.pitch;
         active.push_back(i);
     }
+    if (hdrOn) moveHdr(active, dt);
     std::sort(active.begin(), active.end(), [&](uint32_t a, uint32_t b) {
         const Voice &va = voices[a], &vb = voices[b];
         const float sa = static_cast<float>(events[va.event].def.priority + 1) * va.audibility;

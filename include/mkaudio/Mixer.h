@@ -16,7 +16,7 @@
 // random volume/pitch, delays and repeats, parameter curves (volume/pitch/lowpass), 3D attenuation, buses, concurrency limits/stealing, cooldowns, same-frame grouping,
 // and voice management (cap on actually mixed voices, inaudible loops become virtual voices).
 // Spatial: occlusion amounts per voice (the game casts the rays: emitters() → setOcclusion()), reverb on buses (Freeverb) with gradual changes (reverb zones).
-// Bus effects: EQ, compressor with sidechain, echo, reverb, limiter. Dialogue lines that wait for each other. Clip banks loaded per level.
+// Bus effects: EQ, compressor with sidechain, echo, reverb, limiter; more of them in any order (EffectDef), also on events; sends to other buses. Dialogue lines that wait for each other. Clip banks loaded per level.
 // Mix: ducking (bus A lowers bus B while it sounds), snapshots (sets of bus volume/lowpass turned on and off with a fade).
 // Interactive music: tracks with BPM/time signature, transitions at the next beat/bar scheduled to the PCM frame, stingers, stems faded by a parameter.
 // This library doesn't depend on the engine (only miniaudio/stb_vorbis/the standard library. The MealKit engine checks with tools\check_libs.ps1).
@@ -85,6 +85,9 @@ struct EventDef {
     // Each clip plays at a random place this far from the emitter (meters, ± height)
     float scatterMin = 0.0f, scatterMax = 0.0f, scatterHeight = 0.0f;
     float length = 0.0f, loopStart = 0.0f; // of a timeline, seconds (length 0 = the end of the last part)
+    float loudness = 0.0f; // dB, how loud it is in the world, for the HDR of its bus (BusDef::hdrWindow)
+    std::vector<EffectDef> effects; // of all the sound, in this order, before its bus. Each sound that plays has its own
+    std::vector<SendDef> sends;
     // For the tool's list. The mixer doesn't read them, and a preset doesn't hand them on
     std::string folder;            // "weapons/guns"
     std::vector<std::string> tags; // words to filter by
@@ -118,7 +121,18 @@ struct BusDef {
     std::string sidechain;
     // Echo: repeats of the bus after echoTime (seconds, 0 = off, up to 2)
     float echoTime = 0.0f, echoFeedback = 0.35f, echoMix = 0.3f;
+    // Effects in a free order, after all of the above but the limiter
+    std::vector<EffectDef> effects;
+    std::vector<SendDef> sends; // master has none. One that would lead back to this bus is left out
+    // HDR: sounds more than this many dB under the loudest one on the bus (EventDef::loudness) aren't heard, the others keep their distance to it. 0 = off
+    float hdrWindow = 0.0f, hdrRelease = 0.5f; // dB, seconds to come back after a loud sound
 };
+// The numbers of a bus a snapshot can set (SnapshotSet::what). Not its volume: SnapshotBus has that
+struct BusKey {
+    EffectKey key;
+    float BusDef::*value;
+};
+std::span<const BusKey> busKeys();
 
 // Snapshot: bus values applied while it's on ("snapshot <name>" in the event file). Several on at once multiply volumes and take the lowest lowpass
 struct SnapshotBus {
@@ -126,10 +140,18 @@ struct SnapshotBus {
     float volume = 1.0f;
     float lowpass = 0.0f; // Hz, 0 = off
 };
+// "set <bus> <what> <value>": while the snapshot is on, this value of the bus is that. what: "<effect>.<key>", "<effect>.on" (0, 1), "send.<bus>" or a busKeys() name
+struct SnapshotSet {
+    std::string bus, what;
+    float value = 0.0f;
+};
 struct SnapshotDef {
     std::string name;
     float fade = 0.3f; // seconds to turn on/off
     std::vector<SnapshotBus> buses;
+    int priority = 0;    // where a higher one sets the same, this one isn't heard. Equal ones: volumes multiply, the later one sets
+    bool output = false; // an output preset (headphones, night): only setOutput turns it on, and it is applied after all others
+    std::vector<SnapshotSet> sets;
 };
 
 // Music track ("music <name>" in the event file). Stems are clips of the same length played in sync (looping);
@@ -242,6 +264,7 @@ struct VoiceInfo {
     bool waiting = false;   // between two clips of a repeating event
     bool paused = false;
     Handle handle; // for values(), parts(), playhead()
+    float hdr = 0.0f; // dB that HDR turns it up or down now
 };
 // A bank named by events (EventDef::bank)
 struct BankInfo {
@@ -278,6 +301,20 @@ struct SnapshotInfo {
     std::string name;
     bool on = false;
     float weight = 0.0f; // 0..1 during the fade
+    float intensity = 1.0f; // setSnapshotIntensity
+    int priority = 0;
+    bool output = false;
+};
+struct EffectInfo {
+    std::string id;
+    EffectKind kind = EffectKind::Eq;
+    bool on = true;    // now, with the snapshots
+    float gain = 1.0f; // what a compressor (without its makeup) or limiter turns the bus down to
+};
+struct HdrInfo {
+    std::string bus;
+    float top = 0.0f;    // dB, where the loudest sound is now. It plays at full level
+    float window = 0.0f; // dB under it that are heard
 };
 struct CullInfo {
     std::string event;
@@ -299,6 +336,8 @@ struct BusInfo {
     float limiterGain = 1.0f; // what the limiter turns the bus down to now (1 = nothing to do)
     bool compressor = false;
     float compressorGain = 1.0f; // the same for the compressor, without its makeup gain
+    std::vector<SendDef> sends;  // those that play, as they are now
+    std::vector<EffectInfo> effects;
 };
 // A sound with a subtitle played (same keys merge into one line and extend the time)
 struct Subtitle {
@@ -351,7 +390,7 @@ public:
     // Fades out over fadeSeconds, at least EventDef::fadeOut; an adsr on the volume plays its release first. An event with an end part (Part::End)
     // fades the rest and plays that. The handle stays playing until all of it is over; stopping it once more cuts the end part
     void stop(Handle handle, float fadeSeconds = 0.0f);
-    void stopAll(); // sounds and dialogue lines (music goes on: stopMusic)
+    void stopAll(); // sounds, what still rings of their effects, and dialogue lines (music goes on: stopMusic)
     bool playing(Handle handle) const;
     // Pause keeps the sound where it is until it is resumed or stopped; it still counts as playing. A paused sound stops without a fade
     void pause(Handle handle, bool on = true);
@@ -399,8 +438,17 @@ public:
     // Reverb on buses with reverb set: moves to these values over seconds (entering/leaving a reverb zone)
     void setReverb(const ReverbParams& reverb, float seconds = 0.5f);
     const ReverbParams& reverb() const; // target
-    void setSnapshot(std::string_view name, bool on);
+    void setSnapshot(std::string_view name, bool on); // not for output presets
     bool snapshot(std::string_view name) const;
+    // How much of a snapshot is heard (0..1, 1 at first), whether it is on or not. It moves there within the snapshot's fade
+    void setSnapshotIntensity(std::string_view name, float amount);
+    // The output preset (SnapshotDef::output) the player chose, one at a time; "" = none. The name stays when definitions are replaced, and one that
+    // isn't defined yet starts as soon as it is. The same name again does nothing
+    void setOutput(std::string_view name);
+    const std::string& output() const;
+    // A value of an effect of a bus (key: effectKeys, or "on"), until the next setBuses. Snapshots go from there
+    void setEffect(std::string_view bus, std::string_view effect, std::string_view key, float value);
+    void hdr(std::vector<HdrInfo>& out) const; // buses with a window, empty without one
 
     // Music: switches to the track at its transition point (its MusicDef::transition, or the given one). The same track again does nothing
     void playMusic(std::string_view track);

@@ -1,5 +1,6 @@
 #include "Program.h"
 
+#include "EffectDefs.h"
 #include "EventItems.h"
 #include "EventText.h"
 #include "mkaudio/Check.h"
@@ -196,8 +197,29 @@ std::unique_ptr<Program> compile(const EventDef& d, const std::vector<uint32_t>&
                 c.modulator = true;
             }
         if (c.from == kMissing) continue;
-        const auto [part, value] = splitTarget(def.target); // sends ("send.<bus>") don't exist yet
+        constexpr std::string_view kSend = "send.";
+        if (std::string_view(def.target).starts_with(kSend)) { // before anything else: a bus may have dots in its name
+            const std::string_view to = std::string_view(def.target).substr(kSend.size());
+            const auto send = std::find_if(d.sends.begin(), d.sends.end(), [&](const SendDef& s) { return s.bus == to; });
+            if (send == d.sends.end()) continue;
+            c.target = Program::Target::Send;
+            c.index = static_cast<uint32_t>(send - d.sends.begin());
+            p.sends = static_cast<uint32_t>(d.sends.size());
+            p.curves.push_back(c);
+            continue;
+        }
+        const auto [part, value] = splitTarget(def.target);
         if (part.data()) {
+            const auto effect = std::find_if(d.effects.begin(), d.effects.end(), [name = part](const EffectDef& e) { return e.id == name; });
+            if (effect != d.effects.end()) {
+                const uint32_t key = value == "on" ? kEffectValues : effectKeyNamed(effect->kind, value);
+                if (key == kNoKey) continue;
+                c.target = Program::Target::Effect;
+                c.index = static_cast<uint32_t>(effect - d.effects.begin()) * kEffectSlots + key;
+                p.effects = static_cast<uint32_t>(d.effects.size()) * kEffectSlots;
+                p.curves.push_back(c);
+                continue;
+            }
             const auto at = ids.find(std::string(part));
             if (at == ids.end()) continue;
             c.holder = at->second;
@@ -290,6 +312,8 @@ void moveModulators(Motion& m, const EventDef& d, const Program& p, const std::f
 void applyCurves(Motion& m, const Program& p) {
     std::fill(m.gains.begin(), m.gains.end(), Motion::Gain{});
     m.life = 1.0f;
+    if (p.sends) m.sends.assign(p.sends, 1.0f);
+    if (p.effects) m.effects.assign(p.effects, std::numeric_limits<float>::quiet_NaN());
     for (const Program::Curve& c : p.curves) {
         const float y = curveValue(c.def->points, c.modulator ? m.modulators[c.from].value : m.params[c.from]);
         Motion::Gain& g = m.gains[c.holder];
@@ -302,6 +326,8 @@ void applyCurves(Motion& m, const Program& p) {
         case Program::Target::Lowpass:
             if (y > 0.0f) g.lowpass = g.lowpass > 0.0f ? std::min(g.lowpass, y) : y;
             break;
+        case Program::Target::Send: m.sends[c.index] *= std::max(y, 0.0f); break;
+        case Program::Target::Effect: m.effects[c.index] = y; break;
         }
     }
 }

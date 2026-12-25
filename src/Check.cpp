@@ -1,5 +1,6 @@
 #include "mkaudio/Check.h"
 
+#include "EffectDefs.h"
 #include "EventItems.h"
 #include "EventText.h"
 #include "MiniaudioConfig.h"
@@ -10,6 +11,7 @@
 #include <cstdio>
 #include <map>
 #include <set>
+#include <span>
 #include <unordered_map>
 
 namespace mkaudio {
@@ -86,6 +88,13 @@ const char* issueText(Issue issue) {
     case Issue::ClipLoopRegion: return "all of the clip loops, its loop points are the wrong way round or outside of what plays: %s";
     case Issue::ClipLoopIgnored: return "loop points do nothing here, the clip doesn't loop or is streamed: %s";
     case Issue::BadColor: return "the color isn't RRGGBB: %s";
+    case Issue::SendLoop: return "a send leads back to its own bus and is left out: %s";
+    case Issue::UnknownEffect: return "there is no such effect, value or send: %s";
+    case Issue::EffectRange: return "outside of what the effect takes, the nearest value plays: %s";
+    case Issue::EffectCount: return "too many effects or sends, only the first %s play";
+    case Issue::HeavyEffect: return "every sound of this event has its own convolution, better send it to a bus that has one: %s";
+    case Issue::LongImpulse: return "the recording of a convolution is cut at 10 seconds: %s";
+    case Issue::HdrUnused: return "HDR does nothing useful here, no bus above the event has it or its window is under 6 dB: %s";
     case Issue::Memory: return "clips in memory are over the budget: %s";
     }
     return "%s";
@@ -126,8 +135,87 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
             if (at == b.name) add(Issue::DucksItself, false, "mixbus", b.name, *key);
         }
     }
-    for (const SnapshotDef& s : file.snapshots)
+    // Effects and sends of a bus or an event
+    const auto outside = [](const EffectKey& key, float value) { return !(value >= key.min && value <= key.max); };
+    const auto mixing = [&](const char* kind, const std::string& name, const std::vector<EffectDef>& effects, const std::vector<SendDef>& sends, uint32_t most,
+                            uint32_t mostSends) {
+        for (const EffectDef& e : effects) {
+            const std::span<const EffectKey> keys = effectKeys(e.kind);
+            if (keys.empty()) add(Issue::UnknownEffect, true, kind, name, e.id);
+            for (size_t i = 0; i < keys.size(); ++i)
+                if (outside(keys[i], e.values[i])) add(Issue::EffectRange, false, kind, name, e.id + '.' + keys[i].name + text(" %g", static_cast<double>(e.values[i])));
+            if (e.kind == EffectKind::Compressor) bus(kind, name, e.sidechain);
+            if (e.kind != EffectKind::Convolution) continue;
+            clips(kind, name, {e.ir});
+            if (const double seconds = e.ir.file.empty() ? 0.0 : info(e.ir.file).seconds; seconds > static_cast<double>(kMaxImpulse))
+                add(Issue::LongImpulse, false, kind, name, e.ir.name + text(" (%.1f s)", seconds));
+        }
+        for (const SendDef& s : sends) {
+            bus(kind, name, s.bus);
+            if (!(s.amount >= 0.0f && s.amount <= kMaxSend)) add(Issue::EffectRange, false, kind, name, "send." + s.bus + text(" %g", static_cast<double>(s.amount)));
+        }
+        if (effects.size() > most) add(Issue::EffectCount, false, kind, name, std::to_string(most));
+        if (sends.size() > mostSends) add(Issue::EffectCount, false, kind, name, std::to_string(mostSends));
+    };
+    {
+        std::map<std::string, uint32_t> number{{"master", 0}};
+        for (const auto& [name, parent] : parents) number.emplace(name, static_cast<uint32_t>(number.size()));
+        std::vector<uint32_t> above(number.size(), 0);
+        for (const auto& [name, parent] : parents)
+            if (const auto at = number.find(parent); at != number.end()) above[number[name]] = at->second;
+        std::vector<std::pair<uint32_t, uint32_t>> sends;
+        std::vector<std::string> names;
+        for (const BusDef& b : file.buses)
+            for (size_t i = 0; i < b.sends.size() && i < kMaxBusSends; ++i)
+                if (const auto at = number.find(b.sends[i].bus); at != number.end()) {
+                    sends.push_back({number[b.name], at->second});
+                    names.push_back(b.name);
+                }
+        const std::vector<bool> plays = sendsThatPlay(above, sends);
+        size_t at = 0;
+        for (const BusDef& b : file.buses) {
+            mixing("mixbus", b.name, b.effects, b.sends, kMaxBusEffects, kMaxBusSends);
+            for (; at < sends.size() && names[at] == b.name; ++at)
+                if (!plays[at])
+                    for (const auto& [name, i] : number)
+                        if (i == sends[at].second) add(Issue::SendLoop, true, "mixbus", b.name, name);
+            if (b.hdrWindow > 0.0f && b.hdrWindow < 6.0f) add(Issue::HdrUnused, false, "mixbus", b.name, text("%g dB", static_cast<double>(b.hdrWindow)));
+        }
+    }
+    const auto busDef = [&](const std::string& name) -> const BusDef* {
+        for (const BusDef& b : file.buses)
+            if (b.name == name) return &b;
+        return nullptr;
+    };
+    // "<effect>.<key>", "<effect>.on" or "send.<bus>" of a list of effects and sends. key: null for the ones without a range of their own
+    const auto named = [](const std::vector<EffectDef>& effects, const std::vector<SendDef>& sends, const std::string& what, const EffectKey*& key) {
+        const auto [part, value] = splitTarget(what);
+        key = nullptr;
+        if (value.starts_with("send.")) return std::any_of(sends.begin(), sends.end(), [bus = value.substr(5)](const SendDef& s) { return s.bus == bus; });
+        for (const EffectDef& e : effects) {
+            if (e.id != part) continue;
+            const uint32_t i = effectKeyNamed(e.kind, value);
+            if (i != kNoKey) key = &effectKeys(e.kind)[i];
+            return key || value == "on";
+        }
+        return false;
+    };
+    for (const SnapshotDef& s : file.snapshots) {
         for (const SnapshotBus& b : s.buses) bus("snapshot", s.name, b.bus);
+        for (const SnapshotSet& set : s.sets) {
+            bus("snapshot", s.name, set.bus);
+            const std::string what = set.bus + ' ' + set.what;
+            const EffectKey* key = nullptr;
+            if (const BusKey* own = busKeyNamed(set.what)) key = &own->key;
+            else if (const BusDef* b = busDef(set.bus); !b || !named(b->effects, b->sends, set.what, key)) {
+                add(Issue::UnknownEffect, true, "snapshot", s.name, what);
+                continue;
+            }
+            const bool send = set.what.starts_with("send."); // the rest without a key is "on"
+            if (key ? outside(*key, set.value) : !(set.value >= 0.0f && set.value <= (send ? kMaxSend : 1.0f)))
+                add(Issue::EffectRange, false, "snapshot", s.name, what + text(" %g", static_cast<double>(set.value)));
+        }
+    }
 
     for (const MusicDef& m : file.music) {
         clips("music", m.name, m.stems);
@@ -168,6 +256,20 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
         clips("event", e.name, all);
         bus("event", e.name, e.bus);
         base("event", e);
+        mixing("event", e.name, e.effects, e.sends, kMaxEventEffects, kMaxEventSends);
+        for (const EffectDef& effect : e.effects)
+            if (effect.kind == EffectKind::Convolution) add(Issue::HeavyEffect, false, "event", e.name, effect.id);
+        if (e.loudness != 0.0f) {
+            bool hdr = false;
+            std::string at = e.bus.empty() ? "sfx" : e.bus;
+            for (size_t i = 0; i <= parents.size() + 1; ++i) {
+                if (const BusDef* b = busDef(at)) hdr = hdr || b->hdrWindow > 0.0f;
+                const auto up = parents.find(at);
+                if (at == "master") break;
+                at = up == parents.end() ? "master" : up->second;
+            }
+            if (!hdr) add(Issue::HdrUnused, false, "event", e.name, "loudness");
+        }
 
         const auto weighted = [](const std::vector<float>& weights) { return std::any_of(weights.begin(), weights.end(), [](float w) { return w != 1.0f; }); };
         std::unordered_map<std::string, size_t> ids; // parts by name
@@ -249,7 +351,10 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
             const bool modulator = std::any_of(e.modulators.begin(), e.modulators.end(), [&](const ModulatorDef& m) { return m.name == c.from; });
             if (!modulator && paramNamed(e, c.from) == kMissing) add(Issue::UnknownSource, false, "event", e.name, c.from);
             const auto [part, value] = splitTarget(c.target);
-            if ((value != "volume" && value != "pitch" && value != "lowpass") || (part.data() && !ids.count(std::string(part))))
+            const bool effect = part.data() && std::any_of(e.effects.begin(), e.effects.end(), [p = part](const EffectDef& d) { return d.id == p; });
+            if (const EffectKey* key = nullptr; effect || value.starts_with("send.")) {
+                if (!named(e.effects, e.sends, c.target, key)) add(Issue::UnknownEffect, true, "event", e.name, c.target);
+            } else if ((value != "volume" && value != "pitch" && value != "lowpass") || (part.data() && !ids.count(std::string(part))))
                 add(Issue::UnknownTarget, false, "event", e.name, c.target);
             for (size_t i = 1; i < c.points.size(); ++i)
                 if (c.points[i].x < c.points[i - 1].x) {
@@ -286,10 +391,7 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
         add(Issue::Memory, true, "", "", text("%.1f MB of %.1f MB", static_cast<double>(bytes) / 1048576.0, static_cast<double>(options.maxClipBytes) / 1048576.0));
 
     std::set<std::string> used;
-    for (const std::vector<EventDef>* defs : {&file.presets, &file.events}) // a clip only a preset names is used too: without the file the preset breaks
-        for (const EventDef& e : *defs) forEachClip(e, [&](const ClipRef& c) { used.insert(c.name); });
-    for (const MusicDef& m : file.music)
-        for (const ClipRef& c : m.stems) used.insert(c.name);
+    forEachFile(file, [&](const ClipRef& c) { used.insert(c.name); }); // a clip only a preset names is used too: without the file the preset breaks
     for (const std::string& f : options.audioFiles)
         if (!used.count(f)) add(Issue::UnusedClip, false, "clip", f);
     return out;

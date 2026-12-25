@@ -1,19 +1,22 @@
 #pragma once
 
 // The mixer's insides, shared by Mixer.cpp (public functions, clips, banks, dialogue lines), MixerVoices.cpp, MixerParts.cpp, MixerBuses.cpp
-// MixerMusic.cpp, MixerTools.cpp and Timeline.cpp
+// MixerMusic.cpp, MixerTools.cpp, MixerSends.cpp, MixerSnapshots.cpp, Hdr.cpp and Timeline.cpp
 #include "mkaudio/Mixer.h"
 
 #include "BusEffects.h"
+#include "Effects.h"
 #include "Lowpass.h"
 #include "MiniaudioConfig.h"
 #include "Program.h"
 #include "Slice.h"
+#include "Tap.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <memory>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -32,6 +35,8 @@ constexpr float kTeleport = 150.0f;      // m/s: a faster move is a jump, not a 
 constexpr double kOpenAhead = 0.2;       // seconds before its time a clip of a timeline is opened
 constexpr uint32_t kMaxPicks = 1024;     // clips one round of a timeline has in all
 constexpr int64_t kForever = INT64_MAX;  // engine frame that never comes
+constexpr size_t kMaxTails = 32;         // sounds that ended and whose effects still ring
+constexpr double kTailSeconds = 10.0;    // the longest of them
 constexpr double kLookahead = 0.05;      // seconds ahead music/stinger times are scheduled (the audio thread mixes in chunks)
 
 using FileBytes = std::shared_ptr<const std::vector<uint8_t>>;
@@ -104,7 +109,7 @@ struct SpectrumTap {
     }
 };
 
-// Node after each bus: equalizer → lowpass (snapshots) → compressor → echo → reverb → limiter (each on buses that have it) → peak meter,
+// Node after each bus: equalizer → lowpass (snapshots) → compressor → echo → reverb → chain (BusDef::effects) → limiter (each on buses that have it) → peak meter,
 // loudness (master).
 // The main thread writes the atomics, the audio thread keeps the rest
 struct FxNode {
@@ -127,6 +132,7 @@ struct FxNode {
     std::atomic<float> loudest{-1.0f};       // highest level since the main thread took it (-1: nothing mixed since then)
     std::atomic<bool> echoOn{false};
     std::atomic<float> echo[3] = {};         // time, feedback, mix
+    std::atomic<Chain*> chain{nullptr};      // Bus::chain. One that was taken away is kept until the audio thread is through with it (Impl::retired)
     std::atomic<SpectrumTap*> spectrum{nullptr}; // the mixer owns it until shutdown
     uint32_t rate = 48000;
     // audio thread only
@@ -151,6 +157,13 @@ struct Bus {
     std::string name;
     ma_sound_group group;
     FxNode fx;
+    BusDef def;          // as given, with what setEffect changed since
+    BusDef now;          // its numbers with the snapshots
+    std::unique_ptr<Chain> chain; // def.effects
+    std::vector<ma_node*> to;     // where it goes: its parent, then the sends that play
+    std::unique_ptr<Tap> tap;     // only with sends
+    std::vector<uint32_t> sendOut; // by def.sends: its output of the tap, 0 = it doesn't play
+    float top = 0.0f;    // HDR: dB of the loudest sound
     float volume = 1.0f; // player volume
     float mix = 1.0f;    // mix volume (BusDef)
     uint32_t parent = 0; // master (0) is its own parent
@@ -167,7 +180,32 @@ struct Bus {
 struct SnapshotState {
     SnapshotDef def;
     bool on = false;
-    float weight = 0.0f;
+    float weight = 0.0f; // of the fade
+    float intensity = 1.0f, amount = 1.0f; // setSnapshotIntensity, and where it is on its way there
+    std::vector<uint32_t> targets; // by def.sets: which of Impl::setTargets (kMissing: there is none)
+    float strength() const { return weight * amount; }
+};
+
+// Something snapshots set on a bus
+struct SetTarget {
+    enum class Kind : uint8_t { Number, Effect, On, Send };
+    Kind kind = Kind::Number;
+    uint32_t bus = 0;
+    const BusKey* number = nullptr;
+    uint32_t index = 0; // of BusDef::effects or sends
+    uint32_t key = 0;   // of effectKeys
+    bool operator==(const SetTarget&) const = default;
+};
+
+// What a playing sound of an event with effects or sends goes through on its way to the bus. It stays a while after the sound (MixerSends.cpp)
+struct Wire {
+    std::unique_ptr<Chain> chain; // the Tap goes first
+    Tap tap;
+    std::vector<ma_node*> to;       // the bus, then the sends
+    std::vector<EffectDef> effects; // what the chain was built of
+    uint64_t round = 0;  // TapGate::rounds when it was cut or stopped
+    double until = 0.0;  // a tail: it ends then at the latest
+    bool cut = false;    // a tail that goes silent now
 };
 
 struct MusicTrack {
@@ -205,6 +243,7 @@ struct EventInfo {
     EventDef def;
     std::vector<uint32_t> clips; // m->clips indices (kMissing for missing clips)
     uint32_t bus = 0;
+    std::vector<uint32_t> sendTo; // buses of def.sends
     double lastPlay = -1e9;
     History history;
     std::unique_ptr<Program> program; // only with parameters, modulators, curves or parts
@@ -271,6 +310,7 @@ struct Instance {
         float volumeRandom = 1.0f, pitchRandom = 1.0f; // of the clip and all it is in, for this play
         // of this update: what the curves, the parts it is in and their blends make of it
         float gain = 1.0f, reach = 1.0f, pitch = 1.0f, lowpass = 0.0f;
+        float inner = 1.0f; // gain without the curves on the volume of the event
         // With a timeline
         Part part = Part::Body;
         uint32_t track = 0;  // its number in EventDef::nodes + 1
@@ -326,6 +366,8 @@ struct Voice {
     Vec3 lastPosition, velocity; // m/s, eased (Doppler)
     std::unique_ptr<Instance> live; // the event has a Program
     float heard = 1.0f; // 0 while Mixer::setAudition silences it. It doesn't count as less audible
+    float hdr = 1.0f;   // gain by the HDR of its bus
+    std::unique_ptr<Wire> wire; // while it is mixed, only with effects or sends. The gain of the whole sound is on it then, not on the layers
 };
 
 // A dialogue line that waits for its turn
@@ -412,6 +454,15 @@ struct Mixer::Impl {
     std::vector<Subtitle> subtitles;
     Vec3 listener, listenerForward{0.0f, 0.0f, 1.0f};
     std::vector<SnapshotState> snapshots;
+    std::vector<SetTarget> setTargets; // each thing once
+    bool setsWritten = false; // a snapshot moved some of them
+    bool snapshotsGiven = false;
+    std::string output; // Mixer::setOutput
+    TapGate gate;
+    std::vector<std::unique_ptr<Wire>> tails, resting; // still ringing, and ready to be used again
+    std::vector<std::pair<uint64_t, std::unique_ptr<Chain>>> retired; // chains of buses, and the round they were taken away in
+    std::unordered_map<std::string, std::shared_ptr<const Impulse>> impulses; // by file. Null: it can't be read
+    bool hdrOn = false; // a bus has a window
     std::vector<MusicDef> music;
     std::vector<std::unique_ptr<MusicTrack>> tracks; // in start order (the last one not stopping is the current track)
     ReverbParams reverbFrom, reverbNow, reverbTarget;
@@ -431,6 +482,7 @@ struct Mixer::Impl {
     std::unique_ptr<SpectrumTap> tap; // from the first setSpectrum on
 
     void log(LogLevel level, const std::string& text) const;
+    void tell(std::string text); // a warning, only the first time
 
     void cull(const std::string& event, const char* reason);
 
@@ -438,6 +490,23 @@ struct Mixer::Impl {
     uint32_t bus(std::string_view name);
     void applyBusVolume(Bus& b) { ma_sound_group_set_volume(&b.group, b.volume * b.mix * b.duck * b.snapshot); }
     void setBuses(const std::vector<BusDef>& given);
+    void applyNumbers(Bus& b); // Bus::now to its effects
+    void setEffects(Bus& b, const std::vector<EffectDef>& effects); // before Bus::def takes them
+    void route(const std::vector<uint32_t>& parents, const std::vector<uint32_t>& order); // attaches the buses to their parents and sends
+
+    // ---------------------------------------------------------------- Sends and effects of a sound (MixerSends.cpp)
+    ChainNeeds needs(const Bus* own); // own: the bus the chain is on
+    std::shared_ptr<const Impulse> impulse(const std::string& file);
+    void freeImpulses(); // those no definition uses
+    void reloadImpulse(const std::string& file);
+    void openWire(Voice& v); // if its event asks for one
+    void turnWire(Voice& v); // gains and curves of this update
+    void dropWire(std::unique_ptr<Wire> wire); // no sound goes in any more: what is in it rings on
+    void rest(std::unique_ptr<Wire> wire);
+    void rewire(Voice& v, bool anew); // the event was redefined, or (anew) its impulse is another
+    void cutTail(Wire& w);
+    void runTails();
+    ma_node* wayOut(const Voice& v) const { return v.wire ? static_cast<ma_node*>(&v.wire->tap.base) : &buses[events[v.event].bus]->group; }
 
     // ---------------------------------------------------------------- Events/clips
     uint32_t clip(const std::string& file, bool stream);
@@ -489,6 +558,7 @@ struct Mixer::Impl {
     void setLayer(Layer& l, const Voice& v, float volume, float pitch, float cutoff);
     // Puts parameters/position/fades into the real voice
     void apply(Voice& v);
+    float wideGain(const Voice& v) const; // of a sound with a Wire: what turns all of it
     float estimate(Voice& v) const; // volume × distance attenuation (virtual voice/limit decisions)
     bool finished(const Voice& v) const;
     void keepPlace(Voice& v); // before it goes virtual: where its clips are
@@ -582,6 +652,13 @@ struct Mixer::Impl {
 
     // ---------------------------------------------------------------- Mix: snapshots, ducking, reverb
     void updateMix(double dt);
+    void setSnapshots(std::vector<SnapshotDef> defs);
+    void chooseOutput(); // turns the preset called `output` on, the others off
+    void findTargets(); // after snapshots or buses changed
+    void writeSets();
+    void setTarget(const SetTarget& target, float value);
+    void setEffect(std::string_view bus, std::string_view effect, std::string_view key, float value);
+    void moveHdr(const std::vector<uint32_t>& active, double dt); // Hdr.cpp
 
     // ---------------------------------------------------------------- For tools (MixerTools.cpp)
     bool silences() const { return !muteEvents.empty() || !soloEvents.empty() || !muteBuses.empty() || !soloBuses.empty(); }

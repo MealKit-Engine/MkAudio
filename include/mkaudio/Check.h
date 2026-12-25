@@ -52,10 +52,18 @@ enum class Issue : uint8_t {
     ClipLoopRegion,  // loopTo isn't after loopFrom, or they are outside of what plays of the clip: all of it loops
     ClipLoopIgnored, // loop points of a clip that doesn't loop, or that is streamed
     BadColor,        // color isn't RRGGBB
+    SendLoop,        // a send that leads back to its bus, through sends and parents: it is left out. Or one of master
+    UnknownEffect,   // a kind that isn't there, or a snapshot or curve names an effect, key or send that isn't
+    EffectRange,     // a value outside of what the effect takes
+    EffectCount,     // more effects or sends than play (kMaxBusEffects ...)
+    HeavyEffect,     // convolution on an event: every sound that plays has its own
+    LongImpulse,     // the recording of a convolution is cut at kMaxImpulse
+    HdrUnused,       // loudness without HDR above the event, or a window too small to hear anything in
     Memory,          // all clips together are over the budget (stays the last one)
 };
 inline constexpr uint32_t kMaxNesting = 8; // groups and tracks inside each other
 inline constexpr float kLfoLimit = 20.0f;  // Hz: values move once per update of the game
+inline constexpr float kMaxImpulse = 10.0f; // seconds
 // English text with one %s for Problem::detail
 const char* issueText(Issue issue);
 

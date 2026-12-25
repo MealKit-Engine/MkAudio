@@ -28,8 +28,8 @@ public:
     bool read(const EventLine& line); // the other lines, in file order. false: not a part line
 
 private:
-    enum class Kind : uint8_t { Param, Modulator, Curve, Node, Marker };
-    static constexpr size_t kKinds = 5;
+    enum class Kind : uint8_t { Param, Modulator, Curve, Node, Marker, Effect, Send };
+    static constexpr size_t kKinds = 7;
     struct Slot {
         Kind kind;
         size_t index;
@@ -54,7 +54,7 @@ bool hasItems(const EventDef& event);
 void applyItems(const EventDef& before, const EventDef* beforeBase, const EventDef& after, const EventDef* afterBase, EventDef& target, const EventDef* targetBase,
                 const std::function<void(const std::string& text)>& lost);
 
-// A curve's target: what of the sound it moves, and the part it is of (empty: the event). "send.<bus>" is one value, whatever dots the bus has
+// A curve's target: what of the sound it moves, and the part or effect it is of (empty: the event). "send.<bus>" is one value, whatever dots the bus has
 struct CurveTarget {
     std::string_view part, value;
 };

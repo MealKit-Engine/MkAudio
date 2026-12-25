@@ -4,7 +4,7 @@
 #   MKAUDIO_MINIAUDIO_DIR   folder containing miniaudio.h
 #   MKAUDIO_STB_DIR         folder containing stb_vorbis.c
 cmake_minimum_required(VERSION 3.25)
-project(mkaudio VERSION 0.11.0 LANGUAGES C CXX)
+project(mkaudio VERSION 0.12.0 LANGUAGES C CXX)
 
 if(NOT MKAUDIO_MINIAUDIO_DIR)
     set(MKAUDIO_MINIAUDIO_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/miniaudio)
@@ -35,6 +35,14 @@ add_library(mkaudio STATIC
     src/Fft.h
     src/Clips.cpp
     src/BusEffects.h
+    src/Effects.h
+    src/Effects.cpp # chains of effects in a free order
+    src/Convolver.h
+    src/Tap.h
+    src/Tap.cpp # the node sends and the effects of a sound go through
+    src/Hdr.cpp
+    src/MixerSends.cpp
+    src/MixerSnapshots.cpp
     src/Program.h
     src/Program.cpp
     src/Slice.h
@@ -48,6 +56,8 @@ add_library(mkaudio STATIC
     src/EventText.h
     src/EventItems.h
     src/EventItems.cpp
+    src/EffectDefs.h
+    src/EffectDefs.cpp # the table of effect values and their lines
     src/Capture.cpp
     src/MiniaudioConfig.h
     src/MiniaudioImpl.cpp)
@@ -57,7 +67,7 @@ target_compile_features(mkaudio PUBLIC cxx_std_20)
 target_compile_definitions(mkaudio PUBLIC MKAUDIO_VERSION="${PROJECT_VERSION}")
 if(MSVC)
     target_compile_options(mkaudio PRIVATE /permissive- /utf-8 /Zc:__cplusplus)
-    set_source_files_properties(src/Mixer.cpp src/MixerVoices.cpp src/MixerParts.cpp src/Timeline.cpp src/MixerBuses.cpp src/MixerMusic.cpp src/MixerTools.cpp src/Clips.cpp src/Program.cpp src/Slice.cpp src/Lowpass.cpp src/Events.cpp src/EventItems.cpp PROPERTIES COMPILE_OPTIONS "/W4")
+    set_source_files_properties(src/Mixer.cpp src/MixerVoices.cpp src/MixerParts.cpp src/Timeline.cpp src/MixerBuses.cpp src/MixerMusic.cpp src/MixerTools.cpp src/Clips.cpp src/Program.cpp src/Slice.cpp src/Lowpass.cpp src/Events.cpp src/EventItems.cpp src/EffectDefs.cpp src/Effects.cpp src/Tap.cpp src/Hdr.cpp src/MixerSends.cpp src/MixerSnapshots.cpp PROPERTIES COMPILE_OPTIONS "/W4")
     set_source_files_properties(src/MiniaudioImpl.cpp PROPERTIES COMPILE_OPTIONS "/W0") # external library implementation
 else()
     target_compile_options(mkaudio PRIVATE -Wall -Wextra)
@@ -73,8 +83,9 @@ endif()
 
 if(MKAUDIO_BUILD_TESTS)
     enable_testing()
-    add_executable(mkaudio_tests tests/MixerTests.cpp tests/FormatTests.cpp tests/ParamTests.cpp tests/StructureTests.cpp tests/WorkflowTests.cpp tests/EditTests.cpp tests/ToolStateTests.cpp tests/Format2Golden.h tests/TestKit.h)
+    add_executable(mkaudio_tests tests/MixerTests.cpp tests/FormatTests.cpp tests/ParamTests.cpp tests/StructureTests.cpp tests/WorkflowTests.cpp tests/EditTests.cpp tests/TapTests.cpp tests/EffectTests.cpp tests/MixingTests.cpp tests/ToolStateTests.cpp tests/Format2Golden.h tests/TestKit.h)
     target_link_libraries(mkaudio_tests PRIVATE mkaudio)
+    target_include_directories(mkaudio_tests SYSTEM PRIVATE ${MKAUDIO_MINIAUDIO_DIR} ${MKAUDIO_STB_DIR}) # TapTests.cpp and MixingTests.cpp look inside
     target_compile_definitions(mkaudio_tests PRIVATE MKAUDIO_TESTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests")
     if(MSVC)
         target_compile_options(mkaudio_tests PRIVATE /W4 /permissive- /utf-8)

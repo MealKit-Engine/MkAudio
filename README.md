@@ -22,6 +22,8 @@ The runtime (`mkaudio::Mixer`, built on [miniaudio](https://github.com/mackron/m
 - random volume and pitch, parameter curves for volume, pitch and low-pass
 - 3D position with three falloff shapes and Doppler, buses with volume and peak meters
 - bus effects: high-pass and 3-band EQ, compressor (also driven by another bus: a sidechain), echo, reverb, limiter
+- 13 kinds of effects in any order on buses and on single events (distortion, chorus, flanger, pitch, tremolo, radio, convolution with a recording of a room, ...), and sends to other buses
+- HDR: a loud sound pushes the quiet ones down instead of clipping
 - instance limits with stealing (oldest, quietest, none), cooldowns, same-frame grouping
 - voice management: a cap on mixed voices, inaudible loops become virtual and resume in place
 - subtitles for sounds that carry a caption key
@@ -29,7 +31,7 @@ The runtime (`mkaudio::Mixer`, built on [miniaudio](https://github.com/mackron/m
 - clip banks: events with `bank forest` have their clips in memory only between `loadBank("forest")` and `unloadBank("forest")`; `Desc::clipBudgetBytes` logs a warning when the clips in memory pass it
 - occlusion: the game reports how blocked each 3D voice is (`emitters()` → its own rays → `setOcclusion()`), the voice gets quieter and muffled
 - reverb (Freeverb) on buses that ask for it, moving smoothly to new values (`setReverb`, e.g. from reverb zones)
-- ducking (a bus goes down while another one sounds) and snapshots (sets of bus volume/low-pass, faded in and out: `setSnapshot("pause", true)`)
+- ducking (a bus goes down while another one sounds) and snapshots (bus volumes, low-pass and effect values, faded in and out by priority and intensity: `setSnapshot("pause", true)`), output presets for headphones, TV or night (`setOutput`)
 - interactive music: tracks with BPM and time signature switch on the next beat or bar, scheduled to the PCM frame, with a crossfade;
   a loop region, so an intro plays once; stems that come in one by one along a parameter (`setGlobalParam("tension", x)`), stingers on the next beat/bar
 
@@ -157,21 +159,105 @@ An event without parts and parameters runs exactly as before: it gets nothing ex
 
 Files without any of this are still written as format 2, byte for byte as before, so older versions read them. A version before 0.8 reads a format 3 file too, but only warns and leaves out what it doesn't know. `mkaudio/Events.h` has the whole format, and `changePreset`, `setBase`, `applyChange` (one edit for several events), `expandClips` and `forEachClip` for tools.
 
+### Mixing: effects, sends, HDR, snapshots (format 3)
+
+```text
+mixbus hall                      # a return is a bus like any other
+effect verb convolution
+verb.ir sounds/ir/church.wav
+verb.dry 0
+
+mixbus weapons
+parent sfx
+send hall 0.25
+effect glue compressor
+glue.threshold -20
+effect grit distortion
+grit.drive 6
+
+event radio_call
+clips sounds/call.wav
+effect phone radio
+phone.mix 0.9
+send hall 0.1
+parameter far
+curve far send.hall 0:0 1:1
+curve far phone.noise 0:0 1:0.3
+
+snapshot underwater
+priority 10
+volume music 0.4
+set weapons grit.drive 0
+set weapons send.hall 0.8
+set sfx eqHigh -12
+
+snapshot night
+output true
+set master night.on true
+```
+
+| Line | Where | Meaning |
+|---|---|---|
+| `effect ID KIND` | mixbus, event, preset | the order of the lines is the order the sound goes through. The first 8 of a bus and 4 of an event play |
+| `ID.key VALUE` | the same | a value of it, from the table below. `ID.on false`: bypassed |
+| `send BUS AMOUNT` | the same | a copy to another bus, 0 to 4, after effects and volume. 8 per bus, 4 per event; the last line of a bus counts |
+| `priority N`, `output true`, `set BUS WHAT VALUE` | snapshot | WHAT: `ID.key`, `ID.on`, `send.BUS`, or a number of the bus itself (`eqHigh`, `compThreshold`, `ceiling`, `duckVolume`, ...) |
+| `loudness DB` | event, preset | how loud it is in the world, for HDR (0) |
+| `hdrWindow DB`, `hdrRelease SECONDS` | mixbus | HDR (0 = off, 0.5) |
+
+| Kind | Keys: default (range) |
+|---|---|
+| `eq` | `highpass` 0 Hz (0 = off, to 20000), `eqLow` `eqMid` `eqHigh` 0 dB (±24), `eqLowHz` 200, `eqMidHz` 1000, `eqHighHz` 5000 (20 to 20000) |
+| `compressor` | `threshold` -18 dB (-80 to 0), `ratio` 4 (1 to 50), `attack` 0.01 s (0 to 1), `release` 0.2 s (0 to 5), `makeup` 0 dB (±24), `sidechain BUS` (empty: its own sound) |
+| `echo` | `time` 0.3 s (0.001 to 2), `feedback` 0.35 (0 to 0.95), `mix` 0.3 (0 to 1) |
+| `reverb` | `room` `damp` 0.5, `width` 1, `wet` 0.3, `dry` 1 (0 to 1) |
+| `limiter` | `ceiling` -1 dB (-60 to 0). The sound comes 5 ms later |
+| `distortion` | `drive` 12 dB (0 to 60), `tone` 8000 Hz (100 to 20000 = off), `mix` 1 (0 to 1) |
+| `chorus` | `rate` 0.8 Hz (0.01 to 20), `depth` 6 ms (0 to 30), `mix` 0.5 (0 to 1) |
+| `flanger` | `rate` 0.3 Hz (0.01 to 20), `depth` 3 ms (0 to 10), `feedback` 0.5 (±0.95), `mix` 0.5 (0 to 1) |
+| `pitch` | `semitones` 0 (±24), `mix` 1 (0 to 1). The sound comes about 25 ms later |
+| `tremolo` | `rate` 5 Hz (0.01 to 40), `depth` 0.5 (0 to 1) |
+| `radio` | `low` 300 Hz (20 to 5000), `high` 3400 Hz (200 to 20000), `drive` 12 dB (0 to 60), `noise` 0.02, `mix` 1 (0 to 1) |
+| `convolution` | `ir FILE`, `wet` 0.3, `dry` 1 (0 to 1), `gain` 0 dB (±24). Recordings are brought to one loudness, only 10 s of them count, and the wet sound comes 512 frames (about 11 ms) later |
+| `stereo` | `width` 1 (0 = mono, to 2), `cross` 0 (0 to 1: each ear hears some of the other side, for headphones) |
+
+`mkaudio::effectKeys(kind)` and `busKeys()` are these tables in code. A value outside its range plays as the nearest one.
+
+- **On a bus** the effects come after the older ones it has at a fixed place (`eqLow`, `compressor`, `echoTime`, `reverb`) and before its `limiter`. The bus volume and what `setBusVolume` leaves go in. Values move within about 20 ms, and turning an effect on or off fades over 10 ms.
+- **On an event** every sound has effects of its own; its volume and distance come after them. When the sound ends `playing` is false at once, but its effects ring on until they are quiet, 10 s at most, and 32 sounds at a time. A `convolution` belongs on a bus: on an event each sound works out its own.
+- **Sends** lead to a bus, which can have effects, a parent and sends again. One that would lead back to its own bus, through sends and parents, is left out with a warning (the earlier line of the file wins), and so is one of `master`. Each bus on the way takes one frame, so a copy that goes through one more bus than the dry sound comes one frame later.
+- **Curves** of an event can turn `send.BUS` (times the amount) and `ID.key` (the value itself).
+- **HDR**: the loudest sound on a bus with `hdrWindow` plays at full level, the others as many dB under it as they are quieter in the world, and what is more than the window under it isn't heard and frees its voice. Its loudness is `loudness` plus what volume and distance make of it, so a far explosion can still be the loudest. With a window of 30, a gun (0) under an explosion (20) plays at -20 dB, a step (-20) is gone, and both come back within `hdrRelease`. Alone, the step plays at -20 dB. It counts for all buses inside; music takes no part (use `duckBy`).
+- **Snapshots** of one priority multiply their volumes as before. One of a higher priority covers the volume and low-pass that lower ones set on the same bus, as far as it is on. `set` values start at the file's value and go to the snapshot's, lower priorities first; frequencies, times and ratios move evenly in octaves. `set` can't turn on the older `echoTime` or `compressor` of a bus that the file has off; for `effect` lines `ID.on` does.
+- **Output presets** (`output true`) are for how the player listens. `setOutput` turns on one at a time and `setSnapshot` none. They come on top of all snapshots, whatever the priority.
+
+A project without these lines gets no node, buffer or extra work from them. A version before 0.12 warns about the lines and plays without.
+
+### API
+
 `mkaudio::loadEventFile` reads it (keys left out keep their defaults) and `saveEventFile` writes it back the same way.
 
 Clip files are opened from disk by default. When they live in a pack file or memory, set `Desc::readFile` (path → whole file bytes); the mixer reads clips, streamed music included, through it.
+
+Mixing from the game:
+
+- `setSnapshotIntensity("underwater", 0.5f)`: how much of a snapshot is heard, moving within its fade.
+- `setOutput("night")`: the output preset the player chose, `""` for none. Call it as often as you like: the same name does nothing, a name the file doesn't have (yet) is logged once and starts as soon as it is there, and it stays when definitions are read again.
+- `setEffect("weapons", "grit", "drive", 12.0f)`: a value of a bus's effect (or `"on"`), until the next `setBuses`. Snapshots go from there.
+- `buses()` has each bus's sends and effects as they are now with what compressors and limiters turn down, `snapshots()` intensity and priority, `hdr()` the loudest level of each HDR bus, and `voices()` what HDR does to a sound.
+- `stopAll()` also cuts what still rings.
 
 For tools, and none of it costs anything while it isn't used:
 
 - `Mixer::setAudition` mutes and solos events and buses. Silenced sounds go on unheard and come back where they would be.
 - `Mixer::setSpectrum("sfx")` and `spectrum(bands, db)` give the spectrum of one bus, 20 Hz to 20 kHz.
-- `Mixer::reloadClip(file)` reads a clip again after its file changed; sounds and music go on at their place with the new one. While a program is still writing the file it returns false and the old one stays: try again later.
+- `Mixer::reloadClip(file)` reads a clip again after its file changed; sounds and music go on at their place with the new one, and convolutions take a new recording. While a program is still writing the file it returns false and the old one stays: try again later.
 - `Desc::streamFromMemory` lets streams play from the whole file in memory (`Stats::streamBytes`). Set it wherever files can change while they play: miniaudio crashes when a file it streams from the disk is written over in place. It sounds the same; a shipped game leaves it off.
 - `mkaudio/Clips.h`: `readWavMarks` reads the markers and the loop in a WAV, `groupClips` finds files that are one sound (`hit_1.wav` .. `hit_5.wav`).
 
 ## MkAudio (the authoring tool)
 
-`MkAudio` is the app sound designers use: a list of events, every setting of an event with distance graphs and curves to edit point by point (double-click adds, drag moves, right-click has the shapes), parameters and modulators with a graph that moves while the sound plays, clips picked from the project's `assets/`, buses with parents, mix volumes, reverb, ducking and live meters, music tracks (stems, tempo, transitions; preview with the stem parameter and stingers), snapshots (preview on/off) and a reverb preview, preview through the same runtime the game uses (a slider for each parameter, names for its states, distance and occlusion; a measured parameter can be overridden), undo, and a live connection to a running MealKit game or editor of the project (play the event in the game, see the game's voices, dialogue lines and buses; saving updates the game at once).
+`MkAudio` is the app sound designers use: a list of events, every setting of an event with distance graphs and curves to edit point by point (double-click adds, drag moves, right-click has the shapes), parameters and modulators with a graph that moves while the sound plays, clips picked from the project's `assets/`, buses with parents, mix volumes, reverb, ducking and live meters, music tracks (stems, tempo, transitions; preview with the stem parameter and stingers), snapshots and a reverb preview, preview through the same runtime the game uses (a slider for each parameter, names for its states, distance and occlusion; a measured parameter can be overridden), undo, and a live connection to a running MealKit game or editor of the project (play the event in the game, see the game's voices, dialogue lines and buses; saving updates the game at once).
 
 **Playing**: the Preview panel (and the Music tab, for a track) has play or pause, stop, loop and the time, under the waveform of what plays. A press on a waveform plays from that point, a drag moves through the sound, and the flag it leaves is where play starts the next time; stop goes back to the flag, a second stop to the beginning. Space plays or pauses, F5 plays from the start, Esc stops, L loops. The waveforms in a clip list play that file alone, without the event's volume, pitch or bus. "..." in the Preview panel has the rest: say the event as a dialogue line, play it in the game. The library side is `Mixer::pause`, `seek`, `playhead`, `playFile` and `playMusicFrom`.
 
@@ -196,6 +282,14 @@ Golden render tests: `MkAudio --golden --project <folder>` renders every event a
 **Clips, groups and tracks**: the Clips section of an event is a tree. Drag a row to reorder it, onto a group to put it in, or under **Start**, **Sustain** and **End**; Ctrl+click picks several, a right-click has the rest (group them, take a group apart, duplicate, play at the start or when the game stops it), Delete removes them. The button at the right end of a row opens its settings: container, "Don't repeat", the parameter a switch goes by and the value a part plays at, chance, weight, volume, pitch, trim, fades, loop. A plain clip becomes a part with its first setting, and the event sounds the same. In a preset's event a part of its own is bold, and so is each setting inside it.
 
 **The event list** has folders, tags and colors, kept in the events file: drag rows onto a folder, a right-click has the rest, and `tag:combat` in the search finds a tag. Ctrl and Shift click select several events: what you change in the Event panel then goes to all of them, and "(mixed)" marks a setting that differs. Mute and solo (row menu, and M and S in the Buses panel) are only for listening and never saved; the status bar says when they are on.
+
+**The mixer** (Buses panel) has a strip for each bus: its effects, its sends, level with peak, fader, mute and solo, and a yellow line for what compressors and limiters turn down. A bus stands after the one it goes into, buses others send to at the right, `master` last. **Faders | Table** switches to the list. A click on a name changes what the bus goes into. A click on an effect opens its values, its dot turns it off, and a drag moves it to another place or bus (Ctrl copies). **Built in** holds the effects every bus has at a fixed place; "Change to free order" there turns EQ, compressor and echo into effects you can move. **+ Send** gives a copy to another bus, or makes a new one with a reverb for it. A fader or knob drags up and down, Shift is finer, a double-click is 0 dB.
+
+**Effects and sends** of an event are a section of the Event panel, also of a preset and of several events at once. Curves can move their values and the sends. A convolution belongs on a bus: on an event every sound would calculate its own.
+
+**Snapshots** (Mix panel) hold a volume and low-pass per bus and any effect value, send or number of a bus, with a priority and an intensity to try. **Set from here** is the quick way: while it is on, the Buses panel has a colored frame, and what you move there goes into the snapshot instead of the bus. **Output** adds the presets a player can choose from (headphones, TV, night) as effects on `master` that are off until then. The Loudness panel turns the chosen one off while it shows.
+
+**HDR** is a switch in the "Built in" effects of a bus. Events under it get a **Loudness** in the Event panel: how loud they are in the world, with steps for a footstep, talking, a gun and an explosion. The strip then shows the window that is heard, with a line for each sound.
 
 **Hear edits before saving** (Live panel, on at first) sends unsaved edits, mute and solo to the running game while you drag. Nothing is written: the game goes back to its file when you turn it off or close MkAudio. A game with an older engine says so there and still updates when you save.
 

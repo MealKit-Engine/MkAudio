@@ -58,8 +58,12 @@
 // "marker ID SECONDS". IDs are letters, digits, _ and -, unique in the event ("send" is reserved). Keys are the field names of EventParts.h; "<id>.in <parent>" nests.
 // Headers are read before the lines that set their parts, wherever they stand in the block.
 // Objects of a preset are inherited by kind: "<id>.<key>" changes one in place, a header of a kind replaces all of that kind, and
-// "none parameters|modulators|curves|structure|markers" drops them. An own part wins over one of the preset with the same id. A list or text the preset has is emptied by its key alone ("clips").
+// "none parameters|modulators|curves|structure|markers|effects|sends" drops them. An own part wins over one of the preset with the same id. A list or text the preset has is emptied by its key alone ("clips").
 // A clip that loops can have a loop region: "<id>.loopFrom <seconds>" and "<id>.loopTo <seconds>".
+// Mixing, in a mixbus, event or preset: "send BUS AMOUNT", "effect ID KIND" (played in this order) and "<id>.<key> VALUE" with the keys of effectKeys,
+// "<id>.on false", "<id>.ir PATH" (convolution) and "<id>.sidechain BUS" (compressor). In an event they are parts like the others ("none effects", "none sends").
+// A mixbus has "hdrWindow DB" and "hdrRelease S", an event "loudness DB". A snapshot has "priority N", "output true" and "set BUS WHAT VALUE", where WHAT is
+// "<effect>.<key>", "send.<bus>" or a number key of the bus.
 // "folder weapons/guns", "tag loud combat" and "color e06c4a" sort the tool's list. The mixer doesn't read them, and a preset doesn't hand them on.
 // An event parameter (`param`) that is also declared takes its range from the declaration.
 //
@@ -99,7 +103,7 @@ uint32_t eventsFormatOf(const EventFile& file);
 bool loadEventFile(const std::string& path, EventFile& out, std::vector<ParseMessage>* messages = nullptr);
 bool saveEventFile(const std::string& path, const EventFile& file); // writes to a temp file in the same folder and swaps it in
 
-// Clip name (path written in the file) → file path to open. Returns an empty string if not found
+// Clip name (path written in the file) → file path to open. Returns an empty string if not found. Also stems and the recordings of convolutions
 void resolveClips(EventFile& file, const std::function<std::string(const std::string& name)>& resolve);
 
 const EventDef* findPreset(const EventFile& file, std::string_view name);
@@ -119,6 +123,12 @@ void applyChange(const EventFile& file, const EventDef& before, const EventDef& 
 // Every clip of an event: the plain list, clip parts and the lists of groups
 void forEachClip(EventDef& event, const std::function<void(ClipRef&)>& visit);
 void forEachClip(const EventDef& event, const std::function<void(const ClipRef&)>& visit);
+// The recordings of convolution effects, of an event or a bus (forEachClip doesn't visit them: they aren't played)
+void forEachImpulse(std::vector<EffectDef>& effects, const std::function<void(ClipRef&)>& visit);
+void forEachImpulse(const std::vector<EffectDef>& effects, const std::function<void(const ClipRef&)>& visit);
+// Every sound file the event file names: clips, stems and recordings of presets, events, buses and music
+void forEachFile(EventFile& file, const std::function<void(ClipRef&)>& visit);
+void forEachFile(const EventFile& file, const std::function<void(const ClipRef&)>& visit);
 // Turns the plain clip list of the event (or of the group `group`) into clip parts, which have settings of their own. Sounds the same
 void expandClips(EventDef& event, std::string_view group = {});
 // The way back, when no clip has more than a weight. false: nothing changed
@@ -157,5 +167,7 @@ const char* paramSourceName(ParamSource s);
 const char* modulatorName(ModulatorKind k);
 const char* lfoShapeName(LfoShape s);
 const char* partName(Part p);
+const char* effectName(EffectKind k); // "eq", "compressor" ...
+bool effectNamed(std::string_view name, EffectKind& out);
 
 } // namespace mkaudio

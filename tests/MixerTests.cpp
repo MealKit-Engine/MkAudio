@@ -1156,12 +1156,24 @@ void structureTests(); // StructureTests.cpp
 void workflowTests(); // WorkflowTests.cpp
 void editTests();     // EditTests.cpp
 void toolStateTests(); // ToolStateTests.cpp
+void tapTests();       // TapTests.cpp
+void effectTests();    // EffectTests.cpp
+void mixingTests();    // MixingTests.cpp
 int updateGolden();
 int updateWorkflowGolden();
+int updateMixingGolden();
 
-// --update-golden: records tests/golden/format3.golden and workflow.golden again (never format 2's, that is how existing projects sound)
+// --update-golden: records tests/golden/format3.golden, workflow.golden and mixing.golden again (never format 2's, that is how existing projects sound)
+// --mixing: only the tests of effects, sends and what comes with them
 int main(int argc, char** argv) {
-    if (argc > 1 && std::strcmp(argv[1], "--update-golden") == 0) return updateGolden() || updateWorkflowGolden() ? 1 : 0;
+    if (argc > 1 && std::strcmp(argv[1], "--update-golden") == 0) return updateGolden() || updateWorkflowGolden() || updateMixingGolden() ? 1 : 0;
+    tapTests();
+    effectTests();
+    mixingTests();
+    if (argc > 1 && std::strcmp(argv[1], "--mixing") == 0) {
+        std::printf("%s: %d check(s), %d failed\n", g_failed ? "FAIL" : "PASS", g_checks, g_failed);
+        return g_failed ? 1 : 0;
+    }
     formatTests();
     paramTests();
     structureTests();
