@@ -17,6 +17,7 @@ std::vector<EffectDef> thatPlay(const std::vector<EffectDef>& effects) {
 ChainNeeds Mixer::Impl::needs(const Bus* own) {
     ChainNeeds n;
     n.rate = ma_engine_get_sample_rate(&engine);
+    n.channels = ma_engine_get_channels(&engine);
     n.level = [this, own](const std::string& name) -> const std::atomic<float>* {
         const Bus& b = *buses[bus(name)];
         return &b == own ? nullptr : &b.fx.level;

@@ -26,7 +26,7 @@ struct Tap {
     std::atomic<float> want[1 + kMaxTapSends] = {}; // gains of the dry way and the sends. They move there within one chunk
     std::atomic<uint32_t> quiet{0};                 // frames since something louder than kTapQuiet came out
     std::atomic<bool> waits{false};                 // for the audio thread to start it
-    uint32_t outputs = 0;
+    uint32_t outputs = 0, channels = 2;
     bool made = false; // main thread
     // audio thread only
     float now[1 + kMaxTapSends] = {};

@@ -16,12 +16,12 @@
 
 namespace mkaudio {
 
-// One effect. Works on interleaved stereo in place
+// One effect. Works on interleaved samples in place, two channels or more (BusEffects.h)
 struct Effect {
     virtual ~Effect() = default;
-    virtual void process(float* stereo, uint32_t frames, const float* values) = 0; // values: in the order of effectKeys, within their ranges
-    virtual void clear() = 0;                                                     // as new: nothing of an old sound is left
-    virtual float gain() const { return 1.0f; }                                   // what a compressor or limiter did in the last call
+    virtual void process(float* samples, uint32_t frames, uint32_t channels, const float* values) = 0; // values: in the order of effectKeys, within their ranges
+    virtual void clear() = 0;                    // as new: nothing of an old sound is left
+    virtual float gain() const { return 1.0f; }  // what a compressor or limiter did in the last call
 };
 
 struct Chain {
@@ -39,13 +39,13 @@ struct Chain {
         bool used = false; // it has heard something since it was cleared
     };
     std::vector<std::unique_ptr<Slot>> slots;
-    uint32_t rate = 48000;
+    uint32_t rate = 48000, channels = 2;
     // audio thread only
     std::vector<float> dry; // as many frames as it takes at once
     bool fresh = true; // the first values are taken at once
 
-    void process(float* stereo, uint32_t frames);
-    void part(float* stereo, uint32_t frames);
+    void process(float* samples, uint32_t frames);
+    void part(float* samples, uint32_t frames);
     void clear();           // not while the audio thread uses it
     double ringing() const; // the longest delay in it, seconds: it isn't over before that long a silence
     Slot* find(std::string_view id) const;
@@ -53,6 +53,7 @@ struct Chain {
 
 struct ChainNeeds {
     uint32_t rate = 48000;
+    uint32_t channels = 2; // of the samples, 2 to 8
     uint32_t frames = 480; // most of one call of process
     std::function<const std::atomic<float>*(const std::string& bus)> level; // what a sidechain reads
     std::function<std::shared_ptr<const Impulse>(const ClipRef& ir)> impulse; // null: there is none, the effect stays silent

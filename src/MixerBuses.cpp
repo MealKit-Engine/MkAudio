@@ -22,7 +22,6 @@ void fxProcess(ma_node* node, const float** framesIn, ma_uint32* frameCountIn, f
     float* out = framesOut[0];
     if (input) std::copy(framesIn[0], framesIn[0] + frames * channels, out);
     else std::fill(out, out + frames * channels, 0.0f); // nothing connected (a reverb tail still rings)
-    const ma_uint32 used = std::min(channels, 2u);
 
     float eq[Equalizer::kValues];
     for (int i = 0; i < Equalizer::kValues; ++i) eq[i] = fx->eq[i].load(std::memory_order_relaxed);
@@ -46,7 +45,7 @@ void fxProcess(ma_node* node, const float** framesIn, ma_uint32* frameCountIn, f
     }
     if (lowpass)
         for (ma_uint32 f = 0; f < frames; ++f)
-            for (ma_uint32 c = 0; c < used; ++c) { // transposed direct form II
+            for (ma_uint32 c = 0; c < channels; ++c) { // transposed direct form II
                 float& x = out[f * channels + c];
                 const float y = fx->b0 * x + fx->z[c][0];
                 fx->z[c][0] = fx->b1 * x - fx->a1 * y + fx->z[c][1];
@@ -88,21 +87,18 @@ void fxProcess(ma_node* node, const float** framesIn, ma_uint32* frameCountIn, f
             const float w = startWet + (targetWet - startWet) * static_cast<float>(f + 1) / static_cast<float>(frames);
             const float wet1 = w * 3.0f * (width * 0.5f + 0.5f), wet2 = w * 3.0f * ((1.0f - width) * 0.5f);
             float* s = out + f * channels;
-            const float in = (s[0] + s[used - 1]) * 0.015f;
+            const float in = (channels == 2 ? s[0] + s[1] : allButLfe(s, channels)) * 0.015f;
             float lr[2];
             fx->verb.process(in, feedback, damp, lr);
-            if (used == 2) {
-                s[0] += lr[0] * wet1 + lr[1] * wet2;
-                s[1] += lr[1] * wet1 + lr[0] * wet2;
-            } else {
-                s[0] += (lr[0] + lr[1]) * 0.5f * (wet1 + wet2);
-            }
+            s[0] += lr[0] * wet1 + lr[1] * wet2;
+            s[1] += lr[1] * wet1 + lr[0] * wet2;
+            addAround(s, channels, lr[0] * wet1 + lr[1] * wet2, lr[1] * wet1 + lr[0] * wet2);
         }
         fx->currentWet = targetWet;
         if (targetWet == 0.0f) fx->verb.clear(); // finished fading out: an old tail doesn't come back next time
     }
 
-    if (Chain* const chain = fx->chain.load(); chain && channels == 2) chain->process(out, frames);
+    if (Chain* const chain = fx->chain.load(); chain) chain->process(out, frames);
 
     const bool limit = fx->limiterOn.load(std::memory_order_acquire);
     if (limit) {
@@ -229,7 +225,7 @@ void Mixer::Impl::setBuses(const std::vector<BusDef>& given) {
         if (d.reverb && !b.fx.verb.allocated) b.fx.verb.allocate(b.fx.rate); // before reverbOn (the audio thread reads it after)
         b.reverb = d.reverb;
         b.fx.reverbOn.store(d.reverb, std::memory_order_release);
-        if (d.limiter && b.fx.limiter.size == 0) b.fx.limiter.allocate(b.fx.rate); // before limiterOn, like the reverb
+        if (d.limiter && b.fx.limiter.size == 0) b.fx.limiter.allocate(b.fx.rate, ma_engine_get_channels(&engine)); // before limiterOn, like the reverb
         if (d.echoTime > 0.0f && b.fx.repeats.buffer.empty()) b.fx.repeats.allocate(b.fx.rate); // before echoOn
         applyNumbers(b);
         b.fx.limiterOn.store(d.limiter, std::memory_order_release);

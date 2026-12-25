@@ -21,7 +21,7 @@ class LoudnessMeter {
 public:
     explicit LoudnessMeter(uint32_t sampleRate = 48000) { reset(sampleRate); }
     void reset(uint32_t sampleRate);
-    // Interleaved samples (the first two channels count). Returns true when a 100 ms step ended, i.e. info() changed
+    // Interleaved samples. Above two channels the third is the middle, the fourth the LFE, which doesn't count, and the rest the surrounds (+1.5 dB). Returns true when a 100 ms step ended, i.e. info() changed
     bool process(const float* samples, uint64_t frames, uint32_t channels);
     LoudnessInfo info() const;
 
@@ -31,7 +31,7 @@ private:
     static constexpr int kTaps = 12;     // of each oversampling phase
     struct Biquad {
         double b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0;
-        double z[2][2] = {};
+        double z[8][2] = {};
         double run(double x, int channel);
     };
     void endStep();
@@ -46,7 +46,7 @@ private:
     uint32_t m_binCount[kBins] = {};
     double m_binEnergy[kBins] = {};
     float m_phase[3][kTaps] = {}; // the points between two samples
-    float m_history[2][kTaps] = {};
+    float m_history[8][kTaps] = {};
     int m_historyAt = 0;
     float m_peak = 0.0f;
 };

@@ -11,11 +11,17 @@
 
 namespace mkaudio {
 
+// The channels of a mix, in miniaudio's order: front left and right, middle, low effects (LFE), then the surrounds. Effects made for two ears work on the
+// front pair and let the rest pass
+constexpr uint32_t kMaxChannels = 8, kLfe = 3, kSurrounds = 4;
+
 // Two-pole filter (RBJ cookbook), transposed direct form II
 struct Biquad {
     float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f, a1 = 0.0f, a2 = 0.0f;
-    float z[2][2] = {};
-    void clear() { z[0][0] = z[0][1] = z[1][0] = z[1][1] = 0.0f; }
+    float z[kMaxChannels][2] = {};
+    void clear() {
+        for (auto& c : z) c[0] = c[1] = 0.0f;
+    }
     void set(double nb0, double nb1, double nb2, double na0, double na1, double na2) {
         b0 = static_cast<float>(nb0 / na0);
         b1 = static_cast<float>(nb1 / na0);
@@ -42,9 +48,8 @@ struct Biquad {
             (a + 1.0) + (a - 1.0) * c + k, sign * -2.0 * ((a - 1.0) + (a + 1.0) * c), (a + 1.0) + (a - 1.0) * c - k);
     }
     void process(float* samples, uint32_t frames, uint32_t channels) {
-        const uint32_t used = std::min(channels, 2u);
         for (uint32_t f = 0; f < frames; ++f)
-            for (uint32_t c = 0; c < used; ++c) {
+            for (uint32_t c = 0; c < channels; ++c) {
                 float& x = samples[f * channels + c];
                 const float y = b0 * x + z[c][0];
                 z[c][0] = b1 * x - a1 * y + z[c][1];
@@ -79,7 +84,7 @@ struct Equalizer {
     }
 };
 
-// Feed-forward compressor, both channels turned down together, with a 6 dB soft knee
+// Feed-forward compressor, all channels turned down together, with a 6 dB soft knee
 struct Compressor {
     float level = 0.0f;     // of the detector: the highest peak, falling over 10 ms so a low tone doesn't wobble
     float reduction = 0.0f; // dB now
@@ -87,7 +92,6 @@ struct Compressor {
     // key < 0: listens to the samples themselves; else the level of the sidechain bus. Returns the lowest gain used (without makeup)
     float process(float* samples, uint32_t frames, uint32_t channels, float key, float threshold, float ratio, float attack, float release, float makeup,
                   uint32_t rate) {
-        const uint32_t used = std::min(channels, 2u);
         const auto coefficient = [rate](float seconds) { return seconds > 0.0f ? 1.0f - std::exp(-1.0f / (seconds * static_cast<float>(rate))) : 1.0f; };
         const float up = coefficient(attack), down = coefficient(release), fall = 1.0f - coefficient(0.01f);
         const float slope = 1.0f - 1.0f / std::max(ratio, 1.0f), start = std::pow(10.0f, (threshold - 3.0f) / 20.0f);
@@ -96,7 +100,7 @@ struct Compressor {
             float* s = samples + f * channels;
             float peak = key;
             if (key < 0.0f)
-                for (uint32_t c = 0; c < used; ++c) peak = std::max(peak, std::fabs(s[c]));
+                for (uint32_t c = 0; c < channels; ++c) peak = std::max(peak, std::fabs(s[c]));
             level = std::max(peak, level * fall);
             float target = 0.0f;
             if (level > start) {
@@ -106,13 +110,13 @@ struct Compressor {
             reduction += (target - reduction) * (target > reduction ? up : down);
             most = std::max(most, reduction);
             const float gain = std::pow(10.0f, (makeup - reduction) / 20.0f);
-            for (uint32_t c = 0; c < used; ++c) s[c] *= gain;
+            for (uint32_t c = 0; c < channels; ++c) s[c] *= gain;
         }
         return std::pow(10.0f, -most / 20.0f);
     }
 };
 
-// Repeats that lose their highs a little each time
+// Repeats that lose their highs a little each time, on the front pair
 struct Echo {
     static constexpr float kMaxSeconds = 2.0f;
     std::vector<float> buffer; // stereo
@@ -140,7 +144,7 @@ struct Echo {
     }
 };
 
-// Freeverb (Jezar at Dreampoint, public domain): 8 parallel lowpass-feedback combs + 4 series allpasses per channel
+// Freeverb (Jezar at Dreampoint, public domain): 8 parallel lowpass-feedback combs + 4 series allpasses per ear
 struct Comb {
     std::vector<float> buf;
     size_t pos = 0;
@@ -195,6 +199,17 @@ struct Freeverb {
     }
 };
 
+// What a reverb hears of a frame with more than two channels, and its tail on the surrounds: 3 dB under the front. Nothing goes to the middle and the LFE
+inline float allButLfe(const float* s, uint32_t channels) {
+    float sum = 0.0f;
+    for (uint32_t c = 0; c < channels; ++c)
+        if (c != kLfe) sum += s[c];
+    return sum;
+}
+inline void addAround(float* s, uint32_t channels, float left, float right) {
+    for (uint32_t c = kSurrounds; c < channels; ++c) s[c] += 0.70710678f * (c % 2 == 0 ? left : right);
+}
+
 // Peak limiter that looks ahead: each sample gets the lowest gain any sample of the next kLimiterSeconds needs, averaged over the same
 // time. An average of gains that all fit a sample fits it too, so nothing passes the ceiling and the gain has no corners.
 constexpr double kLimiterSeconds = 0.005, kLimiterRelease = 0.1;
@@ -203,16 +218,16 @@ struct Limiter {
         uint64_t frame;
         float gain;
     };
-    std::vector<float> delay;  // stereo frames waiting
+    std::vector<float> delay;  // frames waiting
     std::vector<float> gains;  // the last gains, averaged
     std::vector<Need> needs;   // lowest gains of the window, rising (a ring)
     size_t size = 0, at = 0, head = 0, count = 0;
     uint64_t frame = 0;
     double sum = 0.0;
     float env = 1.0f, release = 0.0f;
-    void allocate(uint32_t rate) {
+    void allocate(uint32_t rate, uint32_t channels) { // process() takes as many
         size = std::max<size_t>(static_cast<size_t>(rate * kLimiterSeconds), 2);
-        delay.resize(size * 2);
+        delay.resize(size * channels);
         gains.resize(size);
         needs.resize(size + 1);
         release = 1.0f - static_cast<float>(std::exp(-1.0 / (kLimiterRelease * rate)));
@@ -228,12 +243,11 @@ struct Limiter {
     }
     // Limits in place and returns the lowest gain used
     float process(float* samples, uint32_t frames, uint32_t channels, float ceiling) {
-        const uint32_t used = std::min(channels, 2u);
         float lowest = 1.0f;
         for (uint32_t f = 0; f < frames; ++f) {
             float* s = samples + f * channels;
             float peak = 0.0f;
-            for (uint32_t c = 0; c < used; ++c) peak = std::max(peak, std::fabs(s[c]));
+            for (uint32_t c = 0; c < channels; ++c) peak = std::max(peak, std::fabs(s[c]));
             const float need = peak > ceiling ? ceiling / peak : 1.0f;
             while (count && needs[(head + count - 1) % needs.size()].gain >= need) --count;
             needs[(head + count++) % needs.size()] = {frame, need};
@@ -246,7 +260,7 @@ struct Limiter {
             env = hold < env ? hold : env + (hold - env) * release;
             sum += static_cast<double>(env) - gains[at];
             gains[at] = env;
-            for (uint32_t c = 0; c < used; ++c) delay[at * 2 + c] = s[c];
+            for (uint32_t c = 0; c < channels; ++c) delay[at * channels + c] = s[c];
             if (++at == size) {
                 at = 0;
                 sum = 0.0; // no rounding error piles up
@@ -254,7 +268,7 @@ struct Limiter {
             }
             const float gain = static_cast<float>(sum / static_cast<double>(size));
             lowest = std::min(lowest, gain);
-            for (uint32_t c = 0; c < used; ++c) s[c] = std::clamp(delay[at * 2 + c] * gain, -ceiling, ceiling); // the clamp only catches rounding
+            for (uint32_t c = 0; c < channels; ++c) s[c] = std::clamp(delay[at * channels + c] * gain, -ceiling, ceiling); // the clamp only catches rounding
         }
         return lowest;
     }

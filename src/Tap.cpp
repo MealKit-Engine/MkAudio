@@ -13,7 +13,7 @@ std::atomic<uint32_t> g_made{0};
 
 void tapProcess(ma_node* node, const float** in, ma_uint32* framesIn, float** out, ma_uint32* framesOut) {
     Tap& tap = *reinterpret_cast<Tap*>(node);
-    const ma_uint32 frames = std::min(*framesIn, *framesOut), samples = frames * 2;
+    const ma_uint32 frames = std::min(*framesIn, *framesOut), channels = tap.channels, samples = frames * channels;
     const float* from = in[0];
     if (Chain* const chain = tap.chain.load(std::memory_order_acquire)) {
         std::copy(from, from + samples, tap.work.begin());
@@ -36,8 +36,7 @@ void tapProcess(ma_node* node, const float** in, ma_uint32* framesIn, float** ou
             const float step = (want - was) / static_cast<float>(frames);
             for (ma_uint32 f = 0; f < frames; ++f) {
                 const float gain = f + 1 == frames ? want : was + step * static_cast<float>(f + 1);
-                to[f * 2] = from[f * 2] * gain;
-                to[f * 2 + 1] = from[f * 2 + 1] * gain;
+                for (ma_uint32 c = 0; c < channels; ++c) to[f * channels + c] = from[f * channels + c] * gain;
             }
         }
         for (ma_uint32 s = 0; s < samples; ++s) loudest = std::max(loudest, std::fabs(to[s]));
@@ -65,7 +64,7 @@ Tap::~Tap() {
 
 bool openTap(Tap& tap, ma_engine& engine, const std::vector<ma_node*>& to) {
     g_made.fetch_add(1, std::memory_order_relaxed);
-    const ma_uint32 channels = 2; // as Mixer::init asks for
+    const ma_uint32 channels = tap.channels = ma_engine_get_channels(&engine);
     ma_uint32 each[1 + kMaxTapSends];
     std::fill(std::begin(each), std::end(each), channels);
     tap.outputs = static_cast<uint32_t>(std::min<size_t>(to.size(), 1 + kMaxTapSends));
@@ -75,7 +74,7 @@ bool openTap(Tap& tap, ma_engine& engine, const std::vector<ma_node*>& to) {
     config.outputBusCount = tap.outputs;
     config.pInputChannels = &channels;
     config.pOutputChannels = each;
-    if (ma_engine_get_channels(&engine) != channels || ma_node_init(ma_engine_get_node_graph(&engine), &config, nullptr, &tap.base) != MA_SUCCESS) return false;
+    if (ma_node_init(ma_engine_get_node_graph(&engine), &config, nullptr, &tap.base) != MA_SUCCESS) return false;
     tap.made = true;
     tap.work.resize(static_cast<size_t>(tap.base.cachedDataCapInFramesPerBus) * channels);
     for (uint32_t i = 0; i < tap.outputs; ++i) ma_node_attach_output_bus(&tap.base, i, to[i], 0);

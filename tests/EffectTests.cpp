@@ -1,6 +1,7 @@
 // The effects themselves, without a mixer: chains (src/Effects.h) and the convolution (src/Convolver.h)
 #include "TestKit.h"
 
+#include "../src/BusEffects.h"
 #include "../src/EffectDefs.h"
 #include "../src/Effects.h"
 #include "../src/Fft.h"
@@ -337,6 +338,54 @@ void testConvolution() {
     std::printf("convolution with 2 s: %.3f ms for 512 frames (10.7 ms), at most %.3f\n", all / 400.0, worst);
 }
 
+// More than two channels: what is made for two ears works on the front pair as in stereo, the rest passes or gets the same as the front
+void testWide() {
+    const std::vector<float> in = noise(24000, 0.3f), around = noise(24000, 0.2f, 2);
+    const std::shared_ptr<const Impulse> click = impulseOf({1.0f, 0.0f, 0.5f});
+    for (int k = 0; k <= static_cast<int>(EffectKind::Stereo); ++k) {
+        const auto kind = static_cast<EffectKind>(k);
+        EffectDef e = effect(kind);
+        if (kind == EffectKind::Eq) e = effect(kind, {{"eqLow", 6.0f}});
+        if (kind == EffectKind::Pitch) e = effect(kind, {{"semitones", 5.0f}});
+        for (const uint32_t channels : {6u, 8u}) {
+            const auto run = [&](bool silent, bool same) { // what is around: nothing, the front again, or something else
+                ChainNeeds needs;
+                needs.rate = kRate;
+                needs.channels = channels;
+                needs.impulse = [&](const ClipRef&) { return click; };
+                const std::unique_ptr<Chain> chain = buildChain({e}, 1, needs);
+                std::vector<float> wide(in.size() / 2 * channels);
+                for (size_t f = 0; f < in.size() / 2; ++f)
+                    for (size_t c = 0; c < channels; ++c) wide[f * channels + c] = c < 2 ? in[f * 2 + c] : silent ? 0.0f : same ? in[f * 2 + c % 2] : around[f * 2 + c % 2];
+                for (uint32_t f = 0; f < 24000; f += 480) chain->process(wide.data() + static_cast<size_t>(f) * channels, 480);
+                return wide;
+            };
+            const std::vector<float> stereo = through(*chainOf({e}, click), in), alone = run(true, false), full = run(false, true), other = run(false, false);
+            const bool all = kind == EffectKind::Eq || kind == EffectKind::Compressor || kind == EffectKind::Limiter || kind == EffectKind::Distortion || kind == EffectKind::Tremolo;
+            bool front = true, rest = true, finite = true;
+            for (size_t f = 0; f < 24000; ++f)
+                for (size_t c = 0; c < channels; ++c) {
+                    finite = finite && std::isfinite(other[f * channels + c]);
+                    if (kind == EffectKind::Radio) continue; // each channel by itself
+                    if (c < 2) front = front && alone[f * channels + c] == stereo[f * 2 + c];
+                    else if (all) rest = rest && alone[f * channels + c] == 0.0f && full[f * channels + c] == full[f * channels + c % 2];
+                    else if (kind != EffectKind::Reverb) rest = rest && other[f * channels + c] == around[f * 2 + c % 2];
+                    else if (c < kSurrounds) rest = rest && alone[f * channels + c] == 0.0f;
+                }
+            CHECK(front && rest && finite);
+            if (!(front && rest && finite)) std::printf("  effect %d, %u channels\n", k, channels);
+        }
+    }
+    // The limiter hears every channel
+    ChainNeeds needs;
+    needs.channels = 6;
+    const std::unique_ptr<Chain> limiter = buildChain({effect(EffectKind::Limiter, {{"ceiling", -6.0f}})}, 1, needs);
+    std::vector<float> loud(4800 * 6);
+    for (size_t f = 0; f < 4800; ++f) loud[f * 6] = 0.25f, loud[f * 6 + 5] = 1.0f;
+    for (uint32_t f = 0; f < 4800; f += 480) limiter->process(loud.data() + static_cast<size_t>(f) * 6, 480);
+    CHECK(closeTo(loud[4799 * 6 + 5], 0.501f, 0.002f) && closeTo(loud[4799 * 6], 0.125f, 0.002f));
+}
+
 } // namespace
 
 void effectTests() {
@@ -353,4 +402,5 @@ void effectTests() {
     testMoves();
     testSidechain();
     testConvolution();
+    testWide();
 }

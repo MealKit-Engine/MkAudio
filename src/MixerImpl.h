@@ -88,7 +88,7 @@ struct SpectrumTap {
     void write(const float* samples, uint32_t frames, uint32_t channels) {
         uint64_t at = written.load(std::memory_order_relaxed);
         for (uint32_t f = 0; f < frames; ++f, ++at)
-            ring[at % kRing].store((samples[f * channels] + samples[f * channels + (channels > 1 ? 1 : 0)]) * 0.5f, std::memory_order_release);
+            ring[at % kRing].store((channels == 2 ? samples[f * 2] + samples[f * 2 + 1] : allButLfe(samples + f * channels, channels)) * 0.5f, std::memory_order_release);
         written.store(at, std::memory_order_release);
     }
 };
@@ -126,7 +126,7 @@ struct FxNode {
     Echo repeats;
     float applied = 0.0f;
     float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f, a1 = 0.0f, a2 = 0.0f;
-    float z[2][2] = {};
+    float z[kMaxChannels][2] = {};
     float currentWet = 0.0f;
     Freeverb verb;
     bool limiting = false;

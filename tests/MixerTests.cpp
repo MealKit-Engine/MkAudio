@@ -580,6 +580,15 @@ void testLoudness() {
         meter.process(s.data(), rate, 2);
         CHECK(std::fabs(meter.info().truePeak + 6.0f) < 0.3f);
     }
+    // 5.1: the surrounds count 1.5 dB more, the LFE not at all
+    const auto one = [](uint32_t channel) {
+        mkaudio::LoudnessMeter meter(48000);
+        std::vector<float> s(48000 * 6);
+        for (uint32_t i = 0; i < 48000; ++i) s[i * 6 + channel] = 0.1f * static_cast<float>(std::sin(i * 1000.0 * 6.283185307179586 / 48000));
+        meter.process(s.data(), 48000, 6);
+        return meter.info().momentary;
+    };
+    CHECK(closeTo(one(0), one(2), 0.01) && closeTo(one(5) - one(0), 1.49, 0.02) && one(3) == mkaudio::kLoudnessFloor);
 }
 
 // Limiter: many loud sounds at once stay under the ceiling without it changing a quiet one, and the offline measures see it
