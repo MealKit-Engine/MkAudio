@@ -35,11 +35,13 @@ void App::playEvent(double from) {
     const EventDef& e = m_file.events[static_cast<size_t>(m_selected)];
     if (m_previewFor != m_selected) {
         m_previewFor = m_selected;
-        m_param = e.paramMin;
+        m_params.clear();
     }
     // Plays of a short event overlap like in the game. A clip alone, a paused or an endless one makes room for the new one
     if (m_sound.active && (m_sound.kind == DeckKind::Clip || m_sound.paused || endless(m_sound.name))) m_mixer.stop(m_sound.handle);
-    m_sound = {.kind = DeckKind::Event, .name = e.name, .handle = m_mixer.play(e.name, {0, 0, m_distance}, {{e.param.c_str(), m_param}}),
+    Handle sound;
+    withParams(e, [&](std::initializer_list<Param> params) { sound = m_mixer.play(e.name, {0, 0, m_distance}, params); });
+    m_sound = {.kind = DeckKind::Event, .name = e.name, .handle = sound,
                .start = from, .at = from, .began = m_time, .active = true};
     m_soundFor = m_selected;
     m_mixer.setOcclusion(m_sound.handle, m_occlusion);
@@ -107,7 +109,7 @@ void App::playFromStart() {
 void App::sayLine() {
     if (!m_audio || !eventSelected()) return;
     const EventDef& e = m_file.events[static_cast<size_t>(m_selected)];
-    m_mixer.say2D(e.name, {{e.param.c_str(), m_param}});
+    withParams(e, [&](std::initializer_list<Param> params) { m_mixer.say2D(e.name, params); });
 }
 
 // Everything that sounds. When nothing does, the decks go back to the beginning
@@ -159,6 +161,7 @@ void App::updateDecks() {
             if (m_loop && heard && m_sound.kind == DeckKind::Event) playEvent(m_sound.start);
         }
     }
+    updateValues();
     if (m_music.active && !m_music.paused) {
         const MusicInfo info = m_mixer.music();
         m_music.waiting = info.track != m_music.name;
@@ -296,7 +299,7 @@ void App::drawPreview() {
     }
     if (e && m_previewFor != m_selected) {
         m_previewFor = m_selected;
-        m_param = e->paramMin;
+        m_params.clear();
     }
     // What is on the deck: the event and the clip it plays, or one clip alone
     const bool alone = m_sound.kind == DeckKind::Clip;
@@ -345,11 +348,7 @@ void App::drawPreview() {
     // What the game would tell the event: only what changes this one
     if (e && !alone) {
         const bool event = m_sound.active && m_sound.kind == DeckKind::Event;
-        if (!e->param.empty()) {
-            const float lo = std::min(e->paramMin, e->paramMax), hi = std::max(e->paramMin, e->paramMax);
-            form::label(e->param.c_str());
-            if (form::slider("##param", &m_param, lo, hi) && event) m_mixer.setParam(m_sound.handle, e->param, m_param);
-        }
+        drawPreviewParams(*e);
         if (e->spatial) {
             form::label(tr("Distance"));
             if (form::slider("##distance", &m_distance, 0.0f, std::max(100.0f, e->maxDistance), "%.1f m", ImGuiSliderFlags_Logarithmic) && event) m_mixer.setPosition(m_sound.handle, {0, 0, m_distance});

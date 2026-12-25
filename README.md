@@ -128,6 +128,18 @@ curve shake volume 0:0.9 1:1
 
 An event keeps the preset's values where it has no line of its own. A part of the preset is changed in place (`wood.volume 1`), a header of a kind replaces all parts of that kind, and `none curves` (`parameters`, `modulators`, `structure`, `markers`) drops them.
 
+How it plays:
+
+- A **parameter** takes the value set on the sound (`play`, `setParam`), then its `.source`, then `setGlobalParam`, then its default. The game can pass a state instead of a number: `mixer.play("step", at, {mkaudio::stateParam("surface", "wood")})`, `mixer.setParam(h, "surface", "wood")`. It stays in its range and moves at most `.speed` a second; a new sound starts at its value.
+- **Modulators** move once per `update()`, and volumes are eased over 10 ms in between, so an lfo works up to about 20 Hz. An `adsr` begins with the sound; if it turns the event's volume, `stop()` plays its release first. A `follower` reads the level of a bus.
+- **Curves** on the same volume or pitch multiply, on lowpass the lowest counts.
+- A **group** picks from its clips and what is inside it. In a switch `when` is a state or a number (the nearest within 0.5 plays, else a child without `when`, else nothing). In a blend it is the value where that child is full. Without `.param` a group goes by the event's `param`.
+- `Mixer::values` and `Mixer::parts` say what moves and what plays right now.
+
+The runtime doesn't play these yet, it only reads and writes them: tracks and `.at`, `.part start` and `end`, markers, `length`, `loopStart`, a clip's `.from`, `.to`, `.fadeIn` and `.fadeOut`, `chance`, `avoid`, `scatter*`, and `shuffle` (which plays like `random`).
+
+An event without parts and parameters runs exactly as before: it gets nothing extra to compute. `fadeIn` does nothing on a looping event, with or without them, as it always was: existing files keep their sound (an `adsr` with an attack fades a loop in).
+
 Files without any of this are still written as format 2, byte for byte as before, so older versions read them. `mkaudio/Events.h` has the whole format, and `changePreset`, `setBase`, `expandClips` and `forEachClip` for tools.
 
 `mkaudio::loadEventFile` reads it (keys left out keep their defaults) and `saveEventFile` writes it back the same way.
@@ -136,7 +148,7 @@ Clip files are opened from disk by default. When they live in a pack file or mem
 
 ## MkAudio (the authoring tool)
 
-`MkAudio` is the app sound designers use: a list of events, every setting of an event with curve and distance graphs, clips picked from the project's `assets/`, buses with parents, mix volumes, reverb, ducking and live meters, music tracks (stems, tempo, transitions; preview with the stem parameter and stingers), snapshots (preview on/off) and a reverb preview, preview through the same runtime the game uses (parameter, distance and occlusion sliders), undo, and a live connection to a running MealKit game or editor of the project (play the event in the game, see the game's voices, dialogue lines and buses; saving updates the game at once).
+`MkAudio` is the app sound designers use: a list of events, every setting of an event with distance graphs and curves to edit point by point (double-click adds, drag moves, right-click has the shapes), parameters and modulators with a graph that moves while the sound plays, clips picked from the project's `assets/`, buses with parents, mix volumes, reverb, ducking and live meters, music tracks (stems, tempo, transitions; preview with the stem parameter and stingers), snapshots (preview on/off) and a reverb preview, preview through the same runtime the game uses (a slider for each parameter, names for its states, distance and occlusion; a measured parameter can be overridden), undo, and a live connection to a running MealKit game or editor of the project (play the event in the game, see the game's voices, dialogue lines and buses; saving updates the game at once).
 
 **Playing**: the Preview panel (and the Music tab, for a track) has play or pause, stop, loop and the time, under the waveform of what plays. A press on a waveform plays from that point, a drag moves through the sound, and the flag it leaves is where play starts the next time; stop goes back to the flag, a second stop to the beginning. Space plays or pauses, F5 plays from the start, Esc stops, L loops. The waveforms in a clip list play that file alone, without the event's volume, pitch or bus. "..." in the Preview panel has the rest: say the event as a dialogue line, play it in the game. The library side is `Mixer::pause`, `seek`, `playhead`, `playFile` and `playMusicFrom`.
 

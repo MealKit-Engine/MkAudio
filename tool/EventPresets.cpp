@@ -20,14 +20,13 @@
 namespace mkaudio::tool {
 namespace form = mktool::form;
 
-namespace {
-
-// Everything an event holds, as text: the same text, the same event
 std::string textOf(const EventDef& e) {
     EventFile one;
     one.events.push_back(e);
     return writeEvents(one);
 }
+
+namespace {
 
 // Whether the preset `name` is `ancestor` or made from it. A loop ends after every preset was seen
 bool madeFrom(const EventFile& file, std::string name, const std::string& ancestor) {
@@ -416,14 +415,11 @@ void App::drawParts(const EventDef& e) {
     const auto count = [&](size_t n, const char* text) {
         if (n) rest += (rest.empty() ? "" : ", ") + trf(text, static_cast<int>(n));
     };
-    count(e.params.size(), trn("%d parameter(s)"));
-    count(e.modulators.size(), trn("%d modulator(s)"));
-    count(e.curves.size(), trn("%d curve(s)"));
     count(e.markers.size(), trn("%d marker(s)"));
     if (e.nodes.empty() && rest.empty()) return;
     if (!rest.empty()) form::labelText(tr("Also has"), rest.c_str());
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextDisabled("%s", tr("Parts are only shown here. Change them in sounds.events; what you edit in this window leaves them as they are."));
+    ImGui::TextDisabled("%s", tr("Clips in groups and tracks are only shown here. Change them in sounds.events; what you edit in this window leaves them as they are."));
     ImGui::PopTextWrapPos();
 }
 

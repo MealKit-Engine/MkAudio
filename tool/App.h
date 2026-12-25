@@ -123,6 +123,17 @@ private:
     void drawPresetRow(EventDef& e, bool preset);
     void drawPresetList();
     void drawParts(const EventDef& e);
+    // Parameters, curves and modulators (EventParams.cpp)
+    void drawEventParams(EventDef& e);
+    void drawShortParam(EventDef& e);
+    void drawParamList(EventDef& e, const std::vector<ParamDef>* baseParams);
+    void drawStates(EventDef& e, ParamDef& p, const ParamDef* base);
+    void drawCurveList(EventDef& e);
+    void addCurve(EventDef& e, const std::string& from, const std::string& target);
+    void drawModulatorList(EventDef& e, const std::vector<ModulatorDef>* baseModulators);
+    void drawModulatorGraph(const ModulatorDef& m);
+    bool partHeader(const std::string& name, const std::string& detail, bool own, bool open, bool& remove, bool& back);
+    bool kindTitle(const char* title, bool own); // true: back to the preset
     int m_presetSelected = -1;
     bool m_presetsOpen = false;
     std::optional<PresetEdit> m_presetEdit;
@@ -147,6 +158,14 @@ private:
     template <class... T>
     void settingMenu(EventDef& e, const char* id, T EventDef::*... field) {
         if (backMenu(id, own(e, field...))) ((e.*field = m_base->*field), ...);
+    }
+    // The same for a part of the event; base: that part of the preset, or null
+    template <class D, class... T>
+    float settingIn(D& d, const D* base, const char* name, const char* tooltip, T D::*... field) {
+        bool back = false;
+        const float width = settingLabel(name, tooltip, base && ((d.*field != base->*field) || ...), back);
+        if (back) ((d.*field = base->*field), ...);
+        return width;
     }
     std::string clipCombo(const char* id, const char* preview);
     void drawBuses();
@@ -187,7 +206,7 @@ private:
     std::string m_lastSnapshot;
 
     int m_selected = -1;
-    int m_previewFor = -1; // event the preview parameters were set for (reset to the range start when the selection changes)
+    int m_previewFor = -1; // event m_params is for (emptied when the selection changes)
     char m_filter[64] = {};
     bool m_focusFilter = false; // the "Search" command
     char m_rename[64] = {};
@@ -301,7 +320,18 @@ private:
     void exportDialog();
     void exportWav(const std::string& path);
     std::string m_exportEvent, m_pendingExport; // the path comes from another thread (m_pendingMutex)
-    float m_param = 0.0f;
+    // Values for the parameters of the selected event, by name. One that isn't here has its default, or is measured (ParamDef::source)
+    std::map<std::string, float> m_params;
+    static std::vector<ParamDef> previewParams(const EventDef& e);
+    std::optional<float> givenParam(const ParamDef& p) const;
+    float previewParam(const EventDef& e, const ParamDef& p) const;
+    float modulatorNow(const ModulatorDef& m) const;
+    const ValueInfo* liveValue(const std::string& event, const std::string& name, ValueKind kind) const;
+    void updateValues();
+    void withParams(const EventDef& e, const std::function<void(std::initializer_list<Param>)>& play) const;
+    void drawPreviewParams(const EventDef& e);
+    std::vector<ValueInfo> m_values; // of the sound on the deck, this frame
+    std::map<std::string, std::deque<std::pair<double, float>>> m_trails; // of its modulators: m_time, value
     float m_distance = 3.0f;
     float m_occlusion = 0.0f;
     float m_stemParam = 0.0f;

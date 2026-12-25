@@ -157,7 +157,9 @@ struct ReverbParams {
 struct Param {
     const char* name;
     float value;
+    const char* state = nullptr; // a ParamState of the event instead of a value (stateParam); an event that doesn't know it ignores it
 };
+inline Param stateParam(const char* name, const char* state) { return {name, 0.0f, state}; }
 
 // One playing sound. Becomes invalid when it ends or is cut (later calls are ignored).
 struct Handle {
@@ -174,6 +176,24 @@ struct Playhead {
     double length = 0.0; // 0 = not known (not mixed now)
     bool paused = false;
     bool waiting = false; // its delay, or between two clips of a repeating event
+};
+
+// What moves in a playing sound right now: its parameters (after speed and range) and its modulators (0..1), in the order the event lists them.
+// An event that only has the short form gives its one parameter
+enum class ValueKind : uint8_t { Parameter, Modulator };
+struct ValueInfo {
+    std::string name;
+    float value = 0.0f;
+    ValueKind kind = ValueKind::Parameter;
+};
+// One clip that plays in a sound: which part of the event it is, and where it is in its file (seconds)
+struct PartInfo {
+    std::string node;  // NodeDef::id of the clip or of the group it was picked from; empty = the event's own clips
+    std::string clip;  // ClipRef::name
+    std::string track; // NodeDef::id of its track, empty = none
+    double start = 0.0; // seconds of the sound's timeline it starts at (0 without one)
+    double seconds = 0.0;
+    double length = 0.0;
 };
 
 enum class LogLevel : uint8_t { Info, Warn };
@@ -245,7 +265,7 @@ struct SnapshotInfo {
 };
 struct CullInfo {
     std::string event;
-    const char* reason; // "cooldown", "max instances", "max instances (stolen)", "voice limit", "same frame", "missing event", "missing clip", "inaudible", "line waited too long", "line interrupted", "missing music"
+    const char* reason; // "cooldown", "max instances", "max instances (stolen)", "voice limit", "same frame", "missing event", "missing clip", "nothing picked" (a switch without a match), "inaudible", "line waited too long", "line interrupted", "missing music"
     double time = 0.0;
     uint64_t number = 0; // 1, 2, 3 ... in the order they were dropped: what a poller of culls() has seen already
 };
@@ -303,8 +323,9 @@ public:
     Handle play(std::string_view event, Vec3 position, std::initializer_list<Param> params = {});
     Handle play2D(std::string_view event, std::initializer_list<Param> params = {});
     void setParam(Handle handle, std::string_view name, float value);
+    void setParam(Handle handle, std::string_view name, std::string_view state); // by the name of a state: "wood"
     void setPosition(Handle handle, Vec3 position);
-    void stop(Handle handle, float fadeSeconds = 0.0f); // at least EventDef::fadeOut
+    void stop(Handle handle, float fadeSeconds = 0.0f); // at least EventDef::fadeOut; an adsr on the volume plays its release first (still playing until then)
     void stopAll(); // sounds and dialogue lines (music goes on: stopMusic)
     bool playing(Handle handle) const;
     // Pause keeps the sound where it is until it is resumed or stopped; it still counts as playing. A paused sound stops without a fade
@@ -314,7 +335,10 @@ public:
     // and a loop wraps around
     void seek(Handle handle, double seconds);
     Playhead playhead(Handle handle) const;
+    void values(Handle handle, std::vector<ValueInfo>& out) const; // empty once it ended, and before the first update()
+    void parts(Handle handle, std::vector<PartInfo>& out) const;   // the clips that are mixed now
     void setGlobalParam(std::string_view name, float value); // parameters an event couldn't find on the sound (also music stem parameters)
+    void setGlobalParam(std::string_view name, std::string_view state); // each event looks the state up in its own parameter
 
     // Dialogue: lines play one at a time. A line waits while another plays, the one with the higher EventDef::priority first; it interrupts a line
     // of lower priority, and is dropped after EventDef::lineWait seconds. Its subtitle shows when it starts, for as long as it lasts

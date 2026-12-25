@@ -15,6 +15,12 @@ struct MemoryFile {
 ma_result vfsOpen(ma_vfs* vfs, const char* path, ma_uint32 mode, ma_vfs_file* file) {
     if (!path || !file || (mode & MA_OPEN_MODE_WRITE)) return MA_INVALID_ARGS;
     auto f = std::make_unique<MemoryFile>();
+    if (ReaderVfs::Kept& kept = static_cast<ReaderVfs*>(vfs)->kept; !kept.path.empty() && kept.path == path) {
+        f->bytes = std::move(kept.bytes);
+        kept = {};
+        *file = f.release();
+        return MA_SUCCESS;
+    }
     if (!(*static_cast<ReaderVfs*>(vfs)->read)(path, f->bytes)) return MA_DOES_NOT_EXIST;
     if (const uint64_t cap = static_cast<ReaderVfs*>(vfs)->maxBytes; cap && f->bytes.size() > cap) return MA_TOO_BIG;
     *file = f.release();
@@ -50,6 +56,25 @@ ma_result vfsTell(ma_vfs*, ma_vfs_file file, ma_int64* cursor) {
 ma_result vfsInfo(ma_vfs*, ma_vfs_file file, ma_file_info* info) {
     info->sizeInBytes = static_cast<ma_uint64>(static_cast<MemoryFile*>(file)->bytes.size());
     return MA_SUCCESS;
+}
+
+void give(std::vector<GivenParam>& params, std::string_view name, float value, std::string_view state) {
+    for (GivenParam& p : params)
+        if (p.name == name) {
+            p.value = value;
+            p.state = state;
+            return;
+        }
+    params.push_back({std::string(name), value, std::string(state)});
+}
+
+// The last pick of each group, by its name
+void keepPicks(EventInfo& e, const EventInfo& old) {
+    std::unordered_map<std::string_view, uint32_t> last;
+    for (size_t i = 0; i < old.def.nodes.size() && i + 1 < old.lastPicks.size(); ++i) last.emplace(old.def.nodes[i].id, old.lastPicks[i + 1]);
+    e.lastPicks.resize(e.def.nodes.size() + 1, kMissing);
+    for (size_t i = 0; i < e.def.nodes.size(); ++i)
+        if (const auto at = last.find(e.def.nodes[i].id); at != last.end()) e.lastPicks[i + 1] = at->second;
 }
 
 double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
@@ -114,11 +139,11 @@ void Mixer::Impl::cull(const std::string& event, const char* reason) {
 
 uint32_t Mixer::Impl::clip(const std::string& file, bool stream) {
     if (file.empty()) return kMissing;
-    for (uint32_t i = 0; i < clips.size(); ++i)
-        if (clips[i]->file == file) {
-            if (!stream && !clips[i]->decoded) decode(*clips[i]);
-            return i;
-        }
+    const auto [at, fresh] = clipOf.try_emplace(file, static_cast<uint32_t>(clips.size()));
+    if (!fresh) {
+        if (!stream && !clips[at->second]->decoded) decode(*clips[at->second]);
+        return at->second;
+    }
     auto c = std::make_unique<Clip>();
     c->file = file;
     if (!stream) decode(*c);
@@ -135,11 +160,45 @@ bool Mixer::Impl::tooBig(const std::string& path) {
     return true;
 }
 
+bool Mixer::Impl::openable(const std::string& path) {
+    FileStamp stamp;
+    std::vector<uint8_t> bytes;
+    if (desc.readFile) {
+        if (!desc.readFile(path, bytes) || (desc.maxFileBytes && bytes.size() > desc.maxFileBytes)) return false;
+        uint64_t hash = 14695981039346656037ull; // FNV-1a
+        for (const uint8_t b : bytes) hash = (hash ^ b) * 1099511628211ull;
+        stamp = {bytes.size(), static_cast<int64_t>(hash)};
+    } else {
+        std::error_code ec;
+        stamp.size = std::filesystem::file_size(path, ec);
+        if (ec) return false;
+        stamp.version = static_cast<int64_t>(std::filesystem::last_write_time(path, ec).time_since_epoch().count());
+    }
+    const auto [at, fresh] = files.try_emplace(path);
+    KnownFile& known = at->second;
+    if (fresh || !(known.stamp == stamp)) {
+        known = {stamp, false};
+        ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, 0);
+        ma_decoder decoder;
+        const ma_result opened = desc.readFile ? ma_decoder_init_memory(bytes.data(), bytes.size(), &config, &decoder)
+                                               : ma_decoder_init_file(path.c_str(), &config, &decoder);
+        if (opened == MA_SUCCESS) {
+            ma_uint64 length = 0;
+            known.good = ma_decoder_get_length_in_pcm_frames(&decoder, &length) == MA_SUCCESS;
+            ma_decoder_uninit(&decoder);
+        }
+    }
+    if (known.good && desc.readFile) vfs.kept = {path, std::move(bytes)};
+    return known.good;
+}
+
 void Mixer::Impl::decode(Clip& c) {
     if (c.decoded) return;
     if (tooBig(c.file)) return;
-    if (ma_sound_init_from_file(&engine, c.file.c_str(), MA_SOUND_FLAG_DECODE | MA_SOUND_FLAG_NO_SPATIALIZATION, nullptr, nullptr,
-                                &c.source) != MA_SUCCESS) {
+    const bool opened = openable(c.file) && ma_sound_init_from_file(&engine, c.file.c_str(), MA_SOUND_FLAG_DECODE | MA_SOUND_FLAG_NO_SPATIALIZATION, nullptr,
+                                                                    nullptr, &c.source) == MA_SUCCESS;
+    vfs.kept = {};
+    if (!opened) {
         log(LogLevel::Warn, "cannot decode " + c.file);
         return;
     }
@@ -162,8 +221,7 @@ void Mixer::Impl::freeUnused() {
     std::vector<bool> used(clips.size(), false);
     for (const EventInfo& e : events)
         if (inMemory(e.def))
-            for (const uint32_t c : e.clips)
-                if (c != kMissing) used[c] = true;
+            eachClip(e, [&](uint32_t c) { used[c] = true; });
     for (size_t i = 0; i < clips.size(); ++i) {
         Clip& c = *clips[i];
         if (used[i] || !c.decoded) continue;
@@ -181,37 +239,46 @@ void Mixer::Impl::loadBank(std::string_view name) {
     for (EventInfo& e : events) {
         if (e.def.bank != name) continue;
         e.warned = false;
-        if (!e.def.stream)
-            for (const uint32_t c : e.clips)
-                if (c != kMissing) decode(*clips[c]);
+        if (!e.def.stream) eachClip(e, [&](uint32_t c) { decode(*clips[c]); });
     }
 }
 
 void Mixer::Impl::setEvents(std::vector<EventDef> defs) {
     std::vector<EventInfo> next;
+    next.reserve(defs.size() + 1);
+    std::unordered_map<std::string_view, const EventInfo*> before; // of the same name: the last one
+    for (const EventInfo& e : events) before[e.def.name] = &e;
     for (EventDef& d : defs) {
         EventInfo e;
         e.def = std::move(d);
         for (const ClipRef& c : e.def.clips) e.clips.push_back(clip(c.file, !inMemory(e.def)));
         e.bus = bus(e.def.bus.empty() ? "sfx" : e.def.bus);
-        for (const EventInfo& old : events) // cooldowns/last clips carry over even after a reload
-            if (old.def.name == e.def.name) {
-                e.lastPlay = old.lastPlay;
-                e.lastClip = old.lastClip;
-            }
+        if (needsProgram(e.def))
+            e.program = compile(e.def, e.clips, [&](const ClipRef& c) { return clip(c.file, !inMemory(e.def)); }, [&](const std::string& name) { return bus(name); });
+        if (const auto at = before.find(e.def.name); at != before.end()) { // cooldowns/last clips carry over even after a reload
+            const EventInfo& old = *at->second;
+            e.lastPlay = old.lastPlay;
+            e.lastClip = old.lastClip;
+            if (e.program && old.program) keepPicks(e, old);
+        }
         next.push_back(std::move(e));
     }
     for (EventInfo& old : events) // the audition event (playFile) is not part of the definitions
         if (old.def.name == kAuditionEvent) next.push_back(std::move(old));
-    events = std::move(next);
+    std::swap(events, next); // next: the old ones
     freeUnused();
+    followBuses();
     // Playing sounds find their new definitions by name (vanished events stop)
     for (uint32_t i = 0; i < kVoiceSlots; ++i) {
         Voice& v = voices[i];
         if (!v.used) continue;
-        const EventInfo* e = find(v.eventName);
-        if (e) v.event = static_cast<uint32_t>(e - events.data());
-        else release(v);
+        const EventInfo& was = next[v.event];
+        if (const EventInfo* e = find(v.eventName)) {
+            v.event = static_cast<uint32_t>(e - events.data());
+            rebind(v, was);
+        } else {
+            release(v);
+        }
     }
 }
 
@@ -251,7 +318,7 @@ void Mixer::Impl::say(std::string_view name, bool spatial, Vec3 position, std::i
     for (const Line& l : lines)
         if (l.event == name) return; // already waits
     Line l{std::string(name), spatial, position, {}, e->def.priority, time};
-    for (const Param& p : params) l.params.emplace_back(p.name, p.value);
+    for (const Param& p : params) l.params.push_back({p.name, p.value, p.state ? p.state : ""});
     lines.push_back(std::move(l));
 }
 
@@ -298,7 +365,7 @@ void Mixer::Impl::updateLines() {
     const Line l = std::move(lines[next]);
     lines.erase(lines.begin() + static_cast<std::ptrdiff_t>(next));
     std::vector<Param> params;
-    for (const auto& [name, value] : l.params) params.push_back({name.c_str(), value});
+    for (const GivenParam& p : l.params) params.push_back({p.name.c_str(), p.value, p.state.empty() ? nullptr : p.state.c_str()});
     line = request(l.event, l.spatial, l.position, params.data(), params.size());
     linePriority = l.priority;
     lineStarted = true;
@@ -307,11 +374,12 @@ void Mixer::Impl::updateLines() {
 void Mixer::Impl::timeLineSubtitle() {
     if (!std::exchange(lineStarted, false)) return;
     Voice* v = voiceOf(line);
-    if (!v || !v->real) return;
+    if (!v || !v->real || (v->live && v->live->mixed == 0)) return;
     const EventDef& d = events[v->event].def;
     float seconds = 0.0f;
-    if (d.subtitle.empty() || d.loop || ma_sound_get_length_in_seconds(&v->layers[0].sound, &seconds) != MA_SUCCESS || seconds <= 0.0f) return;
-    seconds /= std::max(ma_sound_get_pitch(&v->layers[0].sound), 0.01f);
+    const ma_sound* sound = v->live ? &v->live->parts[0]->layer.sound : &v->layers[0].sound;
+    if (d.subtitle.empty() || loops(*v) || ma_sound_get_length_in_seconds(sound, &seconds) != MA_SUCCESS || seconds <= 0.0f) return;
+    seconds /= std::max(ma_sound_get_pitch(sound), 0.01f);
     if (const uint64_t frame = engineFrame(); v->startAt > frame) seconds += static_cast<float>(v->startAt - frame) / static_cast<float>(ma_engine_get_sample_rate(&engine));
     for (Subtitle& s : subtitles)
         if (s.key == d.subtitle) s.secondsLeft = seconds;
@@ -368,6 +436,8 @@ void Mixer::shutdown() {
     for (auto& c : m->clips)
         if (c->decoded) ma_sound_uninit(&c->source);
     m->clips.clear();
+    m->clipOf.clear();
+    m->files.clear();
     m->clipBytes = 0;
     m->overBudget = false;
     m->loadedBanks.clear();
@@ -466,14 +536,11 @@ Handle Mixer::play(std::string_view event, Vec3 position, std::initializer_list<
 Handle Mixer::play2D(std::string_view event, std::initializer_list<Param> params) { return m->request(event, false, {}, params); }
 
 void Mixer::setParam(Handle h, std::string_view name, float value) {
-    Voice* v = m->voiceOf(h);
-    if (!v) return;
-    for (auto& [n, val] : v->params)
-        if (n == name) {
-            val = value;
-            return;
-        }
-    v->params.emplace_back(std::string(name), value);
+    if (Voice* v = m->voiceOf(h)) give(v->params, name, value, {});
+}
+
+void Mixer::setParam(Handle h, std::string_view name, std::string_view state) {
+    if (Voice* v = m->voiceOf(h)) give(v->params, name, 0.0f, state);
 }
 
 void Mixer::setPosition(Handle h, Vec3 position) {
@@ -529,11 +596,11 @@ void Mixer::banks(std::vector<BankInfo>& out) const {
         }
         ++out[i].events;
         if (!m->inMemory(e.def)) continue;
-        for (const uint32_t c : e.clips) {
-            if (c == kMissing || std::find(counted[i].begin(), counted[i].end(), c) != counted[i].end()) continue;
+        eachClip(e, [&](uint32_t c) {
+            if (std::find(counted[i].begin(), counted[i].end(), c) != counted[i].end()) return;
             counted[i].push_back(c);
             out[i].bytes += m->clips[c]->bytes;
-        }
+        });
     }
     std::sort(out.begin(), out.end(), [](const BankInfo& a, const BankInfo& b) { return a.name < b.name; });
 }
@@ -558,18 +625,24 @@ Playhead Mixer::playhead(Handle h) const {
     return v ? m->playhead(*v) : Playhead{};
 }
 
-void Mixer::setGlobalParam(std::string_view name, float value) {
-    for (auto& [n, v] : m->globals)
-        if (n == name) {
-            v = value;
-            return;
-        }
-    m->globals.emplace_back(std::string(name), value);
+void Mixer::setGlobalParam(std::string_view name, float value) { give(m->globals, name, value, {}); }
+
+void Mixer::setGlobalParam(std::string_view name, std::string_view state) { give(m->globals, name, 0.0f, state); }
+
+void Mixer::values(Handle h, std::vector<ValueInfo>& out) const {
+    out.clear();
+    if (const Voice* v = m->voiceOf(h)) m->values(*v, out);
+}
+
+void Mixer::parts(Handle h, std::vector<PartInfo>& out) const {
+    out.clear();
+    if (const Voice* v = m->voiceOf(h)) m->parts(*v, out);
 }
 
 void Mixer::setListener(Vec3 position, Vec3 forward) {
     if (!m->ready) return;
     m->listener = position;
+    m->listenerForward = forward;
     if (!m->listenerPlaced) m->listenerLast = position; // the first place isn't a movement
     m->listenerPlaced = true;
     ma_engine_listener_set_position(&m->engine, 0, position.x, position.y, -position.z); // left-handed coordinates → miniaudio right-handed
@@ -715,6 +788,7 @@ void Mixer::update(double dt) {
     m->stats.playsThisFrame = m->stats.culledThisFrame = 0;
     follow(m->listenerVelocity, m->listenerLast, m->listener, dt);
     ma_engine_listener_set_velocity(&m->engine, 0, m->listenerVelocity.x, m->listenerVelocity.y, -m->listenerVelocity.z);
+    m->listenToBuses();
     m->updateLines();
     m->startPending();
     m->manageVoices(dt);
@@ -789,7 +863,7 @@ void Mixer::voices(std::vector<VoiceInfo>& out) const {
     for (uint32_t i = 0; i < kVoiceSlots; ++i) {
         const Voice& v = m->voices[i];
         if (!v.used || v.pending) continue;
-        out.push_back({v.eventName, !v.real, m->events[v.event].def.loop, v.audibility, v.distance, m->time - v.startTime, v.occlusion, v.waiting, v.paused});
+        out.push_back({v.eventName, !v.real, m->loops(v), v.audibility, v.distance, m->time - v.startTime, v.occlusion, v.waiting, v.paused});
     }
 }
 

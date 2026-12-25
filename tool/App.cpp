@@ -52,41 +52,6 @@ bool readFile(const std::filesystem::path& p, std::string& out) {
     return true;
 }
 
-// One curve: a straight line from value atMin to atMax over parameter min (left) to max (right). Drag the endpoints up/down to change it. t = preview position (0..1)
-bool curveEditor(const char* id, float& atMin, float& atMax, float lo, float hi, float t, const char* format) {
-    bool changed = false;
-    const ImVec2 size(ImGui::GetContentRegionAvail().x, 70.0f * ImGui::GetStyle().FontScaleDpi);
-    const ImVec2 p0 = ImGui::GetCursorScreenPos();
-    const ImVec2 p1(p0.x + size.x, p0.y + size.y);
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(p0, p1, ImGui::GetColorU32(ImGuiCol_FrameBg), 4.0f);
-    const float pad = 8.0f;
-    auto yOf = [&](float v) { return p1.y - pad - (std::clamp(v, lo, hi) - lo) / (hi - lo) * (size.y - 2 * pad); };
-    const ImVec2 a(p0.x + pad, yOf(atMin)), b(p1.x - pad, yOf(atMax));
-    dl->AddLine(a, b, ImGui::GetColorU32(ImGuiCol_PlotLines), 2.0f);
-    const float tx = a.x + (b.x - a.x) * t;
-    dl->AddLine(ImVec2(tx, p0.y + 2), ImVec2(tx, p1.y - 2), ImGui::GetColorU32(ImGuiCol_TextDisabled));
-    for (int i = 0; i < 2; ++i) {
-        float& v = i == 0 ? atMin : atMax;
-        const ImVec2 c = i == 0 ? a : b;
-        ImGui::SetCursorScreenPos(ImVec2(c.x - 7, c.y - 7));
-        ImGui::PushID(id);
-        ImGui::InvisibleButton(i == 0 ? "##min" : "##max", ImVec2(14, 14));
-        const bool active = ImGui::IsItemActive(), hovered = ImGui::IsItemHovered();
-        ImGui::PopID();
-        if (active) {
-            const float delta = -ImGui::GetIO().MouseDelta.y / (size.y - 2 * pad) * (hi - lo);
-            v = std::clamp(v + delta, lo, hi);
-            changed = true;
-        }
-        dl->AddCircleFilled(c, active || hovered ? 6.0f : 4.5f, ImGui::GetColorU32(active ? ImGuiCol_SliderGrabActive : ImGuiCol_SliderGrab));
-        if (hovered || active) ImGui::SetTooltip(format, static_cast<double>(v));
-    }
-    ImGui::SetCursorScreenPos(ImVec2(p0.x, p1.y + 4));
-    ImGui::Dummy(ImVec2(0, 0));
-    return changed;
-}
-
 // Distance attenuation graph: 1 up to min, 0 at max (the runtime's own curve). d = preview distance
 void attenuationPlot(Falloff falloff, float minDistance, float maxDistance, float d) {
     const ImVec2 size(ImGui::GetContentRegionAvail().x, 60.0f * ImGui::GetStyle().FontScaleDpi);
@@ -1036,48 +1001,7 @@ void App::drawEventRules(EventDef& e) {
         }
     }
 
-    // ---- Parameters and curves
-    if (fold(tr("Parameter"), e.param.empty() ? tr("none") : e.param.c_str(),
-             own(e, &EventDef::param, &EventDef::paramMin, &EventDef::paramMax, &EventDef::volumeAtMin, &EventDef::volumeAtMax, &EventDef::pitchAtMin, &EventDef::pitchAtMax,
-                 &EventDef::lowpassAtMin, &EventDef::lowpassAtMax),
-             true)) {
-        // A parameter declared among the parts has its range there (mkaudio/Events.h)
-        const auto declared = [&e] { return std::find_if(e.params.begin(), e.params.end(), [&](const ParamDef& p) { return p.name == e.param; }); };
-        const std::string before = e.param;
-        setting(e, tr("Name"), nullptr, &EventDef::param);
-        char param[64];
-        std::snprintf(param, sizeof(param), "%s", e.param.c_str());
-        if (ImGui::InputTextWithHint("##param", tr("e.g. speed"), param, sizeof(param))) e.param = param;
-        ImGui::SetItemTooltip("%s", tr("No parameter: the curves below are not used. Game code passes it as {{\"name\", value}}."));
-        const auto def = declared();
-        if (def != e.params.end() && e.param != before) {
-            e.paramMin = def->min;
-            e.paramMax = def->max;
-        }
-        if (!e.param.empty()) {
-            setting(e, tr("Range"), nullptr, &EventDef::paramMin, &EventDef::paramMax);
-            ImGui::DragFloatRange2("##range", &e.paramMin, &e.paramMax, 0.05f);
-            if (def != e.params.end()) {
-                def->min = e.paramMin;
-                def->max = e.paramMax;
-            }
-            const auto curveTitle = [&](const char* id, const std::string& text, float EventDef::*atMin, float EventDef::*atMax) {
-                {
-                    const OwnFont font(own(e, atMin, atMax));
-                    form::fitText(text.c_str(), ImGui::GetContentRegionAvail().x);
-                }
-                settingMenu(e, id, atMin, atMax);
-            };
-            const float lo = std::min(e.paramMin, e.paramMax), hi = std::max(e.paramMin, e.paramMax);
-            const float t = hi == lo ? 0.0f : std::clamp((m_param - e.paramMin) / (e.paramMax - e.paramMin), 0.0f, 1.0f);
-            curveTitle("volumeCurve", trf("Volume curve (%.2f -> %.2f)", static_cast<double>(e.volumeAtMin), static_cast<double>(e.volumeAtMax)), &EventDef::volumeAtMin, &EventDef::volumeAtMax);
-            curveEditor("vol", e.volumeAtMin, e.volumeAtMax, 0.0f, 2.0f, t, "%.2f");
-            curveTitle("pitchCurve", trf("Pitch curve (%.2f -> %.2f)", static_cast<double>(e.pitchAtMin), static_cast<double>(e.pitchAtMax)), &EventDef::pitchAtMin, &EventDef::pitchAtMax);
-            curveEditor("pitch", e.pitchAtMin, e.pitchAtMax, 0.25f, 2.0f, t, "%.2f");
-            curveTitle("lowpassCurve", trf("Low-pass curve (%.0f -> %.0f Hz, 0 = off)", static_cast<double>(e.lowpassAtMin), static_cast<double>(e.lowpassAtMax)), &EventDef::lowpassAtMin, &EventDef::lowpassAtMax);
-            curveEditor("lpf", e.lowpassAtMin, e.lowpassAtMax, 0.0f, 20000.0f, t, "%.0f Hz");
-        }
-    }
+    drawEventParams(e);
 
     // ---- When it starts, ends and comes again
     summary.clear();
@@ -1204,7 +1128,9 @@ bool nameField(const char* label, std::string& name, char* buf, size_t size, int
     return false;
 }
 
-bool busCombo(const char* label, std::string& bus, const EventFile& file, bool allowNone) {
+} // namespace
+
+bool busCombo(const char* label, std::string& bus, const EventFile& file, bool allowNone, bool master) {
     bool changed = false;
     if (ImGui::BeginCombo(label, bus.empty() ? tr("(none)") : bus.c_str())) {
         if (allowNone && ImGui::Selectable(tr("(none)"), bus.empty())) {
@@ -1212,7 +1138,7 @@ bool busCombo(const char* label, std::string& bus, const EventFile& file, bool a
             changed = true;
         }
         for (const char* b : kStandardBuses)
-            if (std::string(b) != "master" && ImGui::Selectable(b, bus == b)) {
+            if ((master || std::string(b) != "master") && ImGui::Selectable(b, bus == b)) {
                 bus = b;
                 changed = true;
             }
@@ -1226,8 +1152,6 @@ bool busCombo(const char* label, std::string& bus, const EventFile& file, bool a
     }
     return changed;
 }
-
-} // namespace
 
 // ---------------------------------------------------------------- Buses
 
@@ -1945,7 +1869,12 @@ void App::playInGame() {
     if (dirty()) save();
     const EventDef& e = m_file.events[static_cast<size_t>(m_selected)];
     std::string body = "event=" + urlEncode(e.name);
-    if (!e.param.empty()) body += "&p." + urlEncode(e.param) + "=" + std::to_string(m_param);
+    if (m_previewFor != m_selected) {
+        m_previewFor = m_selected;
+        m_params.clear();
+    }
+    for (const ParamDef& p : previewParams(e)) // a measured one only when it is overridden: the game measures it itself
+        if (const std::optional<float> v = givenParam(p)) body += "&p." + urlEncode(p.name) + "=" + std::to_string(*v);
     int sent = 0;
     for (size_t i = 0; i < m_live.size(); ++i) {
         if (!m_liveOn[i]) continue;

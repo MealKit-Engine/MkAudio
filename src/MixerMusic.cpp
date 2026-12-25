@@ -29,8 +29,8 @@ uint64_t Mixer::Impl::boundary(const MusicTrack& t, Quantize at) const {
 float Mixer::Impl::stemWeight(const MusicDef& d, uint32_t stem, uint32_t count) const {
     if (stem == 0 || d.stemParam.empty() || count < 2) return 1.0f;
     float p = d.paramMin;
-    for (const auto& [n, value] : globals)
-        if (n == d.stemParam) p = value;
+    for (const GivenParam& g : globals)
+        if (g.name == d.stemParam && g.state.empty()) p = g.value; // a state is a name only events know
     const float range = d.paramMax - d.paramMin;
     const float t = range != 0.0f ? std::clamp((p - d.paramMin) / range, 0.0f, 1.0f) : 0.0f;
     return std::clamp(t * static_cast<float>(count - 1) - static_cast<float>(stem - 1), 0.0f, 1.0f);
@@ -67,10 +67,12 @@ void Mixer::Impl::startTrack(const MusicDef& d, uint64_t at, uint64_t from) {
             config.loopPointBegInPCMFrames = frames(d.loopStart);
             if (d.loopEnd > std::max(d.loopStart, 0.0f)) config.loopPointEndInPCMFrames = frames(d.loopEnd);
         }
-        if (d.stems[i].file.empty() || tooBig(d.stems[i].file) || ma_sound_init_ex(&engine, &config, &s) != MA_SUCCESS) {
+        if (d.stems[i].file.empty() || tooBig(d.stems[i].file) || !openable(d.stems[i].file) || ma_sound_init_ex(&engine, &config, &s) != MA_SUCCESS) {
             log(LogLevel::Warn, "music " + d.name + ": cannot open stem " + d.stems[i].name);
+            vfs.kept = {};
             continue;
         }
+        vfs.kept = {};
         ma_node_attach_output_bus(&s, 0, target, 0);
         ma_sound_set_looping(&s, d.loop);
         t->weights[t->stemCount] = stemWeight(d, i, count);

@@ -1,0 +1,295 @@
+#include "Program.h"
+
+#include "EventItems.h"
+#include "EventText.h"
+#include "mkaudio/Check.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <limits>
+#include <string_view>
+#include <unordered_map>
+
+namespace mkaudio {
+namespace {
+
+std::atomic<uint32_t> g_compiled{0};
+
+// The parameter a switch or blend goes by, and its range
+void setParam(Program::Holder& h, const EventDef& d, const NodeDef* group) {
+    h.param = paramOf(d, group);
+    if (const uint32_t i = paramNamed(d, h.param); i != kMissing) {
+        h.min = d.params[i].min;
+        h.max = d.params[i].max;
+    } else if (h.param == d.param) {
+        h.min = d.paramMin;
+        h.max = d.paramMax;
+    }
+}
+
+// Where a child is full: its `when`, or evenly spaced for those without one
+void placeBlend(Program::Holder& h) {
+    std::vector<float> at;
+    for (size_t i = 0; i < h.children.size(); ++i) {
+        Program::Child& c = h.children[i];
+        if (!c.hasWhen) c.when = h.children.size() > 1 ? h.min + (h.max - h.min) * static_cast<float>(i) / static_cast<float>(h.children.size() - 1) : h.min;
+        if (std::isfinite(c.when)) at.push_back(c.when);
+    }
+    std::sort(at.begin(), at.end());
+    for (Program::Child& c : h.children) {
+        c.below = c.above = c.when;
+        if (!std::isfinite(c.when)) continue;
+        const auto first = std::lower_bound(at.begin(), at.end(), c.when);
+        if (first != at.begin()) c.below = *(first - 1);
+        if (const auto next = std::upper_bound(at.begin(), at.end(), c.when); next != at.end()) c.above = *next;
+    }
+}
+
+} // namespace
+
+float lfoValue(LfoShape shape, double cycles, uint32_t seed) {
+    const double cycle = std::floor(cycles);
+    const float at = static_cast<float>(cycles - cycle); // 0..1
+    switch (shape) {
+    case LfoShape::Sine: return 0.5f + 0.5f * std::sin(6.2831853f * at);
+    case LfoShape::Triangle: return 1.0f - std::fabs(2.0f * at - 1.0f);
+    case LfoShape::Square: return at < 0.5f ? 1.0f : 0.0f;
+    case LfoShape::Saw: return at;
+    case LfoShape::Random: { // the cycle's number, mixed (splitmix64)
+        uint64_t x = (static_cast<uint64_t>(seed) << 32) + static_cast<uint64_t>(static_cast<int64_t>(cycle)) + 0x9e3779b97f4a7c15ull;
+        x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
+        x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
+        return static_cast<float>((x ^ (x >> 31)) >> 40) / 16777216.0f;
+    }
+    }
+    return 0.0f;
+}
+
+bool needsProgram(const EventDef& d) { return !d.params.empty() || !d.modulators.empty() || !d.curves.empty() || !d.nodes.empty(); }
+
+uint32_t programsCompiled() { return g_compiled.load(std::memory_order_relaxed); }
+
+uint32_t partNamed(const EventDef& d, const std::string& id) {
+    for (size_t i = 0; i < d.nodes.size(); ++i)
+        if (d.nodes[i].id == id) return static_cast<uint32_t>(i + 1);
+    return kMissing;
+}
+
+uint32_t paramNamed(const EventDef& d, const std::string& name) {
+    for (size_t i = 0; i < d.params.size(); ++i)
+        if (d.params[i].name == name) return static_cast<uint32_t>(i);
+    return kMissing;
+}
+
+bool stateValue(const ParamDef& p, std::string_view state, float& out) {
+    for (const ParamState& s : p.states)
+        if (s.name == state) {
+            out = s.value;
+            return true;
+        }
+    return false;
+}
+
+std::unique_ptr<Program> compile(const EventDef& d, const std::vector<uint32_t>& own, const std::function<uint32_t(const ClipRef&)>& clip,
+                                 const std::function<uint32_t(const std::string&)>& bus) {
+    g_compiled.fetch_add(1, std::memory_order_relaxed);
+    auto program = std::make_unique<Program>();
+    Program& p = *program;
+    std::unordered_map<std::string, uint32_t> ids; // the first of a name, as the reader keeps it
+    for (size_t i = 0; i < d.nodes.size(); ++i) ids.emplace(d.nodes[i].id, static_cast<uint32_t>(i + 1));
+    p.holders.resize(d.nodes.size() + 1);
+    p.holders[0].container = d.container;
+    setParam(p.holders[0], d, nullptr);
+    // A blend and a layer leave missing clips out (what is left is spaced evenly); the others may pick one, which is dropped as a missing clip
+    const auto together = [](Container c) { return c == Container::Blend || c == Container::Layer; };
+    const auto plain = [&](Program::Holder& h, const std::vector<uint32_t>& clips, const std::vector<float>& weights) {
+        for (size_t i = 0; i < clips.size(); ++i) {
+            if (clips[i] == kMissing && together(h.container)) continue;
+            Program::Child c;
+            c.clip = clips[i];
+            c.ref = static_cast<uint32_t>(i);
+            h.children.push_back(c);
+        }
+        if (!weights.empty() && !together(h.container)) {
+            h.weights = weights;
+            h.weights.resize(clips.size(), 1.0f);
+        }
+    };
+    plain(p.holders[0], own, d.weights);
+    std::vector<uint32_t> clips(d.nodes.size(), kMissing); // of clip parts
+    for (size_t i = 0; i < d.nodes.size(); ++i) {
+        const NodeDef& n = d.nodes[i];
+        Program::Holder& h = p.holders[i + 1];
+        h.loop = n.kind == NodeKind::Clip && n.loop;
+        if (n.kind == NodeKind::Clip) {
+            clips[i] = clip(n.clip);
+            if (clips[i] != kMissing) p.clips.push_back(clips[i]);
+        } else if (n.kind == NodeKind::Group) {
+            h.container = n.container;
+            setParam(h, d, &n);
+            std::vector<uint32_t> list;
+            for (const ClipRef& c : n.clips) {
+                list.push_back(clip(c));
+                if (list.back() != kMissing) p.clips.push_back(list.back());
+            }
+            plain(h, list, n.weights);
+        }
+    }
+    const auto parentOf = [&](const NodeDef& n) { // kMissing: it isn't in the event
+        if (n.in.empty()) return 0u;
+        const auto at = ids.find(n.in);
+        return at == ids.end() || d.nodes[at->second - 1].kind == NodeKind::Clip ? kMissing : at->second;
+    };
+    for (size_t i = 0; i < d.nodes.size(); ++i) {
+        const NodeDef& n = d.nodes[i];
+        // Tracks and start and end parts need a timeline, which there isn't yet: they don't play
+        if (n.kind == NodeKind::Track || (n.in.empty() && n.part != Part::Body)) continue;
+        const uint32_t parent = parentOf(n);
+        if (parent == kMissing) continue;
+        uint32_t depth = 1; // of the groups it is in. One inside itself goes on forever
+        for (uint32_t at = parent; at != 0 && at != kMissing && depth <= kMaxNesting + 1; ++depth) at = parentOf(d.nodes[at - 1]);
+        if (depth > kMaxNesting + 1) continue;
+        Program::Holder& h = p.holders[parent];
+        if (n.kind == NodeKind::Clip && clips[i] == kMissing && together(h.container)) continue;
+        Program::Child c;
+        c.holder = static_cast<uint32_t>(i + 1);
+        c.group = n.kind == NodeKind::Group;
+        c.clip = clips[i];
+        c.hasWhen = !n.when.empty();
+        if (c.hasWhen && !parseFinite(n.when, c.when)) {
+            c.when = std::numeric_limits<float>::quiet_NaN();
+            if (const uint32_t param = paramNamed(d, h.param); param != kMissing) stateValue(d.params[param], n.when, c.when);
+        }
+        h.whens = h.whens || c.hasWhen;
+        if (n.weight != 1.0f && h.weights.empty()) h.weights.assign(h.children.size(), 1.0f);
+        if (!h.weights.empty()) h.weights.push_back(std::max(n.weight, 0.0f));
+        p.holders[i + 1].placed = true;
+        p.holders[i + 1].parent = parent;
+        p.holders[i + 1].slot = static_cast<uint32_t>(h.children.size());
+        h.children.push_back(c);
+    }
+    for (Program::Holder& h : p.holders)
+        if (h.container == Container::Blend) placeBlend(h);
+
+    for (const ModulatorDef& m : d.modulators) p.buses.push_back(m.kind == ModulatorKind::Follower ? bus(m.bus.empty() ? "master" : m.bus) : kMissing);
+    for (const CurveDef& def : d.curves) {
+        if (def.points.empty()) continue;
+        Program::Curve c;
+        c.def = &def;
+        c.from = paramNamed(d, def.from);
+        for (size_t i = 0; c.from == kMissing && i < d.modulators.size(); ++i)
+            if (d.modulators[i].name == def.from) {
+                c.from = static_cast<uint32_t>(i);
+                c.modulator = true;
+            }
+        if (c.from == kMissing) continue;
+        std::string_view value = def.target;
+        if (const size_t dot = value.rfind('.'); dot != std::string_view::npos) {
+            const auto at = ids.find(std::string(value.substr(0, dot)));
+            if (at == ids.end()) continue;
+            c.holder = at->second;
+            value.remove_prefix(dot + 1);
+        }
+        if (value == "volume") c.target = Program::Target::Volume;
+        else if (value == "pitch") c.target = Program::Target::Pitch;
+        else if (value == "lowpass") c.target = Program::Target::Lowpass;
+        else continue;
+        for (const CurvePoint& point : def.points) c.peak = std::max(c.peak, point.y);
+        if (c.target == Program::Target::Lowpass) p.holders[c.holder].lowpass = true;
+        if (c.modulator && c.target == Program::Target::Volume && c.holder == 0 && d.modulators[c.from].kind == ModulatorKind::Adsr)
+            p.release = std::max(p.release, d.modulators[c.from].release);
+        p.curves.push_back(c);
+    }
+    return program;
+}
+
+float blendWeight(const Program::Holder& h, uint32_t child, float value) {
+    const Program::Child& c = h.children[child];
+    if (value < c.when) return c.below < c.when ? std::max((value - c.below) / (c.when - c.below), 0.0f) : 1.0f;
+    if (value > c.when) return c.above > c.when ? std::max((c.above - value) / (c.above - c.when), 0.0f) : 1.0f;
+    return value == c.when ? 1.0f : 0.0f;
+}
+
+uint32_t switchChild(const Program::Holder& h, float value) {
+    const auto count = static_cast<uint32_t>(h.children.size());
+    if (count == 0) return kMissing;
+    if (!h.whens) return static_cast<uint32_t>(std::lround(std::clamp(std::isfinite(value) ? value : 0.0f, 0.0f, static_cast<float>(count - 1))));
+    uint32_t best = kMissing, other = kMissing;
+    float nearest = 0.5f;
+    for (uint32_t i = 0; i < count; ++i) {
+        const Program::Child& c = h.children[i];
+        if (!c.hasWhen) {
+            if (other == kMissing) other = i;
+            continue;
+        }
+        const float away = std::fabs(value - c.when);
+        if (away < nearest || (best == kMissing && away <= nearest)) {
+            best = i;
+            nearest = away;
+        }
+    }
+    return best != kMissing ? best : other;
+}
+
+void releaseModulators(Motion& m) {
+    if (m.released) return;
+    m.released = true;
+    // Only adsr look at these two again
+    for (Motion::Modulator& s : m.modulators) s.from = s.value;
+}
+
+void moveModulators(Motion& m, const EventDef& d, const Program& p, const std::function<float(uint32_t)>& heard, double dt) {
+    for (size_t i = 0; i < d.modulators.size(); ++i) {
+        const ModulatorDef& def = d.modulators[i];
+        Motion::Modulator& s = m.modulators[i];
+        switch (def.kind) {
+        case ModulatorKind::Lfo:
+            if (!m.fresh) s.age += static_cast<double>(std::max(def.rate, 0.0f)) * dt;
+            s.value = lfoValue(def.shape, s.age + static_cast<double>(def.phase), s.seed);
+            break;
+        case ModulatorKind::Adsr: {
+            const float step = static_cast<float>(dt);
+            if (m.released) {
+                s.value = def.release > 0.0f ? std::max(s.value - s.from * step / def.release, 0.0f) : 0.0f;
+                break;
+            }
+            if (!m.fresh) s.age += dt;
+            const float at = static_cast<float>(s.age), sustain = std::clamp(def.sustain, 0.0f, 1.0f);
+            if (at < def.attack) s.value = at / def.attack;
+            else if (at < def.attack + def.decay) s.value = 1.0f + (sustain - 1.0f) * (at - def.attack) / def.decay;
+            else s.value = sustain;
+            break;
+        }
+        case ModulatorKind::Follower: {
+            const float level = heard(p.buses[i]);
+            const float db = level > 0.0f ? 20.0f * std::log10(level) : -200.0f;
+            const float to = def.max > def.min ? std::clamp((db - def.min) / (def.max - def.min), 0.0f, 1.0f) : (db >= def.max ? 1.0f : 0.0f);
+            const float seconds = to > s.value ? def.attack : def.release;
+            if (m.fresh || seconds <= 0.0f) s.value = to;
+            else s.value += (to - s.value) * (1.0f - std::exp(-static_cast<float>(dt) / seconds));
+            break;
+        }
+        }
+    }
+}
+
+void applyCurves(Motion& m, const Program& p) {
+    std::fill(m.gains.begin(), m.gains.end(), Motion::Gain{});
+    for (const Program::Curve& c : p.curves) {
+        const float y = curveValue(c.def->points, c.modulator ? m.modulators[c.from].value : m.params[c.from]);
+        Motion::Gain& g = m.gains[c.holder];
+        switch (c.target) {
+        case Program::Target::Volume:
+            g.volume *= std::max(y, 0.0f);
+            g.reach *= std::max(c.modulator ? c.peak : y, 0.0f);
+            break;
+        case Program::Target::Pitch: g.pitch *= std::max(y, 0.0f); break;
+        case Program::Target::Lowpass:
+            if (y > 0.0f) g.lowpass = g.lowpass > 0.0f ? std::min(g.lowpass, y) : y;
+            break;
+        }
+    }
+}
+
+} // namespace mkaudio

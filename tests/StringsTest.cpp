@@ -43,7 +43,7 @@ int main() {
     int missing = 0;
     // The ones Mixer.h lists; fewer found means the calls look different now
     const std::vector<std::string> reasons = dropReasons();
-    for (const char* known : {"cooldown", "max instances", "max instances (stolen)", "voice limit", "same frame", "missing event", "missing clip", "inaudible",
+    for (const char* known : {"cooldown", "max instances", "max instances (stolen)", "voice limit", "same frame", "missing event", "missing clip", "nothing picked", "inaudible",
                               "line waited too long", "line interrupted", "missing music"}) {
         if (std::find(reasons.begin(), reasons.end(), known) != reasons.end()) continue;
         std::printf("  FAIL src: no cull(...) call with the reason \"%s\"\n", known);

@@ -1,5 +1,7 @@
 #include "mkaudio/Golden.h"
 
+#include "Program.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -24,6 +26,8 @@ void writeList(std::string& out, const char* key, const std::vector<float>& valu
     out += "\n";
 }
 
+constexpr double kLongestEnd = 30.0; // seconds a stopped sound may go on
+
 // Plays events of a file together on a mixer without a device, at 60 updates a second like a game, and hands every rendered chunk to sink
 // (interleaved samples, frames, channels). Loops and sounds longer than limit seconds are stopped there; tail seconds follow the end
 template <class Sink>
@@ -47,17 +51,23 @@ bool playAlone(const EventFile& file, const std::vector<std::string>& names, uin
     const uint32_t channels = mixer.channels();
     const uint32_t frameFrames = rate / 60;
     std::vector<float> buffer(static_cast<size_t>(frameFrames) * channels);
+    // An adsr goes on after stop(). Events without parameters or parts keep the end their goldens were recorded with
+    const bool rings = std::any_of(file.events.begin(), file.events.end(), [&](const EventDef& e) {
+        return needsProgram(e) && std::find(names.begin(), names.end(), e.name) != names.end();
+    });
     double time = 0.0, endedAt = -1.0;
-    bool started = false;
-    while (time < limit + tail) {
+    bool started = false, stopped = false;
+    while (time < limit + tail || (rings && time < limit + kLongestEnd)) {
         if (endedAt < 0.0 && time >= limit) {
             for (const Handle& h : handles) mixer.stop(h);
             endedAt = time;
+            stopped = true;
         }
         mixer.update(1.0 / 60.0);
         const bool playing = std::any_of(handles.begin(), handles.end(), [&](const Handle& h) { return mixer.playing(h); });
         started = started || playing;
         if (started && !playing && endedAt < 0.0) endedAt = time;
+        if (stopped && playing && rings) endedAt = time;
         if (endedAt >= 0.0 && time >= endedAt + tail) break;
         const uint64_t got = mixer.render(buffer.data(), frameFrames);
         sink(buffer.data(), got, channels);
@@ -65,6 +75,11 @@ bool playAlone(const EventFile& file, const std::vector<std::string>& names, uin
     }
     if (!started) error = "the event didn't play (missing clip, or culled)";
     return started;
+}
+
+// Goes on until it is stopped: the event loops, or a clip in it
+bool endless(const EventDef& d) {
+    return d.loop || std::any_of(d.nodes.begin(), d.nodes.end(), [](const NodeDef& n) { return n.kind == NodeKind::Clip && n.loop; });
 }
 
 const EventDef* findEvent(const EventFile& file, const std::string& name, std::string& error) {
@@ -94,7 +109,7 @@ bool renderEnvelope(const EventFile& file, const std::string& event, Envelope& o
     if (!def) return false;
     double sumSquares = 0.0, peak = 0.0;
     uint32_t inBlock = 0;
-    const double limit = def->loop ? std::min(options.loopSeconds, options.maxSeconds) : options.maxSeconds;
+    const double limit = endless(*def) ? std::min(options.loopSeconds, options.maxSeconds) : options.maxSeconds;
     const bool started = playAlone(file, {event}, out.sampleRate, options.seed, limit, options.tailSeconds, error,
                                    [&](const float* samples, uint64_t frames, uint32_t channels) {
         for (uint64_t f = 0; f < frames; ++f) {
@@ -170,7 +185,7 @@ bool renderEvent(const EventFile& file, const std::string& event, Rendered& out,
     alone.buses = file.buses;
     alone.events.push_back(*def);
     alone.events[0].stream = false; // rendering runs faster than a stream is read
-    const double limit = def->loop ? std::min(options.loopSeconds, options.maxSeconds) : options.maxSeconds;
+    const double limit = endless(*def) ? std::min(options.loopSeconds, options.maxSeconds) : options.maxSeconds;
     if (!playAlone(alone, {event}, out.sampleRate, options.seed, limit, options.tailSeconds, error, [&](const float* s, uint64_t frames, uint32_t channels) {
             out.channels = channels;
             out.samples.insert(out.samples.end(), s, s + frames * channels);

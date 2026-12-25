@@ -329,6 +329,15 @@ float curveValue(const std::vector<CurvePoint>& points, float x) {
     return a.y + (b.y - a.y) * at;
 }
 
+const std::string& paramOf(const EventDef& event, const NodeDef* group) { return group && !group->param.empty() ? group->param : event.param; }
+
+const std::string& whenParamOf(const EventDef& event, const NodeDef& part) {
+    static const std::string none;
+    if (part.in.empty()) return event.param;
+    const auto in = std::find_if(event.nodes.begin(), event.nodes.end(), [&](const NodeDef& n) { return n.id == part.in; });
+    return in == event.nodes.end() ? none : paramOf(event, &*in);
+}
+
 bool validId(std::string_view id) { return plainWord(id) && id != kReservedId; }
 
 std::string freeId(const EventDef& event, std::string_view wish) {

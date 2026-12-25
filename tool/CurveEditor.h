@@ -1,0 +1,27 @@
+#pragma once
+
+// The curve of a parameter or modulator (mkaudio::CurvePoint): a graph to edit with the mouse.
+//   double-click   adds a point           drag   moves one
+//   right-click    on a point: its values, the shape of the line after it, remove. Elsewhere: the point before it
+#include "mkaudio/EventParts.h"
+
+#include <cmath>
+#include <vector>
+
+namespace mkaudio::tool {
+
+struct CurveView {
+    float xMin = 0.0f, xMax = 1.0f; // of the parameter. Points outside are shown too
+    float yMin = 0.0f, yMax = 1.0f;
+    bool hertz = false; // y on a logarithmic scale from 20 Hz, the bottom is 0 (off)
+    const char* yFormat = "%.2f";
+    float at = NAN; // the preview's value, a vertical line
+    bool endsOnly = false; // the first and last point stay at their x (the short form of an event)
+};
+// True when the points changed. They stay in rising order of x
+bool curveEditor(const char* id, std::vector<CurvePoint>& points, const CurveView& view);
+
+float rounded(float v, float range);        // to a 1000th or so of the range, so what the mouse sets is a short number in the file
+const char* shapeText(CurveShape shape); // in the user's language
+
+} // namespace mkaudio::tool

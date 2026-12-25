@@ -124,6 +124,10 @@ bool validId(std::string_view id);
 // An id no part of the event has yet, made from wish (a file name, a word)
 std::string freeId(const EventDef& event, std::string_view wish);
 
+// The parameter a switch or blend goes by: the group's own, else the event's. group null: the event itself
+const std::string& paramOf(const EventDef& event, const NodeDef* group);
+// The parameter `when` of a part is about: that of the group it is in (empty: it is in none)
+const std::string& whenParamOf(const EventDef& event, const NodeDef& part);
 const char* containerName(Container c);
 const char* falloffName(Falloff f);
 const char* stealName(Steal s);

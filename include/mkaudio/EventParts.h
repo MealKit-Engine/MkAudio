@@ -79,6 +79,9 @@ struct ModulatorDef {
     float min = -40.0f, max = 0.0f;
 };
 ModulatorDef defaultModulator(ModulatorKind kind);
+// 0..1 of a wave after this many cycles (seconds * rate + phase). A sine starts in the middle and rises, a triangle and a saw start at 0, a square
+// at 1. Random holds a new value each cycle, another row of them for another seed
+float lfoValue(LfoShape shape, double cycles, uint32_t seed = 0);
 
 enum class NodeKind : uint8_t { Clip, Group, Track };
 enum class Part : uint8_t { Body, Start, End };

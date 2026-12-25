@@ -21,10 +21,10 @@ enum class Issue : uint8_t {
     NoClips,         // the event or track has nothing to play
     MissingClip,     // the file isn't there
     UnreadableClip,  // the file can't be decoded
-    NoParam,         // switch or blend without a parameter
+    NoParam,         // switch or blend without a parameter of its own or of the event
     UnknownBus,      // not a standard bus and not defined
     DucksItself,     // duckBy or sidechain names the bus itself or one inside it
-    TooManyClips,    // a blend plays the first 4, a track the first 8 stems
+    TooManyClips,    // a blend or layer plays the first 4 (32 clips in an event with parameters or parts), music the first 8 stems
     WeightsIgnored,  // weights on a container that isn't random
     RepeatIgnored,   // a loop never ends, so it never repeats
     Distances,       // maxDistance isn't past minDistance
@@ -37,9 +37,17 @@ enum class Issue : uint8_t {
     PresetLoop,      // a preset made from itself
     UnknownParent,   // a part inside something that isn't a group or track, inside itself, or too deep (kMaxNesting)
     EmptyGroup,      // a group or track with nothing in it
+    UnknownSource,   // a curve from something that isn't a parameter or modulator of the event
+    UnknownTarget,   // a curve to something a sound doesn't have, or to a part that isn't there
+    CurveOrder,      // points of a curve that go back
+    ParamRange,      // max isn't over min, or the default or a state is outside
+    UnknownState,    // `when` is neither a number nor a state of the parameter: never picked
+    UnusedModulator, // no curve starts at it
+    LfoFast,         // faster than the mixer moves values (kLfoLimit)
     Memory,          // all clips together are over the budget (stays the last one)
 };
 inline constexpr uint32_t kMaxNesting = 8; // groups and tracks inside each other
+inline constexpr float kLfoLimit = 20.0f;  // Hz: values move once per update of the game
 // English text with one %s for Problem::detail
 const char* issueText(Issue issue);
 

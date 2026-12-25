@@ -54,6 +54,11 @@ const char* containerText(Container c);
 int clipCount(const EventDef& e); // in the plain list and in the parts
 const ClipRef* clipAt(const EventDef& e, size_t index); // of the plain list, or the first of the parts; null: no clip
 
+std::string textOf(const EventDef& e); // everything an event holds: the same text, the same event (EventPresets.cpp)
+
+// The buses to choose from, with `master` also that one (App.cpp)
+bool busCombo(const char* label, std::string& bus, const EventFile& file, bool allowNone, bool master = false);
+
 // The semibold font while a value isn't its preset's (EventPresets.cpp)
 struct OwnFont {
     explicit OwnFont(bool own);

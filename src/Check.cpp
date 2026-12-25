@@ -1,7 +1,9 @@
 #include "mkaudio/Check.h"
 
 #include "EventItems.h"
+#include "EventText.h"
 #include "MiniaudioConfig.h"
+#include "Program.h"
 
 #include <algorithm>
 #include <cmath>
@@ -69,6 +71,13 @@ const char* issueText(Issue issue) {
     case Issue::PresetLoop: return "it is made from itself, through %s";
     case Issue::UnknownParent: return "never plays, it isn't inside a group or track of this event (at most 8 deep): %s";
     case Issue::EmptyGroup: return "nothing is in %s";
+    case Issue::UnknownSource: return "a curve starts at %s, which this event doesn't have";
+    case Issue::UnknownTarget: return "a curve goes to %s, which doesn't exist here";
+    case Issue::CurveOrder: return "the points of a curve go back: %s";
+    case Issue::ParamRange: return "a parameter's range, default or state doesn't fit: %s";
+    case Issue::UnknownState: return "never picked, it is no number or state of the parameter: %s";
+    case Issue::UnusedModulator: return "no curve uses the modulator %s";
+    case Issue::LfoFast: return "the wave is too fast to follow (at most 20 a second): %s";
     case Issue::Memory: return "clips in memory are over the budget: %s";
     }
     return "%s";
@@ -157,7 +166,7 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
         std::vector<Holder> holders{{e.container, !e.param.empty(), e.clips.size(), weighted(e.weights)}}; // the event, then each part
         for (const NodeDef& n : e.nodes) {
             ids.emplace(n.id, holders.size());
-            holders.push_back({n.container, !n.param.empty(), n.kind == NodeKind::Group ? n.clips.size() : 0, n.kind == NodeKind::Group && weighted(n.weights)});
+            holders.push_back({n.container, !paramOf(e, &n).empty(), n.kind == NodeKind::Group ? n.clips.size() : 0, n.kind == NodeKind::Group && weighted(n.weights)});
         }
         for (const NodeDef& n : e.nodes) {
             const auto parentOf = [&](const NodeDef& node) { // 0: not a group or track
@@ -183,9 +192,45 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
                 add(Issue::NoParam, false, "event", e.name, containerName(h.container));
             if (h.container != Container::Random && h.weighted) add(Issue::WeightsIgnored, false, "event", e.name, containerName(h.container));
         }
-        for (const ModulatorDef& m : e.modulators)
+        for (const NodeDef& n : e.nodes) {
+            float value = 0.0f;
+            if (n.when.empty() || parseFinite(n.when, value)) continue;
+            const auto in = n.in.empty() ? ids.end() : ids.find(n.in);
+            const uint32_t param = paramNamed(e, paramOf(e, in == ids.end() ? nullptr : &e.nodes[in->second - 1]));
+            if (param == kMissing || !stateValue(e.params[param], n.when, value)) add(Issue::UnknownState, false, "event", e.name, n.id + ".when " + n.when);
+        }
+        for (const ParamDef& p : e.params) {
+            const auto outside = [&](float v) { return v < p.min || v > p.max; };
+            if (!(p.max > p.min) || (p.hasInitial && outside(p.initial)) || std::any_of(p.states.begin(), p.states.end(), [&](const ParamState& s) { return outside(s.value); }))
+                add(Issue::ParamRange, false, "event", e.name, p.name);
+        }
+        for (const CurveDef& c : e.curves) {
+            const std::string name = c.from + " -> " + c.target;
+            const bool modulator = std::any_of(e.modulators.begin(), e.modulators.end(), [&](const ModulatorDef& m) { return m.name == c.from; });
+            if (!modulator && paramNamed(e, c.from) == kMissing) add(Issue::UnknownSource, false, "event", e.name, c.from);
+            const size_t dot = c.target.rfind('.');
+            const std::string value = dot == std::string::npos ? c.target : c.target.substr(dot + 1);
+            if ((value != "volume" && value != "pitch" && value != "lowpass") || (dot != std::string::npos && !ids.count(c.target.substr(0, dot))))
+                add(Issue::UnknownTarget, false, "event", e.name, c.target);
+            for (size_t i = 1; i < c.points.size(); ++i)
+                if (c.points[i].x < c.points[i - 1].x) {
+                    add(Issue::CurveOrder, false, "event", e.name, name);
+                    break;
+                }
+        }
+        for (const ModulatorDef& m : e.modulators) {
             if (m.kind == ModulatorKind::Follower) bus("event", e.name, m.bus);
-        if (e.container == Container::Blend && e.clips.size() > 4) add(Issue::TooManyClips, false, "event", e.name, "4");
+            if (std::none_of(e.curves.begin(), e.curves.end(), [&](const CurveDef& c) { return c.from == m.name; }))
+                add(Issue::UnusedModulator, false, "event", e.name, m.name);
+            else if (m.kind == ModulatorKind::Lfo && m.rate > kLfoLimit) add(Issue::LfoFast, false, "event", e.name, m.name + text(" (%g Hz)", static_cast<double>(m.rate)));
+        }
+        if (!needsProgram(e)) {
+            if ((e.container == Container::Blend || e.container == Container::Layer) && e.clips.size() > 4) add(Issue::TooManyClips, false, "event", e.name, "4");
+        } else if (std::any_of(holders.begin(), holders.end(), [](const Holder& h) {
+                       return (h.container == Container::Blend || h.container == Container::Layer) && h.children > kMaxParts;
+                   })) {
+            add(Issue::TooManyClips, false, "event", e.name, std::to_string(kMaxParts));
+        }
         if (e.loop && (e.repeatMin > 0.0f || e.repeatMax > 0.0f)) add(Issue::RepeatIgnored, false, "event", e.name);
         if (e.spatial && e.maxDistance <= e.minDistance)
             add(Issue::Distances, false, "event", e.name, text("%g m, %g m", static_cast<double>(e.minDistance), static_cast<double>(e.maxDistance)));

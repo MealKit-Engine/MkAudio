@@ -392,10 +392,11 @@ void testStructureChecks() {
     CHECK(count(Issue::UnknownBus, "parts", "nobus") == 1);
     CHECK(count(Issue::UnknownParent, "deep") == 2 && count(Issue::UnknownParent, "deep", "g9") == 1 && count(Issue::UnknownParent, "deep", "d") == 1);
     CHECK(count(Issue::NoClips, "none") == 1 && count(Issue::EmptyGroup, "none", "g") == 1);
-    CHECK(problems.size() == 16);
+    CHECK(count(Issue::UnusedModulator, "parts", "m") == 1);
+    CHECK(problems.size() == 17);
     for (const Problem& p : problems) {
         CHECK(std::strstr(issueText(p.issue), "%s"));
-        if (problems.size() != 16) std::printf("  %s %s: %s %s\n", p.kind.c_str(), p.name.c_str(), issueText(p.issue), p.detail.c_str());
+        if (problems.size() != 17) std::printf("  %s %s: %s %s\n", p.kind.c_str(), p.name.c_str(), issueText(p.issue), p.detail.c_str());
     }
     std::remove(file.c_str());
 

@@ -3,11 +3,13 @@
 // Shared by the files of mkaudio_tests: checks, WAV files, mixers without a device and what they rendered
 #include "mkaudio/Mixer.h"
 
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 inline int g_failed = 0;
@@ -105,13 +107,15 @@ inline mkaudio::BusInfo busInfo(const mkaudio::Mixer& mixer, const char* name) {
     return {};
 }
 
-// Renders seconds with 60 updates a second and returns the left channel. each runs before every update
+// Renders seconds with 60 updates a second and returns the left channel. each runs before every update. wait: real time between an update, which can open
+// or move a stream, and the mixing that reads it
 template <class Each>
-std::vector<float> renderLeft(mkaudio::Mixer& mixer, double seconds, Each&& each) {
+std::vector<float> renderLeft(mkaudio::Mixer& mixer, double seconds, Each&& each, std::chrono::milliseconds wait = {}) {
     std::vector<float> left, out(800 * 2);
     for (int i = 0; i < static_cast<int>(seconds * 60.0 + 0.5); ++i) {
         each(i);
         mixer.update(1.0 / 60.0);
+        if (wait.count() > 0) std::this_thread::sleep_for(wait);
         const uint64_t got = mixer.render(out.data(), 800);
         for (uint64_t f = 0; f < got; ++f) left.push_back(out[f * 2]);
     }
@@ -119,6 +123,26 @@ std::vector<float> renderLeft(mkaudio::Mixer& mixer, double seconds, Each&& each
 }
 inline std::vector<float> renderLeft(mkaudio::Mixer& mixer, double seconds) {
     return renderLeft(mixer, seconds, [](int) {});
+}
+// A continuous sound of streams, from its start on. Another thread reads the streams; on a busy machine it can come too late, and the mixer then plays
+// silence. That is a run of zeros, which play(ms) is asked to repeat with more real time per update. The sound has to be there after `within` seconds.
+// One that always has a gap or is always late fails
+template <class Play>
+std::vector<float> steady(double within, Play&& play) {
+    std::vector<float> s;
+    for (const int ms : {3, 12, 50}) {
+        s = play(std::chrono::milliseconds(ms));
+        size_t at = 0, zeros = 0, most = 0;
+        while (at < s.size() && s[at] == 0.0f) ++at;
+        const size_t start = at;
+        for (; at < s.size(); ++at) {
+            zeros = s[at] == 0.0f ? zeros + 1 : 0;
+            most = zeros > most ? zeros : most;
+        }
+        if (most < 8 && start <= static_cast<size_t>(within * 48000.0)) return s;
+    }
+    CHECK(!"a stream without gaps");
+    return s;
 }
 inline float peakOf(const std::vector<float>& s, double from, double to) {
     float peak = 0.0f;

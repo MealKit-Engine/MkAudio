@@ -123,6 +123,10 @@ void fxProcess(ma_node* node, const float** framesIn, ma_uint32* frameCountIn, f
     float level = 0.0f;
     for (ma_uint32 i = 0; i < frames * channels; ++i) level = std::max(level, std::fabs(out[i]));
     fx->level.store(level, std::memory_order_relaxed);
+    if (fx->followed.load(std::memory_order_relaxed)) {
+        float was = fx->loudest.load(std::memory_order_relaxed);
+        while (level > was && !fx->loudest.compare_exchange_weak(was, level, std::memory_order_relaxed)) {} // the main thread takes it meanwhile
+    }
     fx->peak.store(std::max(level, fx->peak.load(std::memory_order_relaxed) * 0.97f), std::memory_order_relaxed); // decays slowly
     if (input) *frameCountIn = frames;
     *frameCountOut = frames;

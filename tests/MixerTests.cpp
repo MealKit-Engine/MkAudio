@@ -8,6 +8,7 @@
 #include "mkaudio/Mixer.h"
 
 #include <chrono>
+#include <filesystem>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -420,6 +421,57 @@ void testFileLimitAndBrokenFiles() {
     }
     (void)opened;
     std::remove(fuzz.c_str());
+}
+
+// A file that can't be read is asked about once; after it was repaired it plays. Opening it again and again wrote to freed memory
+void testUnreadable() {
+    const std::string file = "mkaudio_t_unreadable.wav", good = "mkaudio_t_readable.wav";
+    CHECK(writeWav(good, 0.3, 440.0));
+    std::vector<uint8_t> bytes(static_cast<size_t>(std::filesystem::file_size(good)));
+    if (FILE* f = std::fopen(good.c_str(), "rb")) {
+        CHECK(std::fread(bytes.data(), 1, bytes.size(), f) == bytes.size());
+        std::fclose(f);
+    }
+    const std::string junk = "RIFFgarbage not a wav at all";
+    for (const bool packed : {false, true}) {
+        if (FILE* f = std::fopen(file.c_str(), "wb")) {
+            std::fputs(junk.c_str(), f);
+            std::fclose(f);
+        }
+        std::vector<uint8_t> pack(junk.begin(), junk.end());
+        mkaudio::Desc desc;
+        desc.noDevice = true;
+        if (packed)
+            desc.readFile = [&](const std::string&, std::vector<uint8_t>& out) {
+                out = pack;
+                return true;
+            };
+        mkaudio::Mixer mixer;
+        CHECK(mixer.init(desc));
+        const mkaudio::EventDef a = event("a", file), b = event("b", file);
+        mkaudio::EventDef c = event("c", file);
+        c.stream = true;
+        mkaudio::MusicDef song;
+        song.name = "song";
+        song.stems = {{"stem", file}};
+        mixer.setMusic({song});
+        for (int i = 0; i < 3; ++i) {
+            mixer.setEvents(i ? std::vector<mkaudio::EventDef>{a, b, c} : std::vector<mkaudio::EventDef>{a});
+            for (const char* name : {"a", "b", "c"}) mixer.play2D(name);
+            mixer.playMusic("song");
+            CHECK(frame(mixer) == 0.0f);
+        }
+        if (packed) pack = bytes;
+        else std::filesystem::copy_file(good, file, std::filesystem::copy_options::overwrite_existing);
+        mixer.setEvents({a, b, c});
+        for (const char* name : {"a", "b", "c"}) {
+            mixer.stopAll();
+            for (int i = 0; i < 4; ++i) frame(mixer);
+            mixer.play2D(name);
+            CHECK(frame(mixer) > 0.05f);
+        }
+    }
+    for (const std::string& f : {file, good}) std::remove(f.c_str());
 }
 
 // PCM streams (voice chat) play on a bus and respect its volume; the microphone ring buffer works without a device
@@ -909,10 +961,12 @@ void testMusicLoop() {
     d.crossfade = 0.0f;
     d.loopStart = 0.5f;
     const auto play = [&](const mkaudio::MusicDef& def) {
-        Quiet q;
-        q.mixer.setMusic({def});
-        q.mixer.playMusic("song"); // starts 50 ms ahead
-        return renderLeft(q.mixer, 4.0, [](int) { std::this_thread::sleep_for(std::chrono::milliseconds(2)); }); // the stream is read on another thread
+        return steady(0.07, [&](std::chrono::milliseconds wait) {
+            Quiet q;
+            q.mixer.setMusic({def});
+            q.mixer.playMusic("song"); // starts 50 ms ahead
+            return renderLeft(q.mixer, 4.0, [](int) {}, wait);
+        });
     };
     std::vector<float> s = play(d);
     CHECK(closeTo(hzOf(s, 0.1, 0.5), 300.0, 4.0));
@@ -1097,9 +1151,14 @@ void testDropNumbers() {
 }
 
 void formatTests(); // FormatTests.cpp
+void paramTests();  // ParamTests.cpp
+int updateGolden();
 
-int main() {
+// --update-golden: records tests/golden/format3.golden again (never format 2's, that is how existing projects sound)
+int main(int argc, char** argv) {
+    if (argc > 1 && std::strcmp(argv[1], "--update-golden") == 0) return updateGolden();
     formatTests();
+    paramTests();
     testDropNumbers();
     testEventFile3();
     testContainersAndTiming();
@@ -1117,6 +1176,7 @@ int main() {
     testSpatialMixMusic();
     testReadFile();
     testFileLimitAndBrokenFiles();
+    testUnreadable();
     testStreamAndCapture();
     testSpatialStream();
     testAudition();
