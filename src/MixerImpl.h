@@ -665,7 +665,7 @@ struct Mixer::Impl {
     std::vector<std::shared_ptr<ClipLoad>> leaving; // dropped, but another thread is at one still
     bool loadsMoved = false; // a bank may be complete
     CpuMeter cpu;
-    OutputRing output;
+    OutputRing ring; // Mixer::heard
     uint64_t clipBytes = 0;
     bool overBudget = false;
     std::vector<Line> lines; // waiting, in the order they were asked for

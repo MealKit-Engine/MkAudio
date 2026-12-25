@@ -545,7 +545,7 @@ bool Mixer::init(const Desc& desc) {
     config.onProcess = [](void* impl, float* out, ma_uint64 frames) { // after each round
         Impl& i = *static_cast<Impl*>(impl);
         i.gate.between();
-        i.output.write(out, static_cast<uint32_t>(frames), ma_engine_get_channels(&i.engine));
+        i.ring.write(out, static_cast<uint32_t>(frames), ma_engine_get_channels(&i.engine));
     };
     config.pProcessUserData = m;
     config.dataCallback = [](ma_device* device, void* out, const void*, ma_uint32 frames) { // as miniaudio's own, and measured
@@ -1111,7 +1111,7 @@ void Mixer::globalParams(std::vector<std::pair<std::string, float>>& out) const 
 
 void Mixer::heard(std::vector<float>& out) const {
     out.clear();
-    if (m->ready) m->output.read(out);
+    if (m->ready) m->ring.read(out);
 }
 
 const std::deque<CullInfo>& Mixer::culls() const { return m->culls; }
