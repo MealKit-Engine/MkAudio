@@ -7,6 +7,7 @@
 #include "MusicEdit.h"
 #include "Shorthand.h"
 #include "Strings.h"
+#include "SynthEdit.h"
 
 #include <mkkit/Controls.h>
 #include <mkkit/Form.h>
@@ -59,7 +60,7 @@ struct Target {
     std::string part, what; // "engine", "volume". Of a send, the bus
     const EffectDef* effect = nullptr;
     EffectKey key{};
-    bool on = false;
+    bool on = false, synth = false; // synth: of a sound without a file. It has a key like an effect
     float start = 1.0f; // where a new curve lies: nothing is heard of it yet
     bool space() const { return of == Of::Sound && part.empty() && (what == "flat" || what == "spread"); } // of the whole sound only
     bool hertz() const { return of == Of::Sound && what == "lowpass"; }
@@ -83,6 +84,15 @@ Target targetOf(const EventDef& e, const std::string& target) {
         t.key = {"on", 0.0f, 1.0f, 1.0f, false, ""};
         if (const int i = keyIndex(d->kind, t.what); i >= 0) t.key = effectKeys(d->kind)[static_cast<size_t>(i)], t.start = d->values[i];
     }
+    if (const NodeDef* n = t.part.empty() ? nullptr : findNode(e, t.part); isSynth(n)) { // a value of it, in its own unit
+        if (const uint32_t i = synthKeyNamed(n->synth.kind, t.what); n->synth.other.empty() && i < kSynthValues) {
+            const SynthKey& k = synthKeys(n->synth.kind)[i];
+            t.of = Target::Of::Effect;
+            t.synth = true;
+            t.key = {k.name, k.min, k.max, k.def, k.log, k.unit};
+            t.start = n->synth.values[i];
+        }
+    }
     return t;
 }
 
@@ -93,8 +103,12 @@ std::vector<std::string> curveTargets(const EventDef& e) {
     const auto used = [&](const char* target) { return std::any_of(e.curves.begin(), e.curves.end(), [&](const CurveDef& c) { return c.target == target; }); };
     for (const char* t : {"flat", "spread"})
         if (e.spatial || used(t)) out.push_back(t);
-    for (const NodeDef& n : e.nodes)
+    for (const NodeDef& n : e.nodes) {
         for (const ShortCurve& t : kShortCurves) out.push_back(n.id + "." + t.target);
+        if (isSynth(&n) && n.synth.other.empty())
+            for (const SynthKey& k : synthKeys(n.synth.kind))
+                if (k.curve) out.push_back(n.id + "." + k.name);
+    }
     for (const SendDef& d : e.sends) out.push_back("send." + d.bus);
     for (const EffectDef& d : e.effects) {
         for (const EffectKey& k : effectKeys(d.kind)) out.push_back(d.id + "." + k.name);
@@ -107,7 +121,7 @@ std::vector<std::string> curveTargets(const EventDef& e) {
 std::string targetText(const EventDef& e, const std::string& target) {
     const Target t = targetOf(e, target);
     if (t.of == Target::Of::Send) return trf("send to %s", t.what.c_str());
-    const char* text = t.effect ? (t.on ? tr("on") : effectKeyText(t.effect->kind, t.what)) : t.what == "volume" ? tr("Volume") : t.what == "pitch" ? tr("Pitch") : t.what == "lowpass" ? tr("Low-pass") : t.space() ? t.what == "flat" ? tr("No direction (2D)") : tr("Spread") : "";
+    const char* text = t.synth ? synthKeyText(t.what) : t.effect ? (t.on ? tr("on") : effectKeyText(t.effect->kind, t.what)) : t.what == "volume" ? tr("Volume") : t.what == "pitch" ? tr("Pitch") : t.what == "lowpass" ? tr("Low-pass") : t.space() ? t.what == "flat" ? tr("No direction (2D)") : tr("Spread") : "";
     const std::string words = *text ? text : t.what;
     return t.part.empty() ? words : t.part + ": " + words;
 }

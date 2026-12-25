@@ -26,7 +26,6 @@ namespace {
 
 constexpr double kProfileSeconds = 30.0;
 
-
 } // namespace
 
 // ---------------------------------------------------------------- Export

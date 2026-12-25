@@ -5,6 +5,7 @@
 #include "CurveEditor.h" // rounded
 #include "Strings.h"
 #include "Structure.h"
+#include "SynthEdit.h"
 
 #include <mkkit/Controls.h>
 #include <mkkit/Form.h>
@@ -53,6 +54,7 @@ double App::partSeconds(const EventDef& e, const NodeDef& n, double pitch, uint3
         const double file = clipSeconds(n.clip.name), to = n.to > 0.0f ? std::min(static_cast<double>(n.to), file > 0.0 ? file : 1e9) : file;
         return std::max(to - static_cast<double>(n.from), 0.0) / pitch;
     }
+    if (isSynth(&n)) return synthSeconds(n.synth) / pitch; // an endless one that loops: a round of it
     double longest = 0.0;
     for (const ClipRef& c : n.clips) longest = std::max(longest, clipSeconds(c.name) / pitch);
     if (depth > kMaxNesting) return longest;
@@ -163,7 +165,7 @@ App::WavePick App::timelineStrip(const EventDef& e, float height, double& second
     for (const Lane& lane : lanes) {
         for (const Block& b : lane.blocks) {
             const float top = y + static_cast<float>(b.row) * row;
-            const double end = b.node.loop ? length : b.start + b.seconds;
+            const double end = b.node.loop || (e.loop && isSynth(&b.node) && synthEndless(b.node.synth.kind)) ? length : b.start + b.seconds;
             draw.AddRectFilled(ImVec2(xOf(b.start), top), ImVec2(std::max(xOf(end), xOf(b.start) + d), top + std::max(row - gap, d)),
                                ImGui::GetColorU32(blockPlays(e, b) ? mkkit::accent() : mkkit::gray(8)), 2.0f * d);
         }
@@ -185,6 +187,7 @@ App::WavePick App::timelineStrip(const EventDef& e, float height, double& second
 
 bool App::blockPlays(const EventDef& e, const Block& b) const {
     if (b.key.empty()) return false;
+    if (isSynth(&b.node)) return partNow(e, b.node.id, synthClip(b.node.id)) != nullptr;
     if (b.node.kind != NodeKind::Clip) return partPlays(e, b.node.id);
     return partNow(e, b.key.find('/') == std::string::npos ? b.node.id : b.node.in, b.node.clip.name) != nullptr;
 }
@@ -730,8 +733,7 @@ void App::drawBlock(const EventDef& e, const Block& b, ImVec2 a, ImVec2 z, float
     draw.PushClipRect(ImVec2(std::max(a.x, left), a.y), ImVec2(std::min(z.x, right), z.y), true);
 
     // from, seconds: of the file
-    const auto strip = [&](const std::string& clip, double from, double seconds, float x, float end, float top, float bottom, double at) {
-        const Wave* w = wave(clip);
+    const auto stripOf = [&](const Wave* w, double from, double seconds, float x, float end, float top, float bottom, double at) {
         if (!w || w->peaks.empty() || w->seconds <= 0.0 || end - x < 2.0f || seconds <= 0.0) return;
         const float shownLeft = std::max(x, left), shownRight = std::min(end, right);
         if (shownRight <= shownLeft) return;
@@ -742,6 +744,7 @@ void App::drawBlock(const EventDef& e, const Block& b, ImVec2 a, ImVec2 z, float
         drawWave(draw, ImVec2(shownLeft, top), ImVec2(shownRight, bottom), std::vector<float>(w->peaks.begin() + static_cast<std::ptrdiff_t>(i), w->peaks.begin() + static_cast<std::ptrdiff_t>(j)), 2.0f * d,
                  at >= first && last > first ? static_cast<float>((at - first) / (last - first)) : -1.0f);
     };
+    const auto strip = [&](const std::string& clip, double from, double seconds, float x, float end, float low, float high, double at) { stripOf(wave(clip), from, seconds, x, end, low, high, at); };
     const auto playedTo = [&](const std::string& node, const std::string& clip) {
         const PartInfo* p = presetShown() ? nullptr : partNow(e, node, clip);
         return p ? p->seconds : -1.0;
@@ -752,6 +755,11 @@ void App::drawBlock(const EventDef& e, const Block& b, ImVec2 a, ImVec2 z, float
         name = b.node.clip.name.substr(b.node.clip.name.find_last_of('/') + 1); // npos + 1 is 0
         const std::string node = b.key.find('/') == std::string::npos ? b.node.id : b.node.in;
         strip(b.node.clip.name, static_cast<double>(b.node.from), b.seconds * b.pitch, a.x, z.x, top, bottom, playedTo(node, b.node.clip.name));
+    } else if (isSynth(&b.node)) {
+        detail = synthText(b.node.synth);
+        const Wave* w = synthWave(e.name + "/" + b.node.id, b.node.synth);
+        const double seconds = w ? std::min(b.seconds * b.pitch, w->seconds) : 0.0;
+        stripOf(w, 0.0, seconds, a.x, b.seconds > 0.0 ? a.x + (z.x - a.x) * static_cast<float>(seconds / (b.seconds * b.pitch)) : z.x, top, bottom, playedTo(b.node.id, synthClip(b.node.id)));
     } else if (!b.key.empty()) { // up to four clips, one below the other
         struct Inside {
             const std::string* clip;
@@ -760,13 +768,15 @@ void App::drawBlock(const EventDef& e, const Block& b, ImVec2 a, ImVec2 z, float
             double start;
         };
         std::vector<Inside> all;
+        size_t synths = 0; // counted, but not drawn
         for (const ClipRef& c : b.node.clips) all.push_back({&c.name, nullptr, b.node.id, 0.0});
         for (const NodeDef& n : e.nodes) {
             if (n.id == b.node.id || !isInside(e, n.id, b.node.id)) continue;
+            synths += isSynth(&n);
             if (n.kind == NodeKind::Clip) all.push_back({&n.clip.name, &n, {}, startOf(e, n) - b.start});
             for (const ClipRef& c : n.clips) all.push_back({&c.name, nullptr, n.id, startOf(e, n) - b.start});
         }
-        detail = trf("%s of %d", containerText(b.node.container), static_cast<int>(all.size()));
+        detail = trf("%s of %d", containerText(b.node.container), static_cast<int>(all.size() + synths));
         const size_t shown = std::min<size_t>(all.size(), 4);
         const float each = (bottom - top) / static_cast<float>(std::max<size_t>(shown, 1)), pixels = b.seconds > 0.0 ? (z.x - a.x) / static_cast<float>(b.seconds) : 0.0f;
         for (size_t i = 0; i < shown; ++i) {

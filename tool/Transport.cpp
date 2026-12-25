@@ -3,6 +3,7 @@
 #include "App.h"
 #include "AppShared.h"
 #include "Strings.h"
+#include "SynthEdit.h"
 
 #include <mkkit/Controls.h>
 #include <mkkit/Form.h>
@@ -343,18 +344,18 @@ void App::drawPreview() {
     const auto heard = std::find_if(m_parts.begin(), m_parts.end(), [](const PartInfo& p) { return !p.waiting; });
     const bool playsPart = !alone && e && !e->nodes.empty() && heard != m_parts.end(); // which clip of a group is up to the mixer
     const ClipRef* clip = !alone && e ? clipAt(*e, m_sound.clip) : nullptr;
-    std::string detail = alone ? tr("clip alone") : playsPart ? "" : clip ? clip->name.c_str() : tr("no clip");
+    std::string detail = alone ? m_sound.name == m_synthFile ? "" : tr("clip alone") : playsPart ? "" : clip ? clip->name.c_str() : e && firstSynth(*e) ? synthText(firstSynth(*e)->synth) : std::string(tr("no clip"));
     if (playsPart)
         for (const PartInfo& p : m_parts)
             if (!p.waiting && detail.find(p.clip) == std::string::npos) detail += (detail.empty() ? "" : ", ") + p.clip;
-    if (timeline && !playsPart) detail = trf("%d clips on a timeline", clipCount(*e));
+    if (timeline && !playsPart) detail = trf("%d clips on a timeline", clipCount(*e) + static_cast<int>(synthCount(*e)));
     if (timeline && m_sound.active && m_sound.part != Part::Body) detail = (m_sound.part == Part::Start ? tr("Start") : tr("End")) + (": " + detail);
-    const Wave* w = alone ? waveOf(m_sound.name) : playsPart ? wave(heard->clip) : clip ? wave(clip->name) : nullptr;
+    const Wave* w = alone ? waveOf(m_sound.name) : playsPart ? soundWave(*e, heard->clip) : clip ? wave(clip->name) : e && firstSynth(*e) ? soundWave(*e, synthClip(firstSynth(*e)->id)) : nullptr;
     {
         const ImVec2 min = ImGui::GetCursorScreenPos(), size(std::max(ImGui::GetContentRegionAvail().x, 1.0f), 40.0f * form::dpi());
         ImGui::Dummy(size);
         mkkit::rowText(*ImGui::GetWindowDrawList(), min, ImVec2(min.x + size.x, min.y + size.y),
-                       {.name = alone ? utf8Of(pathOf(m_sound.name).filename()) : e ? e->name : std::string(), .detail = detail});
+                       {.name = alone && m_sound.name == m_synthFile ? tr("Sound without a file") : alone ? utf8Of(pathOf(m_sound.name).filename()) : e ? e->name : std::string(), .detail = detail});
     }
     double seconds = 0.0;
     switch (timeline ? timelineStrip(*e, 48.0f, seconds) : waveStrip(w, 48.0f, m_sound.active && !m_sound.waiting ? m_sound.at : -1.0, m_sound.start, seconds)) {

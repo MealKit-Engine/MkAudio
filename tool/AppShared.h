@@ -66,6 +66,10 @@ void attenuationPlot(Falloff falloff, float minDistance, float maxDistance, floa
 // The dialogue lines playing and waiting as a section of the current panel; nothing when there are none (Transport.cpp)
 void drawLines(const std::vector<LineInfo>& lines);
 
+// Sounds without a file (SynthEditor.cpp)
+const char* synthKeyText(std::string_view key); // "Strength"
+std::string synthText(const SynthDef& def);     // "Wind"
+
 // Events that are made of parts (EventPresets.cpp)
 const char* containerText(Container c);
 int clipCount(const EventDef& e); // in the plain list and in the parts

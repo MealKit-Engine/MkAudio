@@ -7,6 +7,7 @@
 #include "../tool/MusicEdit.h"
 #include "../tool/Shipping.h"
 #include "../tool/Space.h"
+#include "../tool/SynthEdit.h"
 #include "../tool/ToolState.h"
 #include "../tool/UserStore.h"
 #include "../tool/VoiceProgram.h"
@@ -774,6 +775,51 @@ void testDataNames() {
     CHECK(out.size() == 1 && out[0].name == "door.open" && !out[0].call);
 }
 
+void testSynths() {
+    EventDef e;
+    e.name = "car";
+    const std::string id = addSynth(e, {}, defaultSynth(SynthKind::Engine), "engine");
+    CHECK(e.loop && id == "engine" && synthCount(e) == 1 && firstSynth(e) == &e.nodes[0] && !holdsParts(e.nodes[0].kind));
+    CHECK(addSynth(e, {}, defaultSynth(SynthKind::Ui), "engine") != id && holderOf(e, id).empty());
+    CHECK(!canMove(e, e.nodes[1].id, id)); // nothing goes into one
+    EventDef short1;
+    addSynth(short1, {}, defaultSynth(SynthKind::Ui), "ui");
+    CHECK(!short1.loop);
+
+    connectKey(e, id, "rpm");
+    connectKey(e, id, "rpm"); // once is enough
+    connectKey(e, id, "cylinders"); // no curve can move it
+    CHECK(e.params.size() == 1 && e.curves.size() == 1 && e.params[0].name == "rpm" && e.params[0].max == 7000.0f && e.params[0].initial == 1000.0f);
+    connectKey(e, id, "rough", "rpm");
+    const CurveDef* rough = curveTo(e, "engine.rough");
+    CHECK(rough && rough->points.size() == 2 && rough->points[0].y == 0.2f && rough->points[1].y == 0.2f && rough->points[1].x == 7000.0f);
+    connectPedal(e, id);
+    CHECK(e.params.size() == 2 && curveTo(e, "engine.load") && curveTo(e, "engine.load")->from == "gas");
+    e.curves.push_back({"rpm", "engine.volume", {{0.0f, 1.0f, CurveShape::Linear}}});
+    synthToClip(e, id, "sounds/engine.wav");
+    CHECK(e.nodes[0].kind == NodeKind::Clip && e.nodes[0].clip.name == "sounds/engine.wav" && e.curves.size() == 1 && e.curves[0].target == "engine.volume");
+
+    SynthDef wind = defaultSynth(SynthKind::Wind);
+    wind.seed = 7;
+    setSynthKey(wind, "length", 3.0f);
+    setSynthKey(wind, "strength", 9.0f);
+    CHECK(synthValue(wind, "strength") == 1.0f);
+    const SynthDef engine = withKind(wind, SynthKind::Engine);
+    CHECK(engine.kind == SynthKind::Engine && engine.seed == 7 && synthValue(engine, "length") == 3.0f && synthValue(engine, "rpm") == 1000.0f);
+    CHECK(synthLook(wind, 1) != synthLook(wind, 2) && synthLook(wind, 1) == synthLook(wind, 1));
+    for (const SynthStart& s : synthStarts())
+        for (const auto& [name, value] : s.values) CHECK(synthKeyNamed(s.kind, name) < kSynthValues && synthValue(synthOf(s), name) == value);
+
+    float revs = 0.1f;
+    for (int i = 0; i < 100; ++i) revs = revsAfter(revs, true, 0.1f, 0.1f);
+    CHECK(revs > 0.95f && revs <= 1.0f && revsAfter(revs, false, 0.1f, 100.0f) < 0.11f);
+    const std::vector<float> peaks = peaksOf({0.1f, -0.5f, 2.0f, 0.0f}, 2);
+    CHECK(peaks.size() == 2 && peaks[0] == 0.5f && peaks[1] == 1.0f && peaksOf({}, 2).empty());
+    const std::vector<float> round = seamless({5.0f, 1.0f, 2.0f, 3.0f, 4.0f, 9.0f}, 2);
+    CHECK(round.size() == 4 && round[0] == 4.0f && round[3] == 3.0f); // after 3 comes 4
+    CHECK(seamless({1.0f}, 2).size() == 1);
+}
+
 } // namespace
 
 // Called by main() of MixerTests.cpp
@@ -808,4 +854,5 @@ void toolStateTests() {
     testVoiceProgram();
     testShipping();
     testDataNames();
+    testSynths();
 }

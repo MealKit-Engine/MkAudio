@@ -1,6 +1,7 @@
 #include "App.h"
 #include "AppShared.h"
 #include "Strings.h"
+#include "SynthEdit.h"
 #ifdef MKAUDIO_TOOL_STEAM
 #include "mkaudio/SteamSpatializer.h"
 #endif
@@ -43,7 +44,6 @@ namespace {
 
 constexpr const char* kEventsFile = "sounds.events"; // relative to assets
 constexpr const char* kLayoutMark = "###Layout2"; // a new number lays every saved layout out again
-constexpr uint32_t kWaveBins = 1024;
 constexpr struct {
     const char *panel, *mark; // closed at first. mark: in imgui.ini, this layout knows it
 } kClosed[] = {{"Soundboard", "###Closed1"}, {"Top view", "###Closed1"}, {"Materials", "###Closed2"}, {"Dialogue", "###Closed3"}, {"Recordings", "###Closed3"}};
@@ -146,6 +146,7 @@ void App::shutdown() {
     dropSession();
     std::error_code ec;
     if (!m_encodedFile.empty()) std::filesystem::remove(pathOf(m_encodedFile), ec);
+    if (!m_synthFile.empty()) std::filesystem::remove(pathOf(m_synthFile), ec);
     m_mixer.shutdown();
     m_icons.clear();
 }
@@ -153,7 +154,7 @@ void App::shutdown() {
 bool App::dirty() const { return !m_project.empty() && (m_texts != m_savedTexts || writeEvents(m_file) != m_savedText); }
 
 bool App::broken(const EventDef& e) const {
-    bool any = false, missing = false;
+    bool any = synthCount(e) > 0, missing = false;
     forEachClip(e, [&](const ClipRef& c) {
         any = true;
         missing = missing || resolveClip(c.name).empty();
@@ -198,6 +199,9 @@ bool App::openProject(const std::string& dir) {
     dropSession();
     m_banksOff.clear();
     m_encoded = {};
+    m_synthShown.clear();
+    m_synthAsk = m_pedalOn = false;
+    m_pedalFor.clear();
     m_settingsRead = 0.0;
 #ifdef MKAUDIO_TOOL_STEAM
     if (const std::vector<std::filesystem::path> files = earFiles(dir); m_audio && !m_ears && std::any_of(files.begin(), files.end(), [](const auto& f) { std::error_code no; return std::filesystem::exists(f, no); })) {
@@ -532,6 +536,7 @@ void App::frame(double dt) {
     }
     updateSession();
     updateEncoded();
+    updateSynths();
     checkExternalChange();
     updateWaves();
     updateMeasures();
@@ -595,7 +600,7 @@ void App::frame(double dt) {
     drawTextsDialog();
     drawUnsavedDialog();
     drawDropDialog();
-    if (!m_project.empty()) drawImportDialog(), drawVoicePrograms();
+    if (!m_project.empty()) drawImportDialog(), drawVoicePrograms(), drawSynthDialog();
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const float gap = 12.0f * ImGui::GetStyle().FontScaleDpi;
     std::erase_if(m_unreadable, [](auto& n) { return n.second.empty(); }); // closed

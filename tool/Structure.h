@@ -14,6 +14,8 @@
 
 namespace mkaudio::tool {
 
+inline bool holdsParts(NodeKind k) { return k == NodeKind::Group || k == NodeKind::Track; }
+
 inline const NodeDef* findNode(const EventDef& e, const std::string& id) {
     const auto at = std::find_if(e.nodes.begin(), e.nodes.end(), [&](const NodeDef& n) { return n.id == id; });
     return at == e.nodes.end() ? nullptr : &*at;
@@ -62,7 +64,7 @@ inline std::vector<size_t> childNodes(const EventDef& e, const std::string& hold
     for (size_t i = 0; i < e.nodes.size(); ++i) {
         const std::string& in = e.nodes[i].in;
         const NodeDef* parent = in.empty() ? nullptr : findNode(e, in);
-        if (holder.empty() ? !parent || parent->kind == NodeKind::Clip : in == holder) out.push_back(i);
+        if (holder.empty() ? !parent || !holdsParts(parent->kind) : in == holder) out.push_back(i);
     }
     return out;
 }
@@ -73,7 +75,7 @@ inline std::string holderOf(const EventDef& e, const std::string& key) {
     if (k.id.empty()) return k.holder;
     const NodeDef* n = findNode(e, k.id);
     const NodeDef* parent = n && !n->in.empty() ? findNode(e, n->in) : nullptr;
-    return parent && parent->kind != NodeKind::Clip ? parent->id : std::string();
+    return parent && holdsParts(parent->kind) ? parent->id : std::string();
 }
 
 // Its place in the row of its holder
@@ -105,10 +107,10 @@ inline uint32_t depthOf(const EventDef& e, std::string id) { // 1: right in the 
 }
 inline uint32_t heightOf(const EventDef& e, const std::string& id) { // groups inside each other below it, itself included
     const NodeDef* n = findNode(e, id);
-    if (!n || n->kind == NodeKind::Clip) return 0;
+    if (!n || !holdsParts(n->kind)) return 0;
     uint32_t below = 0;
     for (const NodeDef& c : e.nodes)
-        if (c.id != id && isInside(e, c.id, id) && c.kind != NodeKind::Clip) below = std::max(below, depthOf(e, c.id) - depthOf(e, id));
+        if (c.id != id && isInside(e, c.id, id) && holdsParts(c.kind)) below = std::max(below, depthOf(e, c.id) - depthOf(e, id));
     return below + 1;
 }
 
@@ -134,7 +136,7 @@ inline std::string nodeOf(EventDef& e, const std::string& key, const Keys& keep 
 inline bool canMove(const EventDef& e, const std::string& key, const std::string& holder) {
     const PartKey k = parseKey(key);
     const NodeDef* into = holder.empty() ? nullptr : findNode(e, holder);
-    if (!hasPart(e, key) || (!holder.empty() && (!into || into->kind == NodeKind::Clip))) return false;
+    if (!hasPart(e, key) || (!holder.empty() && (!into || !holdsParts(into->kind)))) return false;
     if (k.id.empty()) return true;
     if (holder.empty()) return true;
     return findNode(e, k.id)->kind != NodeKind::Track && !isInside(e, holder, k.id) && depthOf(e, holder) + heightOf(e, k.id) <= kMaxNesting;
@@ -347,7 +349,7 @@ inline void ungroupPart(EventDef& e, const std::string& id) {
     const bool plain = plainCount(e, id) > 0;
     if (plain) expandClips(e, id);
     const NodeDef g = *findNode(e, id);
-    if (g.kind == NodeKind::Clip) return;
+    if (!holdsParts(g.kind)) return;
     std::vector<NodeDef> inside;
     for (const size_t i : childNodes(e, id)) inside.push_back(e.nodes[i]);
     std::erase_if(e.nodes, [&](const NodeDef& n) { return n.in == id; });
@@ -395,6 +397,7 @@ inline bool keepLoops(EventDef& e) {
     if (count > 0) lists.push_back({});
     for (const NodeDef& n : e.nodes) {
         if (!body(n.id)) continue;
+        if (n.kind == NodeKind::Synth) return false; // it can't loop by itself
         count += n.kind == NodeKind::Clip ? 1 : n.clips.size();
         if (!n.clips.empty()) lists.push_back(n.id);
     }
@@ -472,7 +475,7 @@ inline void dropTimeline(EventDef& e) {
         }
     const NodeDef* g = only.empty() ? nullptr : findNode(e, only);
     if (!g) return;
-    if (g->kind == NodeKind::Clip) {
+    if (!holdsParts(g->kind)) {
         compactClips(e);
         return;
     }

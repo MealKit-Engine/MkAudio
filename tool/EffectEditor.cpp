@@ -171,6 +171,7 @@ const char* unitFormat(const EffectKey& key) {
     if (unit == "Hz") return key.max <= 100.0f ? "%.2f Hz" : "%.0f Hz";
     if (unit == "dB") return key.min < 0.0f && key.max > 0.0f ? "%+.1f dB" : "%.1f dB";
     if (unit == "s") return "%.3f s";
+    if (unit == "rpm") return "%.0f rpm";
     if (unit == "ms") return "%.1f ms";
     if (unit == ":1") return "%.1f : 1";
     if (unit == "semitones") return tr("%+.1f semitones");

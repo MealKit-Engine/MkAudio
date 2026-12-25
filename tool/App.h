@@ -79,7 +79,7 @@ public:
     // Project passed from another thread (folder picker dialog)
     void setPendingProject(const std::string& dir);
     void select(const std::string& event); // selects the event with this name (command line --select)
-    enum class FileAsk : uint8_t { ImportTable, ExportTable, ExportMissing, OpenSession, SaveSession };
+    enum class FileAsk : uint8_t { ImportTable, ExportTable, ExportMissing, OpenSession, SaveSession, RenderSynth };
     void answerFile(FileAsk what, const std::string& path); // of a file dialog, from another thread
     void* window = nullptr; // SDL_Window* (dialog parent)
     SDL_Renderer* renderer = nullptr;
@@ -758,6 +758,7 @@ private:
     bool transport(const Deck& deck, bool enabled, double length);
 
     // Waveforms of clip files: read on a worker, one at a time (music takes a moment to decode), and again when the file changes
+    static constexpr uint32_t kWaveBins = 1024;
     struct Wave {
         std::vector<float> peaks; // kWaveBins values 0..1, empty while it is read or when it can't be
         double seconds = 0.0;
@@ -778,6 +779,41 @@ private:
     WavePick waveStrip(const Wave* w, float height, double at, double start, double& seconds);
     void waveMenu(const std::function<void()>& fromStart, bool loop = true, const std::function<void()>& more = nullptr);
     WavePick timelineStrip(const EventDef& e, float height, double& seconds);
+    // Sounds without a file (SynthEditor.cpp)
+    struct SynthJob {
+        std::string part, look; // look: SynthEdit.h synthLook
+        SynthDef def;
+        uint32_t seed = 0;
+        Wave wave;
+    };
+    const Wave* synthWave(const std::string& part, const SynthDef& def);
+    const Wave* soundWave(const EventDef& e, const std::string& name);
+    void updateSynths();
+    void playSynth(const SynthDef& def, double from);
+    bool synthPlays(const SynthDef& def) const; // alone
+    void synthButton(const SynthDef& def);
+    void synthStrip(const std::string& part, const SynthDef& def, float height, const PartInfo* now);
+    bool synthMenu(SynthDef& picked, std::string& wish);
+    void addSynthTo(const std::string& holder, const SynthDef& def, const std::string& wish);
+    void drawSynth(const EventDef& e, NodeDef& n, const NodeDef* base);
+    void drawPedal(const EventDef& e, const NodeDef& n);
+    void tookSynth(const std::string& path);
+    void drawSynthDialog();
+    std::map<std::string, Wave> m_synthWaves;        // by look
+    std::map<std::string, std::string> m_synthShown; // part -> look, for while the next is made
+    std::vector<SynthJob> m_synthWanted;
+    std::future<SynthJob> m_synthJob;
+    uint32_t m_synthSeed = 1; // of the example that is seen and heard when a synth has no seed
+    std::string m_synthFile, m_synthHeard; // played alone, and its look
+    struct {
+        std::string event, id; // event empty: of a preset
+        SynthDef def;
+        std::string file;
+    } m_synthOut;
+    bool m_synthAsk = false;
+    float m_revs = 0.0f; // of the gas pedal, 0..1
+    bool m_pedalOn = false;
+    std::string m_pedalFor;
     // The waveform of a clip: a press plays it alone from there, a drag moves it. now: where it is in the playing event, or null
     void clipWave(const std::string& clip, float height, const PartInfo* now = nullptr);
     bool clipButton(const std::string& clip); // true: it started

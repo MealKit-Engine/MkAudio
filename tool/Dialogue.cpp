@@ -603,6 +603,7 @@ void App::answerFile(FileAsk what, const std::string& path) {
 void App::askFile(FileAsk what) {
     if (m_project.empty()) return;
     static const SDL_DialogFileFilter filters[] = {{"CSV", "csv;tsv;txt"}};
+    static const SDL_DialogFileFilter sounds[] = {{"WAV", "wav"}};
     static const SDL_DialogFileFilter sessions[] = {{"MKAS", "mkas"}};
     SDL_Window* parent = static_cast<SDL_Window*>(window);
     switch (what) {
@@ -611,6 +612,7 @@ void App::askFile(FileAsk what) {
     case FileAsk::ExportMissing: SDL_ShowSaveFileDialog(tookAnswer<FileAsk::ExportMissing>, this, parent, filters, 1, "missing.csv"); break;
     case FileAsk::OpenSession: SDL_ShowOpenFileDialog(tookAnswer<FileAsk::OpenSession>, this, parent, sessions, 1, nullptr, false); break;
     case FileAsk::SaveSession: SDL_ShowSaveFileDialog(tookAnswer<FileAsk::SaveSession>, this, parent, sessions, 1, "session.mkas"); break;
+    case FileAsk::RenderSynth: SDL_ShowSaveFileDialog(tookAnswer<FileAsk::RenderSynth>, this, parent, sounds, 1, m_synthOut.file.c_str()); break;
     }
 }
 
@@ -618,6 +620,10 @@ void App::tookFile(FileAsk what, const std::string& path) {
     if (m_project.empty()) return;
     if (what == FileAsk::OpenSession || what == FileAsk::SaveSession) {
         tookSession(what, path);
+        return;
+    }
+    if (what == FileAsk::RenderSynth) {
+        tookSynth(path);
         return;
     }
     refreshVoices();

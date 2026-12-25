@@ -3,6 +3,7 @@
 #include "App.h"
 #include "AppShared.h"
 #include "Strings.h"
+#include "SynthEdit.h"
 #include "UserStore.h"
 
 #include <mkkit/Controls.h>
@@ -511,19 +512,20 @@ void App::playPicked() {
 void App::drawEventRow(int index) {
     const EventDef& e = m_file.events[static_cast<size_t>(index)];
     const ClipRef* first = clipAt(e, 0);
-    const bool noClip = !first, bad = broken(e), muted = has(m_audition.muteEvents, e.name), solo = has(m_audition.soloEvents, e.name);
+    const NodeDef* synth = first ? nullptr : firstSynth(e);
+    const bool noClip = !first && !synth, bad = broken(e), muted = has(m_audition.muteEvents, e.name), solo = has(m_audition.soloEvents, e.name);
     std::string tags;
     for (const std::string& t : e.tags) tags += (tags.empty() ? "" : ", ") + t;
     ImGui::PushID(e.name.c_str());
     const mkkit::ListRowResult row = mkkit::listRow({.id = "event",
                                                      .name = e.name,
-                                                     .detail = trf("%d clip(s), %s", clipCount(e), e.bus.c_str()),
+                                                     .detail = trf("%d clip(s), %s", clipCount(e) + static_cast<int>(synthCount(e)), e.bus.c_str()),
                                                      .state = bad ? noClip ? tr("no clip") : tr("missing clip") : muted ? tr("muted") : solo ? tr("solo") : "",
                                                      .stateColor = bad ? mkkit::danger() : muted ? mkkit::warning() : mkkit::good(),
                                                      .picture = [&](ImDrawList& draw, ImVec2 min, float size) {
                                                          const ImVec2 max(min.x + size, min.y + size);
                                                          draw.AddRectFilled(min, max, ImGui::GetColorU32(mkkit::gray(3)), size * 0.14f);
-                                                         const Wave* w = noClip ? nullptr : wave(first->name);
+                                                         const Wave* w = first ? wave(first->name) : synth ? synthWave(e.name + "/" + synth->id, synth->synth) : nullptr;
                                                          const float pad = size * 0.125f;
                                                          if (w) drawWave(draw, ImVec2(min.x + pad, min.y + pad), ImVec2(max.x - pad, max.y - pad), w->peaks, size * 0.094f);
                                                          if (e.hasColor) draw.AddRectFilled(ImVec2(min.x - size * 0.156f, min.y), ImVec2(min.x - size * 0.0625f, max.y), ImGui::GetColorU32(colorOf(e.color)), size * 0.05f);

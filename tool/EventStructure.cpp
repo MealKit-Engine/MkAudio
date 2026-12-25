@@ -4,6 +4,7 @@
 #include "AppShared.h"
 #include "Strings.h"
 #include "Structure.h"
+#include "SynthEdit.h"
 
 #include <mkkit/Controls.h>
 #include <mkkit/Form.h>
@@ -155,7 +156,7 @@ std::string App::addHolder(const EventDef& e) const {
     if (m_partPicks.size() == 1) {
         const PartKey k = parseKey(m_partPicks.front());
         const NodeDef* n = k.id.empty() ? nullptr : findNode(e, k.id);
-        return n && n->kind != NodeKind::Clip ? n->id : holderOf(e, m_partPicks.front());
+        return n && holdsParts(n->kind) ? n->id : holderOf(e, m_partPicks.front());
     }
     std::string track;
     for (const NodeDef& n : e.nodes)
@@ -240,6 +241,15 @@ void App::drawClips(EventDef& e) {
     if (const std::string file = clipCombo("##addclip", tr("+ Add clip from assets/")); !file.empty())
         m_partOp = [this, file](EventDef& event) { m_partPicks = {addClip(event, addHolder(event), file)}; };
     dropPart(e, {}, e.clips.size() + root.size(), Part::Body, ImGui::GetItemRectMin().y);
+    if (ImGui::Button(tr("Sound without a file"))) ImGui::OpenPopup("##addSynth");
+    ImGui::SetItemTooltip("%s", tr("Wind, engines and the clicks of a menu, made while they play. Parameters can move them"));
+    if (ImGui::BeginPopup("##addSynth")) {
+        SynthDef picked;
+        std::string wish;
+        if (synthMenu(picked, wish)) addSynthTo(addHolder(e), picked, wish);
+        ImGui::EndPopup();
+    }
+    form::sameLineIfFits(ImGui::CalcTextSize(tr("Add group")).x + ImGui::GetStyle().FramePadding.x * 2.0f);
     if (ImGui::Button(tr("Add group"))) m_partOp = [this](EventDef& event) {
         const std::string near = m_partPicks.size() == 1 ? holderOf(event, m_partPicks.front()) : addHolder(event);
         m_partOpen = addGroup(event, depthOf(event, near) < kMaxNesting ? near : std::string(), NodeKind::Group, "group");
@@ -306,7 +316,7 @@ void App::drawPart(EventDef& e, const std::string& key, int depth) {
     const NodeDef* n = k.id.empty() ? nullptr : findNode(e, k.id);
     if ((k.id.empty() && k.index >= plainCount(e, k.holder)) || (!k.id.empty() && !n) || depth > static_cast<int>(kMaxNesting) + 1) return;
     const std::string clip = n ? n->clip.name : (*plainClips(e, k.holder))[k.index].name, holder = holderOf(e, key);
-    const bool isClip = !n || n->kind == NodeKind::Clip, missing = isClip && resolveClip(clip).empty();
+    const bool isClip = !n || n->kind == NodeKind::Clip, synth = isSynth(n), leaf = isClip || synth, missing = (isClip && resolveClip(clip).empty()) || (synth && !n->synth.other.empty());
     const Part part = n ? n->part : Part::Body;
     const Container in = containerOf(e, holder);
     const size_t place = indexOf(e, key), siblings = plainCount(e, holder) + childNodes(e, holder).size();
@@ -321,6 +331,8 @@ void App::drawPart(EventDef& e, const std::string& key, int depth) {
     bool closed = store.GetBool(foldId);
     if (isClip) {
         clipButton(clip);
+    } else if (synth) {
+        synthButton(n->synth);
     } else {
         const ImVec2 at = ImGui::GetCursorScreenPos();
         if (ImGui::InvisibleButton("##fold", ImVec2(square, square))) store.SetBool(foldId, closed = !closed);
@@ -336,6 +348,7 @@ void App::drawPart(EventDef& e, const std::string& key, int depth) {
     if (part == Part::Body && in == Container::Switch) name = (when.empty() ? std::to_string(place) : when) + "  " + name;
     else if (part == Part::Body && in == Container::Blend && !when.empty()) name = when + "  " + name;
     if (n) {
+        if (synth) add(synthText(n->synth));
         if (n->kind == NodeKind::Group) add(containerText(n->container));
         if (n->kind == NodeKind::Track) add(tr("track"));
         if (usesAt(e, *n) && n->at > 0.0f) add(trf("from %.2f s", static_cast<double>(n->at)));
@@ -348,12 +361,12 @@ void App::drawPart(EventDef& e, const std::string& key, int depth) {
     const bool weighted = in == Container::Random && others > 1 && part == Part::Body && !isTrack(e, holder) && (!n || n->kind != NodeKind::Track);
     const float weightWidth = 64.0f * d, avail = ImGui::GetContentRegionAvail().x;
     const bool weightHere = weighted && avail > 260.0f * d, removeHere = avail > 150.0f * d; // else in the settings, and in the menu
-    const float actions = (square + gap) * ((isClip ? 1.0f : 2.0f) + (removeHere ? 1.0f : 0.0f)) + (weightHere ? weightWidth + gap : 0.0f);
+    const float actions = (square + gap) * ((leaf ? 1.0f : 2.0f) + (removeHere ? 1.0f : 0.0f)) + (weightHere ? weightWidth + gap : 0.0f);
     const float width = std::max(avail - actions, 20.0f * d);
     const ImVec2 min = ImGui::GetCursorScreenPos();
     if (ImGui::InvisibleButton("##row", ImVec2(width, square))) pickPart(key, ImGui::GetIO().KeyCtrl);
     const ImVec2 max = ImGui::GetItemRectMax();
-    const bool plays = isClip ? partNow(e, n ? n->id : holder, clip) != nullptr : partPlays(e, n->id);
+    const bool plays = synth ? partNow(e, n->id, synthClip(n->id)) != nullptr : isClip ? partNow(e, n ? n->id : holder, clip) != nullptr : partPlays(e, n->id);
     ImDrawList* draw = ImGui::GetWindowDrawList();
     if (partPicked(key)) draw->AddRectFilled(min, max, ImGui::GetColorU32(ImGuiCol_Header), 4.0f * d);
     else if (ImGui::IsItemHovered()) draw->AddRectFilled(min, max, ImGui::GetColorU32(ImGuiCol_HeaderHovered), 4.0f * d);
@@ -383,7 +396,7 @@ void App::drawPart(EventDef& e, const std::string& key, int depth) {
     }
     // Upper part of the row: before it. Lower: after it. A group takes in the middle, and all of its lower part while it is open
     const float at = (ImGui::GetIO().MousePos.y - min.y) / std::max(max.y - min.y, 1.0f);
-    if (!isClip && at > 0.25f && (at < 0.75f || !closed)) dropPart(e, n->id, plainCount(e, n->id) + childNodes(e, n->id).size(), Part::Body, max.y, true);
+    if (!leaf && at > 0.25f && (at < 0.75f || !closed)) dropPart(e, n->id, plainCount(e, n->id) + childNodes(e, n->id).size(), Part::Body, max.y, true);
     else if (at < 0.5f) dropPart(e, holder, place, part, min.y);
     else dropPart(e, holder, place + 1, part, max.y);
     drawPartMenu(e, key);
@@ -404,10 +417,16 @@ void App::drawPart(EventDef& e, const std::string& key, int depth) {
         }
         ImGui::SetItemTooltip("%s", tr("How often this clip is picked, next to the others (0 = never)"));
     }
-    if (!isClip) {
+    if (!leaf) {
         ImGui::SameLine();
         if (iconButton(kIconAdd, tr("Add a clip here"))) ImGui::OpenPopup("##addHere");
         if (ImGui::BeginPopup("##addHere")) {
+            if (ImGui::BeginMenu(tr("Sound without a file"))) {
+                SynthDef picked;
+                std::string wish;
+                if (synthMenu(picked, wish)) addSynthTo(n->id, picked, wish);
+                ImGui::EndMenu();
+            }
             if (const std::string file = clipList(); !file.empty()) {
                 m_partOp = [this, file, id = n->id](EventDef& event) { m_partPicks = {addClip(event, id, file)}; };
                 ImGui::CloseCurrentPopup();
@@ -422,13 +441,16 @@ void App::drawPart(EventDef& e, const std::string& key, int depth) {
         ImGui::SameLine();
         if (iconButton(kIconRemove, tr("Remove"))) m_partOp = [this, key](EventDef& event) { removeParts(event, {key}); };
     }
-    if (open && !isClip) drawPartSettings(e, key, !weightHere);
+    if (open && !leaf) drawPartSettings(e, key, !weightHere);
 
     // ---- Below it: the waveform of a clip, and then its settings, so both are in sight
     if (isClip) {
         const PartInfo* now = partNow(e, n ? n->id : holder, clip);
         if (m_partPicks.size() == 1 && partPicked(key)) drawClipEditor(e, key, clip, now);
         else clipWave(clip, depth ? 24.0f : 36.0f, now);
+        if (open) drawPartSettings(e, key, !weightHere);
+    } else if (synth) {
+        synthStrip(e.name + "/" + n->id, n->synth, depth ? 24.0f : 36.0f, partNow(e, n->id, synthClip(n->id)));
         if (open) drawPartSettings(e, key, !weightHere);
     } else if (!closed) {
         const std::string id = n->id;
@@ -480,7 +502,7 @@ void App::partMenuItems(const EventDef& e, const std::string& key) {
     if (item(nullptr, tr("Move up"), up < count)) m_partOp = [this, key, holder, up, part](EventDef& event) { moveParts(event, {key}, holder, up, part); };
     if (item(nullptr, tr("Move down"), down < count)) m_partOp = [this, key, holder, down, part](EventDef& event) { moveParts(event, {key}, holder, down + 1, part); };
     if (item(nullptr, m_partPicks.size() > 1 ? tr("Group these") : tr("Put in a new group"), canGroup(e, m_partPicks))) groupPicks();
-    if (n && n->kind != NodeKind::Clip && item(nullptr, n->kind == NodeKind::Track ? tr("Take what is on it off the track") : tr("Take the group apart")))
+    if (n && holdsParts(n->kind) && item(nullptr, n->kind == NodeKind::Track ? tr("Take what is on it off the track") : tr("Take the group apart")))
         m_partOp = [this, id = n->id](EventDef& event) {
             ungroupPart(event, id);
             m_partPicks.clear();
@@ -610,6 +632,7 @@ void App::drawPartSettings(EventDef& e, const std::string& key, bool weight) {
         form::label(tr("File"));
         if (const std::string file = clipCombo("##file", n.clip.name.c_str()); !file.empty()) n.clip = {file, {}};
     }
+    if (isSynth(&n)) drawSynth(e, n, base);
     if (n.kind == NodeKind::Group) {
         settingIn(n, base, tr("Container"), nullptr, &NodeDef::container);
         containerCombo(n.container);
