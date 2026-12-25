@@ -227,7 +227,10 @@ std::unique_ptr<Program> compile(const EventDef& d, const std::vector<uint32_t>&
         if (value == "volume") c.target = Program::Target::Volume;
         else if (value == "pitch") c.target = Program::Target::Pitch;
         else if (value == "lowpass") c.target = Program::Target::Lowpass;
+        else if (value == "flat" && c.holder == 0) c.target = Program::Target::Flat;
+        else if (value == "spread" && c.holder == 0) c.target = Program::Target::Spread;
         else continue;
+        p.space = p.space || c.target == Program::Target::Flat || c.target == Program::Target::Spread;
         for (const CurvePoint& point : def.points) c.peak = std::max(c.peak, point.y);
         if (c.target == Program::Target::Lowpass) p.holders[c.holder].lowpass = true;
         if (c.modulator && c.target == Program::Target::Volume && c.holder == 0 && d.modulators[c.from].kind == ModulatorKind::Adsr) {
@@ -312,6 +315,7 @@ void moveModulators(Motion& m, const EventDef& d, const Program& p, const std::f
 void applyCurves(Motion& m, const Program& p) {
     std::fill(m.gains.begin(), m.gains.end(), Motion::Gain{});
     m.life = 1.0f;
+    m.flat = m.spread = 0.0f;
     if (p.sends) m.sends.assign(p.sends, 1.0f);
     if (p.effects) m.effects.assign(p.effects, std::numeric_limits<float>::quiet_NaN());
     for (const Program::Curve& c : p.curves) {
@@ -328,6 +332,8 @@ void applyCurves(Motion& m, const Program& p) {
             break;
         case Program::Target::Send: m.sends[c.index] *= std::max(y, 0.0f); break;
         case Program::Target::Effect: m.effects[c.index] = y; break;
+        case Program::Target::Flat: m.flat = std::max(m.flat, y); break;
+        case Program::Target::Spread: m.spread = std::max(m.spread, y); break;
         }
     }
 }

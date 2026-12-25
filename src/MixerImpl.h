@@ -1,7 +1,7 @@
 #pragma once
 
 // The mixer's insides, shared by Mixer.cpp (public functions, clips, banks, dialogue lines), MixerVoices.cpp, MixerParts.cpp, MixerBuses.cpp
-// MixerMusic.cpp, MixerSections.cpp, MixerNotices.cpp, MixerTools.cpp, MixerSends.cpp, MixerSnapshots.cpp, Hdr.cpp and Timeline.cpp
+// MixerMusic.cpp, MixerSections.cpp, MixerNotices.cpp, MixerTools.cpp, MixerSends.cpp, MixerSnapshots.cpp, MixerSpace.cpp, Hdr.cpp and Timeline.cpp
 #include "mkaudio/Mixer.h"
 
 #include "BusEffects.h"
@@ -13,6 +13,7 @@
 #include "Program.h"
 #include "Random.h"
 #include "Slice.h"
+#include "Surround.h"
 #include "Tap.h"
 
 #include <algorithm>
@@ -114,6 +115,7 @@ struct FxNode {
     std::atomic<float> level{0.0f};          // peak of the last chunk (what a sidechain reads)
     std::atomic<bool> followed{false};       // a modulator listens to this bus
     std::atomic<float> loudest{-1.0f};       // highest level since the main thread took it (-1: nothing mixed since then)
+    std::atomic<float> sub{0.0f};            // BusDef::sub, with more than two channels
     std::atomic<bool> echoOn{false};
     std::atomic<float> echo[3] = {};         // time, feedback, mix
     std::atomic<Chain*> chain{nullptr};      // Bus::chain. One that was taken away is kept until the audio thread is through with it (Impl::retired)
@@ -129,6 +131,8 @@ struct FxNode {
     float z[kMaxChannels][2] = {};
     float currentWet = 0.0f;
     Freeverb verb;
+    Biquad lows[2]; // what goes to the subwoofer
+    bool subbing = false;
     bool limiting = false;
     Limiter limiter;
     LoudnessMeter meter;
@@ -288,6 +292,7 @@ struct EventInfo {
     std::vector<History> groups; // with a program: of each holder ([0] is unused, the event has `history`)
     double length = -1.0; // of its timeline, seconds; -1: not worked out yet
     bool warned = false; // played while its bank wasn't loaded
+    bool shaped = false; // it has a size, a cone, or a curve on flat or spread
 };
 
 // A parameter the game set: on a sound, a waiting line, or for all sounds. A state is looked up in the event that uses it
@@ -303,7 +308,10 @@ struct Layer {
     bool sound_ = false;
     bool lpf_ = false;
     float cutoff = 0.0f; // the lowpass currently applied (not rebuilt if the same)
+    float focus = 1.0f;  // miniaudio's directional factor now
+    std::unique_ptr<SurroundNode> around; // on more than two speakers. After the lowpass
 };
+inline ma_node* lastNode(Layer& l) { return l.around ? static_cast<ma_node*>(&l.around->base) : l.lpf_ ? static_cast<ma_node*>(&l.lpf.base) : static_cast<ma_node*>(&l.sound); }
 
 // One clip that a sound with a Program plays
 struct PartVoice {
@@ -396,6 +404,17 @@ struct Voice {
     float audibility = 0.0f;
     float distance = 0.0f;
     float occlusion = 0.0f, occlusionTarget = 0.0f;
+    // The walls there, by setOcclusion with what comes through them. walls false: the event's own values count
+    bool walls = false;
+    float wallVolume = 1.0f, wallVolumeTarget = 1.0f, wallLowpass = kOpenCutoff, wallLowpassTarget = kOpenCutoff;
+    // How it is heard (MixerSpace.cpp)
+    uint32_t head = 0;       // Impl::heads
+    bool directed = false;   // setDirection
+    Vec3 direction;
+    bool shaped = false;     // the values below aren't the plain ones
+    float placeGain = 1.0f, placeLowpass = 0.0f; // of its cone
+    float focus = 1.0f, spread = 0.0f; // how much it comes from one direction, how wide it is
+    bool filter = false;     // it needs a lowpass that its event doesn't ask for
     uint64_t startAt = 0; // stinger, delay: engine frame to start at (0 = right away)
     bool stinger = false; // Mixer::stinger: music may duck under it
     bool waiting = false; // repeating event between two clips
@@ -427,10 +446,29 @@ inline float lerpf(float a, float b, float t) { return a + (b - a) * t; }
 
 inline Vec3 placeOf(const Voice& v) { return {v.position.x + v.offset.x, v.position.y + v.offset.y, v.position.z + v.offset.z}; }
 
+inline float lengthOf(Vec3 v) { return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); }
+
+// 0 (ahead) .. 180 degrees
+inline float angleTo(Vec3 forward, Vec3 to) {
+    const float size = lengthOf(forward) * lengthOf(to);
+    if (!(size > 1e-6f)) return 0.0f;
+    return std::acos(std::clamp((forward.x * to.x + forward.y * to.y + forward.z * to.z) / size, -1.0f, 1.0f)) * 57.29578f;
+}
+
+// A lowpass that closes from open (t 0) to hz (1), even in octaves
+inline float closing(float hz, float t) { return kOpenCutoff * std::pow(std::min(hz, kOpenCutoff) / kOpenCutoff, t); }
+
 inline float distanceOf(Vec3 a, Vec3 b) {
     const float x = a.x - b.x, y = a.y - b.y, z = a.z - b.z;
     return std::sqrt(x * x + y * y + z * z);
 }
+
+// Somebody who listens
+struct Head {
+    Vec3 position, forward{0.0f, 0.0f, 1.0f}, up{0.0f, 1.0f, 0.0f};
+    Vec3 last, velocity;
+    bool placed = false;
+};
 
 // Speed of something that moved from `last` to `position`, eased over 50 ms
 void follow(Vec3& velocity, Vec3& last, Vec3 position, double dt);
@@ -467,6 +505,8 @@ struct PcmStream {
     uint32_t bus = 0;
     float heard = 1.0f; // as Voice::heard
     static constexpr uint32_t kRing = 1u << 16;
+    std::unique_ptr<SurroundNode> around; // a spatial one on more than two speakers
+    Vec3 position;
     std::vector<float> ring = std::vector<float>(kRing, 0.0f);
     std::atomic<uint64_t> write{0};
     std::atomic<uint64_t> readPos{0};
@@ -496,7 +536,8 @@ struct Mixer::Impl {
     Random rng;
     double time = 0.0;
     std::vector<Subtitle> subtitles;
-    Vec3 listener, listenerForward{0.0f, 0.0f, 1.0f};
+    Head heads[kMaxListeners];
+    uint32_t headCount = 1;
     std::vector<SnapshotState> snapshots;
     std::vector<SetTarget> setTargets; // each thing once
     bool setsWritten = false; // a snapshot moved some of them
@@ -517,8 +558,6 @@ struct Mixer::Impl {
     std::vector<std::string> loadedBanks;
     uint64_t clipBytes = 0;
     bool overBudget = false;
-    Vec3 listenerLast, listenerVelocity;
-    bool listenerPlaced = false;
     std::vector<Line> lines; // waiting, in the order they were asked for
     Handle line;             // the one playing
     uint32_t linePriority = 0;
@@ -596,7 +635,9 @@ struct Mixer::Impl {
     float curveT(const Voice& v, const EventDef& d) const;
     // Lowpass of a voice: parameter curve and occlusion (the lower one). Nearly open when neither applies
     float cutoffOf(const Voice& v, const EventDef& d, float t, float curves = 0.0f) const; // curves: another lowpass (Hz, 0 = none)
-    float occlusionGain(const Voice& v, const EventDef& d) const { return v.spatial ? lerpf(1.0f, d.occlusionVolume, v.occlusion) : 1.0f; }
+    float occlusionGain(const Voice& v, const EventDef& d) const {
+        return v.spatial ? lerpf(1.0f, v.walls ? v.wallVolume : d.occlusionVolume, v.occlusion) * v.placeGain : 1.0f;
+    }
     void unrealize(Voice& v);
     void release(Voice& v);
     // Moves a layer to a point of its clip (seconds): a loop wraps around, a sound that plays once ends
@@ -637,6 +678,19 @@ struct Mixer::Impl {
     void startPending();
     // Picking voices to actually mix: priority × audibility. Other loops become virtual (only the playback position is counted), short sounds are cut
     void manageVoices(double dt);
+
+    // ---------------------------------------------------------------- Space (MixerSpace.cpp)
+    bool surround() const { return ma_engine_get_channels(&engine) > 2; }
+    void setHeads(const ListenerDef* given, uint32_t count);
+    uint32_t nearestHead(Vec3 position) const;
+    void findHead(Voice& v, bool fresh); // the nearest one. It changes only when another is clearly nearer
+    void shape(Voice& v); // size, cone, and what the curves make of its direction
+    void setWalls(Voice& v, const Occlusion& o);
+    void moveWalls(Voice& v, float step); // step: of the time occlusion takes
+    float heardDistance(const Voice& v) const { return distanceOf(placeOf(v), heads[v.head].position); }
+    Vec3 seenBy(const Head& h, Vec3 position) const; // +x right, +y up, +z ahead of it
+    void addLowpass(Layer& l, const Voice& v, float cutoff); // to one that plays
+    void turnStreams();
 
     // ---------------------------------------------------------------- Sounds of events with a Program (MixerParts.cpp)
     float paramTarget(const Voice& v, const ParamDef& p) const; // what the parameter moves to

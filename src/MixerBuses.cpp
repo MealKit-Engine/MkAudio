@@ -100,6 +100,23 @@ void fxProcess(ma_node* node, const float** framesIn, ma_uint32* frameCountIn, f
 
     if (Chain* const chain = fx->chain.load(); chain) chain->process(out, frames);
 
+    if (const float sub = fx->sub.load(std::memory_order_relaxed); channels > kLfe && sub > 0.0f) { // the LFE of the buses in it went through all of the above
+        if (!fx->subbing)
+            for (Biquad& b : fx->lows) {
+                b.clear();
+                b.lowpass(120.0, fx->rate);
+            }
+        fx->subbing = true;
+        for (ma_uint32 f = 0; f < frames; ++f) {
+            float* s = out + f * channels;
+            float low = allButLfe(s, channels) * 0.5f;
+            for (Biquad& b : fx->lows) b.process(&low, 1, 1);
+            s[kLfe] += low * sub;
+        }
+    } else {
+        fx->subbing = false;
+    }
+
     const bool limit = fx->limiterOn.load(std::memory_order_acquire);
     if (limit) {
         if (!fx->limiting) fx->limiter.clear();
@@ -180,6 +197,7 @@ void Mixer::Impl::applyNumbers(Bus& b) {
     b.fx.echo[0].store(std::min(d.echoTime, Echo::kMaxSeconds), std::memory_order_relaxed);
     b.fx.echo[1].store(std::clamp(d.echoFeedback, 0.0f, 0.95f), std::memory_order_relaxed);
     b.fx.echo[2].store(std::clamp(d.echoMix, 0.0f, 1.0f), std::memory_order_relaxed);
+    b.fx.sub.store(std::clamp(d.sub, 0.0f, 1.0f), std::memory_order_relaxed);
     b.fx.echoOn.store(b.def.echoTime > 0.0f && d.echoTime > 0.0f, std::memory_order_release); // a snapshot can't turn on one that the bus doesn't have
     const bool window = d.hdrWindow > 0.0f;
     hdrOn = window || (hdrOn && std::any_of(buses.begin(), buses.end(), [](const auto& o) { return o->now.hdrWindow > 0.0f; }));

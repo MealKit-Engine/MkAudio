@@ -213,7 +213,7 @@ void Mixer::Impl::rewire(Voice& v, bool anew) {
     openWire(v);
     ma_node* const target = wayOut(v);
     eachLayer(v, [&](Layer& l) {
-        ma_node* const last = l.lpf_ ? static_cast<ma_node*>(&l.lpf.base) : &l.sound;
+        ma_node* const last = lastNode(l);
         ma_node_detach_output_bus(last, 0);
         ma_node_attach_output_bus(last, 0, target, 0);
     });

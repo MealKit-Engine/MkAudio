@@ -7,7 +7,9 @@
 #include <deque>
 #include <functional>
 #include <initializer_list>
+#include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -16,7 +18,7 @@
 // Puts FMOD/Wwise-style events on top of miniaudio: plays by event name + parameters, and the runtime handles clip selection (random/switch/blend containers),
 // random volume/pitch, delays and repeats, parameter curves (volume/pitch/lowpass), 3D attenuation, buses, concurrency limits/stealing, cooldowns, same-frame grouping,
 // and voice management (cap on actually mixed voices, inaudible loops become virtual voices).
-// Spatial: occlusion amounts per voice (the game casts the rays: emitters() → setOcclusion()), reverb on buses (Freeverb) with gradual changes (reverb zones).
+// Spatial: occlusion amounts per voice (the game casts the rays: emitters() → setOcclusion()), size, cones, several listeners, 5.1 and 7.1, reverb on buses (Freeverb) with gradual changes (reverb zones).
 // Bus effects: EQ, compressor with sidechain, echo, reverb, limiter; more of them in any order (EffectDef), also on events; sends to other buses. Dialogue lines that wait for each other. Clip banks loaded per level.
 // Mix: ducking (bus A lowers bus B while it sounds), snapshots (sets of bus volume/lowpass turned on and off with a fade).
 // Interactive music: tracks with BPM/time signature, transitions at the next beat/bar scheduled to the PCM frame, stingers, stems faded by a parameter.
@@ -29,6 +31,10 @@ namespace mkaudio {
 struct Vec3 {
     float x = 0.0f, y = 0.0f, z = 0.0f;
 };
+struct Quat {
+    float x = 0.0f, y = 0.0f, z = 0.0f, w = 1.0f;
+};
+class Spatializer; // Spatializer.h
 
 // How a 3D sound gets quieter from minDistance (full) to maxDistance (silent)
 enum class Falloff : uint8_t {
@@ -90,6 +96,12 @@ struct EventDef {
     float loudness = 0.0f; // dB, how loud it is in the world, for the HDR of its bus (BusDef::hdrWindow)
     std::vector<EffectDef> effects; // of all the sound, in this order, before its bus. Each sound that plays has its own
     std::vector<SendDef> sends;
+    // In space
+    float size = 0.0f; // radius in meters: close by it comes from all around. It doesn't change how loud it is
+    // Quieter and duller behind its back, once Mixer::setDirection said where it looks. Full angles in degrees: all of it is heard inside the inner one
+    // (360 = no cone), coneVolume and the lowpass outside the outer one
+    float coneInner = 360.0f, coneOuter = 360.0f;
+    float coneVolume = 1.0f, coneLowpass = 0.0f; // Hz, 0 = off
     // For the tool's list. The mixer doesn't read them, and a preset doesn't hand them on
     std::string folder;            // "weapons/guns"
     std::vector<std::string> tags; // words to filter by
@@ -128,6 +140,7 @@ struct BusDef {
     std::vector<SendDef> sends; // master has none. One that would lead back to this bus is left out
     // HDR: sounds more than this many dB under the loudest one on the bus (EventDef::loudness) aren't heard, the others keep their distance to it. 0 = off
     float hdrWindow = 0.0f, hdrRelease = 0.5f; // dB, seconds to come back after a loud sound
+    float sub = 0.0f; // 0..1: how much of its lows goes to the subwoofer (LFE), on 5.1 and 7.1
 };
 // The numbers of a bus a snapshot can set (SnapshotSet::what). Not its volume: SnapshotBus has that
 struct BusKey {
@@ -213,6 +226,33 @@ struct Handle {
     bool valid() const { return index != 0xFFFFFFFFu; }
 };
 
+// What is between a listener and a sound (Mixer::setOcclusion): how much of it is blocked, and what comes through there
+struct Occlusion {
+    float blocked = 0.0f; // 0 = clear .. 1
+    float volume = 0.0f;
+    float lowpass = 0.0f; // Hz, 0 = off (20000 too)
+};
+// Who hears 3D sounds. Several on one screen: each sound is heard once, by the nearest
+struct ListenerDef {
+    Vec3 position;
+    Vec3 forward{0.0f, 0.0f, 1.0f}, up{0.0f, 1.0f, 0.0f};
+};
+inline constexpr uint32_t kMaxListeners = 4;
+// Rooms and the openings between them (Mixer::setRooms): a sound in another room comes through the openings, or through the walls if that is louder. A point
+// is in the smallest box it is in. Boxes of one name are one room, and outside of all is a room too
+struct RoomDef {
+    std::string name;
+    Vec3 center, half; // of a box
+    Quat rotation;
+};
+struct PortalDef { // a rectangle. It joins the rooms before and behind its middle
+    std::string name;
+    Vec3 center;
+    Vec3 right{1.0f, 0.0f, 0.0f}, up{0.0f, 1.0f, 0.0f};
+    float halfWidth = 0.5f, halfHeight = 1.0f;
+    float open = 1.0f; // 0..1
+};
+
 // What happened, for Mixer::listen. Things of the same frame come in the order of this list, but for MusicSection
 enum class NoticeKind : uint8_t {
     MusicEnded,   // another track takes over, the music was stopped, or a track that doesn't loop is over. A fade out is still heard after it
@@ -280,6 +320,9 @@ struct PartInfo {
 
 enum class LogLevel : uint8_t { Info, Warn };
 
+// What is mixed for. Device: as many speakers as the device has, 5.1 or 7.1; stereo with any other number, and without a device
+enum class Speakers : uint8_t { Stereo, Device, Surround51, Surround71 };
+
 struct Desc {
     uint32_t maxVoices = 32; // number of actually mixed voices
     bool muted = false;
@@ -302,6 +345,10 @@ struct Desc {
     uint64_t maxFileBytes = 256ull << 20;
     // Decoded clips over this many bytes give a log warning (0 = no limit). Nothing is refused: unload a bank or stream long clips
     uint64_t clipBudgetBytes = 0;
+    Speakers speakers = Speakers::Stereo;
+    uint32_t maxListeners = 1; // of setListeners, up to kMaxListeners
+    // Directions for headphones (Spatializer.h), for setHeadphones. Nothing touches it before that, and shutdown() lets it go. Only in stereo with one listener
+    std::shared_ptr<Spatializer> spatializer;
 };
 
 struct VoiceInfo {
@@ -316,6 +363,13 @@ struct VoiceInfo {
     bool paused = false;
     Handle handle; // for values(), parts(), playhead()
     float hdr = 0.0f; // dB that HDR turns it up or down now
+    // Of a 3D sound
+    uint32_t listener = 0; // who hears it (setListeners)
+    std::string room;      // it is in (setRooms), empty = outside of all
+    float blocked = 0.0f;  // as `occlusion`
+    bool viaPortal = false; // it comes through an opening, not straight. `distance` is the length of that way then
+    float spread = 0.0f;   // how wide it is, degrees
+    Vec3 position;         // where it is, with its scatter
 };
 // A bank named by events (EventDef::bank)
 struct BankInfo {
@@ -442,6 +496,7 @@ public:
     void setParam(Handle handle, std::string_view name, float value); // NaN and infinite values are ignored, here and in setGlobalParam
     void setParam(Handle handle, std::string_view name, std::string_view state); // by the name of a state: "wood"
     void setPosition(Handle handle, Vec3 position);
+    void setDirection(Handle handle, Vec3 forward); // where a sound with a cone looks (EventDef::coneInner). Without it the cone does nothing
     // Fades out over fadeSeconds, at least EventDef::fadeOut; an adsr on the volume plays its release first. An event with an end part (Part::End)
     // fades the rest and plays that. The handle stays playing until all of it is over; stopping it once more cuts the end part
     void stop(Handle handle, float fadeSeconds = 0.0f);
@@ -489,7 +544,10 @@ public:
 
     // Occlusion: 3D voices being mixed (the game checks a few of them per frame) and the result for one (0 = clear .. 1 = blocked, eased in)
     void emitters(std::vector<Emitter>& out) const;
-    void setOcclusion(Handle handle, float amount);
+    void setOcclusion(Handle handle, float amount); // blocked as the event says it (occlusionVolume, occlusionLowpass)
+    // The same with what comes through the walls that are there (EventFile::materials) in place of the event's own. `listener` is where the game looked from:
+    // it counts only while that one hears the sound (VoiceInfo::listener)
+    void setOcclusion(Handle handle, const Occlusion& occlusion, uint32_t listener = 0);
     // Reverb on buses with reverb set: moves to these values over seconds (entering/leaving a reverb zone)
     void setReverb(const ReverbParams& reverb, float seconds = 0.5f);
     const ReverbParams& reverb() const; // target
@@ -520,6 +578,7 @@ public:
     MusicInfo music() const;
 
     void setListener(Vec3 position, Vec3 forward);
+    void setListeners(std::span<const ListenerDef> listeners); // up to Desc::maxListeners. setListener is one of them, looking level
     // Loudness of what goes out (master, after its limiter). Costs nothing until it is turned on; turning it on or reset starts over
     void setLoudnessMeter(bool on);
     void resetLoudness();

@@ -73,6 +73,10 @@ enum class Issue : uint8_t {
     TempoOrder,      // tempos that go back in time, or say 0
     PlaylistLoop,    // a playlist in a playlist
     NeverEnds,       // a track of a playlist whose sections go round for ever
+    ConeOrder,       // coneOuter is smaller than coneInner
+    SpatialUnused,   // size, cone, flat or spread of a 2D event
+    MaterialTwice,   // two lines for one material: the first counts
+    MaterialUnknown, // a surface in a scene without a material, and there is no `default` (CheckOptions::surfaces)
     Memory,          // all clips together are over the budget (stays the last one)
 };
 inline constexpr uint32_t kMaxNesting = 8; // groups and tracks inside each other
@@ -93,6 +97,7 @@ struct CheckOptions {
     std::vector<std::string> audioFiles; // every clip name there is (empty = unused clips aren't looked for)
     uint64_t maxClipBytes = 0;           // decoded clips of all banks together (0 = no limit)
     double longSeconds = 30.0;           // clips over this should be streamed
+    std::vector<std::string> surfaces;   // what the walls in the game are made of (MaterialUnknown)
 };
 // The clips must be resolved (resolveClips). Problems are in file order
 std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& options = {});

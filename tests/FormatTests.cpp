@@ -860,6 +860,19 @@ const char* const kBattle = "music battle\nstems a.ogg b.ogg\nbpm 96\ntempo 48 1
                             "curve threat choir.volume 0:0 1:1:smooth\njump a b at bar if threat = boss and threat >= 0.5 chance 0.25 keep fade 0.1 fill drum_roll 2\njump * stop at drop\njump b b\n"
                             "enter explore at bar land same out 1 in 0\nenter boss.phase2 land section a\nenter * land marker drop fill drum_roll 1.5\nstingerDuck 0.5\nstingerAttack 0.1\nstingerRelease 1\n";
 
+void testSpaceLines() {
+    const std::string materials = "material wood volume 0.35 lowpass 1200\nmaterial glass volume 0.7\nmaterial default\n";
+    const std::string bell = "event bell\nclips a\nvolume 1\nsize 2.5\nconeInner 90\nconeOuter 180\nconeVolume 0.3\nconeLowpass 1500\nparameter p\ncurve p flat 0:0 1:1\ncurve p spread 0:0 1:360\n";
+    const EventFile f = clean("@format audio-events 3\n\n" + materials + "\nmixbus sfx\nsub 0.4\n\n" + bell);
+    const EventDef& e = f.events[0];
+    CHECK(f.materials.size() == 3 && f.materials[0].name == "wood" && f.materials[1].lowpass == 20000.0f && f.materials[2].volume == 0.0f && f.buses[0].sub == 0.4f);
+    CHECK(e.size == 2.5f && e.coneInner == 90.0f && e.coneOuter == 180.0f && e.coneVolume == 0.3f && e.coneLowpass == 1500.0f && e.curves.size() == 2);
+    const std::string text = writeEvents(f);
+    CHECK(text.find(materials) != std::string::npos && contains(blockOf(text, "mixbus sfx"), "sub 0.4\n") && contains(blockOf(text, "event bell"), "size 2.5\nconeInner 90\nconeOuter 180\nconeVolume 0.3\nconeLowpass 1500\n"));
+    CHECK(writeEvents(clean(text)) == text);
+    for (const char* one : {"material a\n", "mixbus sfx\nsub 1\n", "event a\nsize 1\n", "event a\nconeInner 90\n"}) CHECK(eventsFormatOf(clean(one)) == 3);
+}
+
 void testMusicLines() {
     const std::string head = "@format audio-events 3\n\n";
     const EventFile f = clean(head + kBattle + "\nmusic night\ntracks battle battle\norder shuffle\ngap 0.5\nrepeats 3\n");
@@ -950,6 +963,7 @@ void formatTests() {
     testMixingChecks();
     testApplyMixing();
     testMusicMarkers();
+    testSpaceLines();
     testMusicLines();
     testMusicChecks();
     testDamagedFiles();

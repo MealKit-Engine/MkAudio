@@ -81,6 +81,11 @@ const Key kKeys[] = {
     {"length", Kind::Exact, &EventDef::length},
     {"loopStart", Kind::Exact, &EventDef::loopStart},
     {"loudness", Kind::Exact, &EventDef::loudness},
+    {"size", Kind::Exact, &EventDef::size},
+    {"coneInner", Kind::Exact, &EventDef::coneInner},
+    {"coneOuter", Kind::Exact, &EventDef::coneOuter},
+    {"coneVolume", Kind::Exact, &EventDef::coneVolume},
+    {"coneLowpass", Kind::Exact, &EventDef::coneLowpass},
     {"folder", Kind::String, nullptr, nullptr, nullptr, &EventDef::folder, true},
     {"tag", Kind::Words, nullptr, nullptr, nullptr, nullptr, true},
     {"color", Kind::Color, nullptr, nullptr, nullptr, nullptr, true},
@@ -307,6 +312,7 @@ int setBusKey(BusDef& b, const std::string& key, const std::string& value) {
     else if (key == "limiter") return parseBool(value, b.limiter);
     else if (key == "compressor") return parseBool(value, b.compressor);
     else if (key == "sidechain") b.sidechain = value;
+    else if (key == "sub") return parseFinite(value, b.sub);
     else if (key == "send") {
         if (b.sends.size() >= kMaxItems) return 0;
         return readSend(b.sends, value);
@@ -324,6 +330,16 @@ int setBusKey(BusDef& b, const std::string& key, const std::string& value) {
         return -1;
     }
     return 1;
+}
+
+// "wood volume 0.35 lowpass 1200"
+bool readMaterial(const std::string& value, MaterialDef& out) {
+    const std::vector<std::string> words = splitWords(value);
+    if (words.empty() || words.size() % 2 == 0 || !validName(words[0])) return false;
+    out.name = words[0];
+    for (size_t i = 1; i < words.size(); i += 2)
+        if ((words[i] != "volume" && words[i] != "lowpass") || !parseFinite(words[i + 1], words[i] == "volume" ? out.volume : out.lowpass)) return false;
+    return true;
 }
 
 int setSnapshotKey(SnapshotDef& s, const std::string& key, const std::string& value) {
@@ -503,6 +519,12 @@ bool parseEvents(std::string_view text, EventFile& out, std::vector<ParseMessage
             musicLines[out.music.size() - 1].push_back(parts);
             continue;
         }
+        if (block == Block::None && key == "material") { // no block of its own: an older reader would take the lines in it for the block before
+            MaterialDef m;
+            if (readMaterial(value, m)) out.materials.push_back(std::move(m));
+            else note(lineNo, true, "bad value for material: '" + value + "'");
+            continue;
+        }
         if (block == Block::None) {
             note(lineNo, true, "'" + key + "' before the first event, mixbus, snapshot or music");
             continue;
@@ -555,10 +577,10 @@ bool parseEvents(std::string_view text, EventFile& out, std::vector<ParseMessage
 }
 
 uint32_t eventsFormatOf(const EventFile& file) {
-    if (!file.presets.empty()) return 3;
+    if (!file.presets.empty() || !file.materials.empty()) return 3;
     const BusDef bus;
     for (const BusDef& b : file.buses)
-        if (!b.effects.empty() || !b.sends.empty() || b.hdrWindow != bus.hdrWindow || b.hdrRelease != bus.hdrRelease) return 3;
+        if (!b.effects.empty() || !b.sends.empty() || b.hdrWindow != bus.hdrWindow || b.hdrRelease != bus.hdrRelease || b.sub != bus.sub) return 3;
     for (const SnapshotDef& s : file.snapshots)
         if (s.priority != 0 || s.output || !s.sets.empty()) return 3;
     for (const MusicDef& m : file.music)
@@ -578,6 +600,14 @@ std::string writeEvents(const EventFile& file) {
                                   : "# MealKit audio events. Edit them in MkAudio or by hand: \"preset|mixbus|snapshot|music|event <name>\", then \"key value\" lines; "
                                     "\"<id>.<key> value\" sets a part of an event.\n";
     out += std::string("@format ") + kEventsFormatKind + " " + std::to_string(version) + "\n";
+    if (!file.materials.empty()) out += "\n";
+    static const MaterialDef defaultMaterial;
+    for (const MaterialDef& m : file.materials) {
+        out += "material " + m.name;
+        if (m.volume != defaultMaterial.volume) out += " volume " + exactNumber(m.volume);
+        if (m.lowpass != defaultMaterial.lowpass) out += " lowpass " + exactNumber(m.lowpass);
+        out += "\n";
+    }
     const PresetGraph graph(file.presets);
     for (size_t i = 0; i < file.presets.size(); ++i) // first, so an older reader doesn't take their lines for the block before
         out += "\npreset " + file.presets[i].name + "\n" + eventLines(file.presets[i], graph.baseOfPreset(i));
@@ -599,6 +629,7 @@ std::string writeEvents(const EventFile& file) {
             if (b.*k.value != defaultBus.*k.value) out += std::string(k.key.name) + " " + number(b.*k.value) + "\n";
         if (b.hdrWindow != defaultBus.hdrWindow) out += "hdrWindow " + exactNumber(b.hdrWindow) + "\n";
         if (b.hdrRelease != defaultBus.hdrRelease) out += "hdrRelease " + exactNumber(b.hdrRelease) + "\n";
+        if (b.sub != defaultBus.sub) out += "sub " + exactNumber(b.sub) + "\n";
         for (const EffectDef& e : b.effects) {
             out += "effect " + e.id + " " + effectName(e.kind) + "\n";
             writeEffectValues(out, e, defaultEffect(e.kind));

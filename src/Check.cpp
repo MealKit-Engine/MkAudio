@@ -112,6 +112,10 @@ const char* issueText(Issue issue) {
     case Issue::TempoOrder: return "tempo changes go back in time, or have no tempo or beats: %s";
     case Issue::PlaylistLoop: return "a playlist can't play a playlist, it is skipped: %s";
     case Issue::NeverEnds: return "its sections never end, so the playlist stays on it: %s";
+    case Issue::ConeOrder: return "the outer angle of the cone is smaller than the inner one: %s";
+    case Issue::SpatialUnused: return "only a 3D event uses this: %s";
+    case Issue::MaterialTwice: return "this material is there twice, the first one counts: %s";
+    case Issue::MaterialUnknown: return "a scene uses this surface, but it has no material and there is no default: %s";
     case Issue::Memory: return "clips in memory are over the budget: %s";
     }
     return "%s";
@@ -141,6 +145,13 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
             else if (info(c.file).seconds <= 0.0) add(Issue::UnreadableClip, true, kind, name, c.name);
         }
     };
+
+    std::set<std::string> materials;
+    for (const MaterialDef& m : file.materials)
+        if (!materials.insert(m.name).second) add(Issue::MaterialTwice, false, "", "", m.name);
+    if (!materials.empty() && !materials.contains("default"))
+        for (const std::string& s : std::set<std::string>(options.surfaces.begin(), options.surfaces.end()))
+            if (!s.empty() && !materials.contains(s)) add(Issue::MaterialUnknown, false, "", "", s);
 
     for (const BusDef& b : file.buses) {
         if (b.name != "master") bus("mixbus", b.name, b.parent);
@@ -391,6 +402,9 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
             if (!(p.max > p.min) || (p.hasInitial && outside(p.initial)) || std::any_of(p.states.begin(), p.states.end(), [&](const ParamState& s) { return outside(s.value); }))
                 add(Issue::ParamRange, false, "event", e.name, p.name);
         }
+        std::vector<std::string> flat; // what only a 3D event uses
+        if (!e.spatial && e.size > 0.0f) flat.push_back("size");
+        if (!e.spatial && e.coneInner < 360.0f) flat.push_back("cone");
         for (const CurveDef& c : e.curves) {
             const std::string name = c.from + " -> " + c.target;
             const bool modulator = std::any_of(e.modulators.begin(), e.modulators.end(), [&](const ModulatorDef& m) { return m.name == c.from; });
@@ -399,6 +413,8 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
             const bool effect = part.data() && std::any_of(e.effects.begin(), e.effects.end(), [p = part](const EffectDef& d) { return d.id == p; });
             if (const EffectKey* key = nullptr; effect || value.starts_with("send.")) {
                 if (!named(e.effects, e.sends, c.target, key)) add(Issue::UnknownEffect, true, "event", e.name, c.target);
+            } else if (!part.data() && (value == "flat" || value == "spread")) {
+                if (!e.spatial) flat.push_back(c.target);
             } else if ((value != "volume" && value != "pitch" && value != "lowpass") || (part.data() && !ids.count(std::string(part))))
                 add(Issue::UnknownTarget, false, "event", e.name, c.target);
             for (size_t i = 1; i < c.points.size(); ++i)
@@ -407,6 +423,13 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
                     break;
                 }
         }
+        if (!flat.empty()) {
+            std::string all;
+            for (const std::string& f : flat)
+                if (all.find(f) == std::string::npos) all += (all.empty() ? "" : ", ") + f;
+            add(Issue::SpatialUnused, false, "event", e.name, all);
+        }
+        if (e.coneOuter < e.coneInner) add(Issue::ConeOrder, false, "event", e.name, text("%g, %g", static_cast<double>(e.coneOuter), static_cast<double>(e.coneInner)));
         for (const ModulatorDef& m : e.modulators) {
             if (m.kind == ModulatorKind::Follower) bus("event", e.name, m.bus);
             if (std::none_of(e.curves.begin(), e.curves.end(), [&](const CurveDef& c) { return c.from == m.name; }))

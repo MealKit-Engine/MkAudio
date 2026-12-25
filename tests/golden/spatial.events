@@ -1,0 +1,39 @@
+# Size, cone, flat and spread, walls and listeners, for tests/golden/spatial.golden. The clips are those of format2.events
+@format audio-events 3
+
+material wood volume 0.35 lowpass 1200
+material glass volume 0.7
+material default lowpass 800
+
+event river
+clips long.wav
+loop true
+minDistance 1
+maxDistance 30
+size 6
+
+event speaker
+clips long.wav
+loop true
+minDistance 2
+maxDistance 40
+coneInner 90
+coneOuter 200
+coneVolume 0.2
+coneLowpass 900
+
+event rumble
+clips low.wav
+loop true
+maxDistance 25
+parameter near distance
+near.min 0
+near.max 20
+curve near flat 0:1 1:0
+
+event swarm
+clips high.wav
+loop true
+maxDistance 25
+parameter open
+curve open spread 0:0 1:300

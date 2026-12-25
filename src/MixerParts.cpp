@@ -5,15 +5,6 @@
 namespace mkaudio {
 namespace {
 
-float lengthOf(Vec3 v) { return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); }
-
-// 0 (ahead) .. 180 degrees
-float angleTo(Vec3 forward, Vec3 to) {
-    const float size = lengthOf(forward) * lengthOf(to);
-    if (!(size > 1e-6f)) return 0.0f;
-    return std::acos(std::clamp((forward.x * to.x + forward.y * to.y + forward.z * to.z) / size, -1.0f, 1.0f)) * 57.29578f;
-}
-
 // The holders a pick is in, from its own part up to the event (0)
 template <class Each>
 void eachHolder(const Program& p, uint32_t holder, uint32_t child, Each&& each) {
@@ -46,10 +37,11 @@ float Mixer::Impl::paramTarget(const Voice& v, const ParamDef& p) const {
     if (given(v.params, value)) return inRange(value);
     switch (p.source) {
     case ParamSource::Game: break;
-    case ParamSource::Distance: return inRange(v.spatial ? distanceOf(placeOf(v), listener) : 0.0f);
+    case ParamSource::Distance: return inRange(v.spatial ? heardDistance(v) : 0.0f);
     case ParamSource::Angle: {
         const Vec3 at = placeOf(v);
-        return inRange(v.spatial ? angleTo(listenerForward, {at.x - listener.x, at.y - listener.y, at.z - listener.z}) : 0.0f);
+        const Head& h = heads[v.head];
+        return inRange(v.spatial ? angleTo(h.forward, {at.x - h.position.x, at.y - h.position.y, at.z - h.position.z}) : 0.0f);
     }
     case ParamSource::Speed: return inRange(v.spatial ? lengthOf(v.velocity) : 0.0f);
     }
@@ -243,7 +235,7 @@ void Mixer::Impl::weigh(Voice& v) {
 
 bool Mixer::Impl::filtered(const Voice& v, const Instance::Pick& p) const {
     const EventInfo& e = events[v.event];
-    bool lowpass = e.def.lowpassAtMin > 0.0f || e.def.lowpassAtMax > 0.0f || (v.spatial && e.def.occlusionLowpass > 0.0f);
+    bool lowpass = e.def.lowpassAtMin > 0.0f || e.def.lowpassAtMax > 0.0f || (v.spatial && e.def.occlusionLowpass > 0.0f) || v.filter;
     eachHolder(*e.program, p.holder, p.child, [&](uint32_t at) { lowpass = lowpass || e.program->holders[at].lowpass; });
     return lowpass;
 }

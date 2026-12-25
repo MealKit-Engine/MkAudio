@@ -41,7 +41,8 @@ struct CurvePoint {
 struct CurveDef {
     std::string from;   // a parameter, or a modulator (0..1)
     // "volume", "pitch", "lowpass", or of one part: "engine.volume". "send.<bus>" times the amount of a send. "<effect>.<key>" is the value itself
-    // ("<effect>.on" too, on from 0.5)
+    // ("<effect>.on" too, on from 0.5). Of a 3D event: "flat" 0..1, how much of its direction is lost, and "spread" 0..360, how wide it is in degrees; the
+    // highest of several counts
     std::string target;
     std::vector<CurvePoint> points;
 };

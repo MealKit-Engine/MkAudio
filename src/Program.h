@@ -43,7 +43,7 @@ struct Program {
         uint32_t avoid = 1;
         bool placed = false;  // it is in the event or in another holder (its place may still be nowhere: a group inside itself)
     };
-    enum class Target : uint8_t { Volume, Pitch, Lowpass, Send, Effect };
+    enum class Target : uint8_t { Volume, Pitch, Lowpass, Send, Effect, Flat, Spread };
     struct Curve {
         const CurveDef* def = nullptr;
         uint32_t from = 0; // EventDef::params, or modulators
@@ -62,6 +62,7 @@ struct Program {
     bool timeline = false; // hasTimeline
     bool rounds = false;   // comesRound
     uint32_t sends = 0, effects = 0; // sizes of the lists in Motion, 0 without a curve on one
+    bool space = false;   // a curve on flat or spread
     float release = 0.0f; // the longest release of an adsr that turns the event's volume, seconds
 };
 
@@ -98,6 +99,7 @@ struct Motion {
     std::vector<Gain> gains; // by holder
     std::vector<float> sends;   // times the amount of each
     std::vector<float> effects; // kEffectSlots of each effect: its values, then `on`. NaN: no curve turns it
+    float flat = 0.0f, spread = 0.0f; // the highest of the curves on them
     float life = 1.0f; // the event's volume by its adsr. Not in gains: an end part plays after them
     bool fresh = true;       // nothing moved yet
     bool released = false;   // stop() was called: adsr go down

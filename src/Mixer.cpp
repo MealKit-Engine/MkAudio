@@ -359,6 +359,7 @@ void Mixer::Impl::setEvents(std::vector<EventDef> defs) {
             if (f.kind == EffectKind::Convolution) impulse(f.ir.file); // read now, not when it plays
         if (needsProgram(e.def))
             e.program = compile(e.def, e.clips, [&](const ClipRef& c) { return clip(c.file, !inMemory(e.def)); }, [&](const std::string& name) { return bus(name); });
+        e.shaped = e.def.spatial && (e.def.size > 0.0f || e.def.coneInner < 360.0f || (e.program && e.program->space));
         if (const auto at = before.find(e.def.name); at != before.end()) { // cooldowns/last clips carry over even after a reload
             const EventInfo& old = *at->second;
             e.lastPlay = old.lastPlay;
@@ -516,9 +517,13 @@ bool Mixer::init(const Desc& desc) {
     shutdown();
     m->desc = desc;
     m->desc.maxVoices = std::clamp(desc.maxVoices, 1u, kVoiceSlots);
+    m->desc.maxListeners = std::clamp(desc.maxListeners, 1u, kMaxListeners);
     ma_engine_config config = ma_engine_config_init();
-    config.listenerCount = 1;
-    config.channels = 2; // mixed in stereo, miniaudio converts to device channels (7.1 etc.) (mixing cost scales with channel count)
+    config.listenerCount = m->desc.maxListeners;
+    if (config.listenerCount > 1) config.gainSmoothTimeInMilliseconds = 50; // a sound that another listener takes over moves there
+    // Stereo unless asked for more, miniaudio converts to device channels (7.1 etc.) (mixing cost scales with channel count)
+    config.channels = desc.speakers == Speakers::Surround51 ? 6u : desc.speakers == Speakers::Surround71 ? 8u : desc.speakers == Speakers::Device && !desc.noDevice ? 0u : 2u;
+    if (config.channels != 2) config.monoExpansionMode = ma_mono_expansion_mode_stereo_only; // 2D sounds: the front left and right, as those with two channels
     if (desc.noDevice) {
         config.noDevice = MA_TRUE;
         config.sampleRate = desc.sampleRate;
@@ -530,11 +535,20 @@ bool Mixer::init(const Desc& desc) {
     config.pResourceManagerVFS = &m->vfs;
     config.onProcess = [](void* gate, float*, ma_uint64) { static_cast<TapGate*>(gate)->between(); }; // after each round
     config.pProcessUserData = &m->gate;
-    if (ma_engine_init(&config, &m->engine) != MA_SUCCESS) {
+    ma_result opened = ma_engine_init(&config, &m->engine);
+    if (const ma_uint32 has = opened == MA_SUCCESS ? ma_engine_get_channels(&m->engine) : 2; has != 2 && has != 6 && has != 8) { // it took what the device has
+        ma_engine_uninit(&m->engine);
+        config.channels = 2;
+        opened = ma_engine_init(&config, &m->engine);
+    }
+    if (opened != MA_SUCCESS) {
+        m->desc.spatializer.reset();
         m->log(LogLevel::Warn, desc.noDevice ? "cannot start the mixer" : "no output device - running without sound");
         return false;
     }
     m->ready = true;
+    m->headCount = 1;
+    for (uint32_t i = 1; i < m->desc.maxListeners; ++i) ma_engine_listener_set_enabled(&m->engine, i, MA_FALSE);
     m->voices = std::make_unique<Voice[]>(kVoiceSlots);
     for (uint32_t i = 0; i < kVoiceSlots; ++i) m->voices[i].generation = m->firstGeneration;
     m->bus("master");
@@ -556,6 +570,7 @@ void Mixer::shutdown() {
     m->lists.clear();
     for (auto& st : m->streams) {
         if (st->soundOk) ma_sound_uninit(&st->sound);
+        st->around.reset();
         ma_data_source_uninit(&st->base);
     }
     m->streams.clear();
@@ -575,7 +590,7 @@ void Mixer::shutdown() {
     m->lines.clear();
     m->line = {};
     m->lineFree = 0.0;
-    m->listenerPlaced = false;
+    for (Head& h : m->heads) h.placed = false;
     for (auto* wires : {&m->tails, &m->resting}) {
         for (auto& w : *wires) m->gate.stop(w->tap);
         wires->clear();
@@ -603,6 +618,7 @@ void Mixer::shutdown() {
     m->streamed.clear();
     for (uint32_t i = 0; i < kVoiceSlots; ++i) m->firstGeneration = std::max(m->firstGeneration, m->voices[i].generation);
     m->voices.reset();
+    m->desc.spatializer.reset();
     m->ready = false;
 }
 
@@ -622,6 +638,11 @@ uint32_t Mixer::openStream(std::string_view bus, uint32_t sampleRate, bool spati
     s->soundOk = true;
     if (m->auditioning && !m->heard(nullptr, s->bus)) ma_sound_set_volume(&s->sound, s->heard = 0.0f);
     ma_sound_set_doppler_factor(&s->sound, 0.0f); // voices keep their pitch
+    if (spatial && m->surround() && (s->around = openSurround(m->engine, &b.group))) {
+        ma_sound_set_directional_attenuation_factor(&s->sound, 0.0f);
+        ma_node_attach_output_bus(&s->sound, 0, &s->around->base, 0);
+        m->turnStreams();
+    }
     ma_sound_start(&s->sound);
     s->id = m->nextStream++;
     const uint32_t id = s->id;
@@ -653,6 +674,7 @@ uint32_t Mixer::streamBuffered(uint32_t stream) const {
 void Mixer::setStreamPosition(uint32_t stream, Vec3 position, float minDistance, float maxDistance) {
     for (auto& s : m->streams) {
         if (s->id != stream || !s->soundOk) continue;
+        s->position = position;
         ma_sound_set_position(&s->sound, position.x, position.y, -position.z); // left-handed → miniaudio right-handed, as for events
         ma_sound_set_min_distance(&s->sound, std::max(minDistance, 0.01f));
         ma_sound_set_max_distance(&s->sound, std::max(maxDistance, minDistance + 0.01f));
@@ -665,6 +687,7 @@ void Mixer::closeStream(uint32_t stream) {
     for (size_t i = 0; i < m->streams.size(); ++i) {
         if (m->streams[i]->id != stream) continue;
         if (m->streams[i]->soundOk) ma_sound_uninit(&m->streams[i]->sound);
+        m->streams[i]->around.reset();
         ma_data_source_uninit(&m->streams[i]->base);
         m->streams.erase(m->streams.begin() + static_cast<std::ptrdiff_t>(i));
         return;
@@ -796,17 +819,6 @@ void Mixer::parts(Handle h, std::vector<PartInfo>& out) const {
     if (const Voice* v = m->voiceOf(h)) m->parts(*v, out);
 }
 
-void Mixer::setListener(Vec3 position, Vec3 forward) {
-    if (!m->ready) return;
-    m->listener = position;
-    m->listenerForward = forward;
-    if (!m->listenerPlaced) m->listenerLast = position; // the first place isn't a movement
-    m->listenerPlaced = true;
-    ma_engine_listener_set_position(&m->engine, 0, position.x, position.y, -position.z); // left-handed coordinates → miniaudio right-handed
-    ma_engine_listener_set_direction(&m->engine, 0, forward.x, forward.y, -forward.z);
-    ma_engine_listener_set_world_up(&m->engine, 0, 0.0f, 1.0f, 0.0f);
-}
-
 void Mixer::setBusVolume(std::string_view name, float volume) {
     if (!m->ready) return;
     Bus& b = *m->buses[m->bus(name)];
@@ -842,10 +854,6 @@ void Mixer::emitters(std::vector<Emitter>& out) const {
         const Voice& v = m->voices[i];
         if (v.used && v.real && v.spatial) out.push_back({m->handleOf(i), placeOf(v), v.audibility, v.occlusionTarget});
     }
-}
-
-void Mixer::setOcclusion(Handle h, float amount) {
-    if (Voice* v = m->voiceOf(h)) v->occlusionTarget = std::clamp(amount, 0.0f, 1.0f);
 }
 
 void Mixer::setReverb(const ReverbParams& reverb, float seconds) {
@@ -939,8 +947,12 @@ void Mixer::update(double dt) {
     for (Subtitle& s : m->subtitles) s.secondsLeft -= static_cast<float>(dt);
     std::erase_if(m->subtitles, [](const Subtitle& s) { return s.secondsLeft <= 0.0f; });
     m->stats.playsThisFrame = m->stats.culledThisFrame = 0;
-    follow(m->listenerVelocity, m->listenerLast, m->listener, dt);
-    ma_engine_listener_set_velocity(&m->engine, 0, m->listenerVelocity.x, m->listenerVelocity.y, -m->listenerVelocity.z);
+    for (uint32_t i = 0; i < m->headCount; ++i) {
+        Head& h = m->heads[i];
+        follow(h.velocity, h.last, h.position, dt);
+        ma_engine_listener_set_velocity(&m->engine, i, h.velocity.x, h.velocity.y, -h.velocity.z);
+    }
+    if (!m->streams.empty() && m->surround()) m->turnStreams();
     m->listenToBuses();
     if (m->auditioning) m->audition(dt);
     m->updateLines();
@@ -1032,7 +1044,8 @@ void Mixer::voices(std::vector<VoiceInfo>& out) const {
         const Voice& v = m->voices[i];
         if (!v.used || v.pending) continue;
         out.push_back({v.eventName, !v.real, m->loops(v), v.audibility, v.distance, m->time - v.startTime, v.occlusion, v.waiting, v.paused, m->handleOf(i),
-                       v.hdr == 1.0f ? 0.0f : 20.0f * std::log10(std::max(v.hdr, 1e-6f))});
+                       v.hdr == 1.0f ? 0.0f : 20.0f * std::log10(std::max(v.hdr, 1e-6f)), v.head, {}, v.occlusion, false, v.spread,
+                       v.spatial ? placeOf(v) : Vec3{}});
     }
 }
 

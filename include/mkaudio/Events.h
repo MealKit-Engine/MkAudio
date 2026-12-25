@@ -91,6 +91,9 @@
 // "<id>.on false", "<id>.ir PATH" (convolution) and "<id>.sidechain BUS" (compressor). In an event they are parts like the others ("none effects", "none sends").
 // A mixbus has "hdrWindow DB" and "hdrRelease S", an event "loudness DB". A snapshot has "priority N", "output true" and "set BUS WHAT VALUE", where WHAT is
 // "<effect>.<key>", "send.<bus>" or a number key of the bus.
+// Space: "size M", "coneInner D", "coneOuter D" (full angles), "coneVolume V" and "coneLowpass HZ" of an event; the curve targets "flat" (0..1) and "spread"
+// (0..360 degrees), which are of the whole sound; "sub V" of a mixbus. What walls let through stands before all blocks, one line each:
+//   material wood volume 0.35 lowpass 1200
 // "folder weapons/guns", "tag loud combat" and "color e06c4a" sort the tool's list. The mixer doesn't read them, and a preset doesn't hand them on.
 // Markers call the game (Mixer::listen): "marker ID SECONDS" in an event, a preset or a music block.
 // An event parameter (`param`) that is also declared takes its range from the declaration.
@@ -107,12 +110,21 @@ namespace mkaudio {
 inline constexpr const char* kEventsFormatKind = "audio-events";
 inline constexpr uint32_t kEventsFormatVersion = 3; // read
 
+// What comes through one wall of a material. The game knows what a wall is made of (MealKit: the scene field `surface`), looks here, and gives the result to
+// Mixer::setOcclusion. The mixer doesn't read them. "default" is for walls that have no line
+struct MaterialDef {
+    std::string name;
+    float volume = 0.0f;
+    float lowpass = 20000.0f; // Hz, 20000 = off
+};
+
 struct EventFile {
     std::vector<BusDef> buses;
     std::vector<EventDef> events; // file order
     std::vector<SnapshotDef> snapshots;
     std::vector<MusicDef> music;
     std::vector<EventDef> presets; // "preset <name>": events that only others are made from (EventDef::base). They hold effective values too
+    std::vector<MaterialDef> materials; // the first of a name counts
 };
 
 struct ParseMessage {
