@@ -86,6 +86,9 @@ const Key kKeys[] = {
     {"coneOuter", Kind::Exact, &EventDef::coneOuter},
     {"coneVolume", Kind::Exact, &EventDef::coneVolume},
     {"coneLowpass", Kind::Exact, &EventDef::coneLowpass},
+    {"dialogue", Kind::String, nullptr, nullptr, nullptr, &EventDef::dialogue},
+    {"speaker", Kind::String, nullptr, nullptr, nullptr, &EventDef::speaker},
+    {"mouth", Kind::Bool, nullptr, &EventDef::mouth},
     {"folder", Kind::String, nullptr, nullptr, nullptr, &EventDef::folder, true},
     {"tag", Kind::Words, nullptr, nullptr, nullptr, nullptr, true},
     {"color", Kind::Color, nullptr, nullptr, nullptr, nullptr, true},
@@ -427,6 +430,12 @@ bool validName(std::string_view name) {
     for (const char c : name)
         if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.')) return false;
     return true;
+}
+
+std::string voicePath(std::string_view clip, std::string_view language) {
+    constexpr std::string_view kVoices = "voices/";
+    if (language.empty() || !clip.starts_with(kVoices)) return std::string(clip);
+    return std::string(kVoices) + std::string(language) + '/' + std::string(clip.substr(kVoices.size()));
 }
 
 bool parseEvents(std::string_view text, EventFile& out, std::vector<ParseMessage>* messages) {

@@ -1,5 +1,7 @@
 #include "MixerImpl.h"
 
+#include "mkaudio/Events.h"
+
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -366,11 +368,26 @@ void Mixer::Impl::loadBank(std::string_view name) {
     if (bankLoaded(name)) return;
     loadedBanks.emplace_back(name);
     for (EventInfo& e : events) {
-        if (e.def.bank != name) continue;
+        if (e.old || e.def.bank != name) continue;
         e.warned = false;
         if (!e.def.stream) eachClip(e, [&](uint32_t c) { decode(*clips[c]); });
     }
 }
+
+namespace {
+
+bool otherFiles(const EventDef& was, const EventDef& now) {
+    std::unordered_map<std::string_view, std::string_view> files;
+    forEachClip(was, [&](const ClipRef& c) { files.emplace(c.name, c.file); });
+    bool other = false;
+    forEachClip(now, [&](const ClipRef& c) {
+        const auto at = files.find(c.name);
+        other = other || (at != files.end() && !c.file.empty() && !at->second.empty() && at->second != c.file);
+    });
+    return other;
+}
+
+} // namespace
 
 void Mixer::Impl::setEvents(std::vector<EventDef> defs) {
     watchVoices(); // with the markers they had
@@ -378,7 +395,8 @@ void Mixer::Impl::setEvents(std::vector<EventDef> defs) {
     std::vector<EventInfo> next;
     next.reserve(defs.size() + 1);
     std::unordered_map<std::string_view, const EventInfo*> before; // of the same name: the last one
-    for (const EventInfo& e : events) before[e.def.name] = &e;
+    for (const EventInfo& e : events)
+        if (!e.old) before[e.def.name] = &e;
     for (EventDef& d : defs) {
         EventInfo e;
         e.def = std::move(d);
@@ -400,7 +418,24 @@ void Mixer::Impl::setEvents(std::vector<EventDef> defs) {
     }
     for (EventInfo& old : events) // the audition event (playFile) is not part of the definitions
         if (old.def.name == kAuditionEvent) next.push_back(std::move(old));
+    std::vector<bool> ends(kVoiceSlots, false); // it plays, and will be over by itself
+    for (uint32_t i = 0; i < kVoiceSlots; ++i) ends[i] = voices[i].used && !voices[i].pending && !voices[i].waiting && !loops(voices[i]);
     std::swap(events, next); // next: the old ones
+    // The same clips by name with other files are another language: what plays ends as it began, with its old event
+    std::vector<uint32_t> kept(next.size(), kMissing);
+    oldEvents = 0;
+    for (uint32_t i = 0; i < kVoiceSlots; ++i) {
+        if (!ends[i]) continue;
+        const uint32_t was = voices[i].event;
+        const EventInfo* const e = kept[was] == kMissing ? find(voices[i].eventName) : nullptr;
+        ends[i] = kept[was] != kMissing || (e && otherFiles(next[was].def, e->def));
+        if (!ends[i] || kept[was] != kMissing) continue;
+        kept[was] = static_cast<uint32_t>(events.size());
+        events.push_back(std::move(next[was]));
+        events.back().old = true;
+        ++oldEvents;
+    }
+    findDialogues();
     freeUnused();
     followBuses();
     findWays();
@@ -408,7 +443,11 @@ void Mixer::Impl::setEvents(std::vector<EventDef> defs) {
     for (uint32_t i = 0; i < kVoiceSlots; ++i) {
         Voice& v = voices[i];
         if (!v.used) continue;
-        const EventInfo& was = next[v.event];
+        if (ends[i]) {
+            v.event = kept[v.event];
+            continue;
+        }
+        const EventInfo& was = kept[v.event] == kMissing ? next[v.event] : events[kept[v.event]];
         if (const EventInfo* e = find(v.eventName)) {
             v.event = static_cast<uint32_t>(e - events.data());
             rebind(v, was);
@@ -446,93 +485,8 @@ void Mixer::Impl::setAudition(const std::string& file, float volume, bool loop) 
 
 const EventInfo* Mixer::Impl::find(std::string_view name) const {
     for (const EventInfo& e : events)
-        if (e.def.name == name) return &e;
+        if (!e.old && e.def.name == name) return &e;
     return nullptr;
-}
-
-void Mixer::Impl::say(std::string_view name, bool spatial, Vec3 position, std::initializer_list<Param> params) {
-    if (!ready) return;
-    const EventInfo* e = find(name);
-    if (!e) {
-        cull(std::string(name), "missing event");
-        return;
-    }
-    for (const Line& l : lines)
-        if (l.event == name) return; // already waits
-    Line l{std::string(name), spatial, position, {}, e->def.priority, time};
-    for (const Param& p : params) l.params.push_back({p.name, p.value, p.state ? p.state : ""});
-    lines.push_back(std::move(l));
-}
-
-size_t Mixer::Impl::nextLine() const {
-    size_t best = 0;
-    for (size_t i = 1; i < lines.size(); ++i)
-        if (lines[i].priority > lines[best].priority) best = i;
-    return best;
-}
-
-void Mixer::Impl::stopLine(float fadeSeconds) {
-    if (const Voice* v = voiceOf(line)) {
-        const std::string& key = events[v->event].def.subtitle;
-        std::erase_if(subtitles, [&](const Subtitle& s) { return !key.empty() && s.key == key; });
-    }
-    stop(line, fadeSeconds);
-    line = {};
-}
-
-void Mixer::Impl::updateLines() {
-    for (size_t i = 0; i < lines.size();) {
-        const EventInfo* e = find(lines[i].event);
-        if (e && time - lines[i].asked <= static_cast<double>(e->def.lineWait)) {
-            ++i;
-            continue;
-        }
-        cull(lines[i].event, e ? "line waited too long" : "missing event");
-        lines.erase(lines.begin() + static_cast<std::ptrdiff_t>(i));
-    }
-    const Voice* now = voiceOf(line);
-    if (line.valid() && !now) { // ended
-        line = {};
-        lineFree = time + kLineGap;
-    }
-    if (lines.empty()) return;
-    const size_t next = nextLine();
-    if (now) {
-        if (lines[next].priority <= linePriority) return;
-        cull(now->eventName, "line interrupted");
-        stopLine(0.1f);
-    } else if (time < lineFree) {
-        return;
-    }
-    const Line l = std::move(lines[next]);
-    lines.erase(lines.begin() + static_cast<std::ptrdiff_t>(next));
-    std::vector<Param> params;
-    for (const GivenParam& p : l.params) params.push_back({p.name.c_str(), p.value, p.state.empty() ? nullptr : p.state.c_str()});
-    line = request(l.event, l.spatial, l.position, params.data(), params.size());
-    linePriority = l.priority;
-    lineStarted = true;
-}
-
-void Mixer::Impl::timeLineSubtitle() {
-    if (!std::exchange(lineStarted, false)) return;
-    Voice* v = voiceOf(line);
-    if (!v || !v->real || (v->live && !v->live->timeline && v->live->mixed == 0)) return;
-    const EventDef& d = events[v->event].def;
-    float seconds = 0.0f;
-    if (v->live && v->live->timeline) {
-        const Timeline& t = *v->live->timeline;
-        if (d.subtitle.empty() || loops(*v) || t.length <= 0.0) return;
-        seconds = static_cast<float>(static_cast<double>(t.origin - static_cast<int64_t>(engineFrame())) / t.rate + t.length);
-        for (Subtitle& s : subtitles)
-            if (s.key == d.subtitle) s.secondsLeft = seconds;
-        return;
-    }
-    const ma_sound* sound = v->live ? &v->live->parts[0]->layer.sound : &v->layers[0].sound;
-    if (d.subtitle.empty() || loops(*v) || ma_sound_get_length_in_seconds(sound, &seconds) != MA_SUCCESS || seconds <= 0.0f) return;
-    seconds /= std::max(ma_sound_get_pitch(sound), 0.01f);
-    if (const uint64_t frame = engineFrame(); v->startAt > frame) seconds += static_cast<float>(v->startAt - frame) / static_cast<float>(ma_engine_get_sample_rate(&engine));
-    for (Subtitle& s : subtitles)
-        if (s.key == d.subtitle) s.secondsLeft = seconds;
 }
 
 Mixer::Mixer() : m(new Impl()) {}
@@ -621,6 +575,11 @@ void Mixer::shutdown() {
     m->lines.clear();
     m->line = {};
     m->lineFree = 0.0;
+    m->dialogues.clear();
+    m->decks.clear();
+    m->lastSaid.clear();
+    m->oldEvents = 0;
+    m->speaks = false;
     for (Head& h : m->heads) h.placed = false;
     for (auto* wires : {&m->tails, &m->resting}) {
         for (auto& w : *wires) m->gate.stop(w->tap);
@@ -763,23 +722,6 @@ void Mixer::stopAll() {
     m->lines.clear();
 }
 
-void Mixer::say(std::string_view event, Vec3 position, std::initializer_list<Param> params) { m->say(event, true, position, params); }
-
-void Mixer::say2D(std::string_view event, std::initializer_list<Param> params) { m->say(event, false, {}, params); }
-
-void Mixer::stopLines(float fadeSeconds) {
-    m->lines.clear();
-    m->stopLine(fadeSeconds);
-}
-
-void Mixer::lines(std::vector<LineInfo>& out) const {
-    out.clear();
-    if (const Voice* v = m->voiceOf(m->line)) out.push_back({v->eventName, true, m->linePriority, 0.0f});
-    const size_t first = out.size();
-    for (const Line& l : m->lines) out.push_back({l.event, false, l.priority, static_cast<float>(m->time - l.asked)});
-    std::stable_sort(out.begin() + static_cast<std::ptrdiff_t>(first), out.end(), [](const LineInfo& a, const LineInfo& b) { return a.priority > b.priority; });
-}
-
 void Mixer::loadBank(std::string_view bank) {
     if (m->ready) m->loadBank(bank);
 }
@@ -794,7 +736,7 @@ void Mixer::banks(std::vector<BankInfo>& out) const {
     out.clear();
     std::vector<std::vector<uint32_t>> counted; // clips of each bank, once
     for (const EventInfo& e : m->events) {
-        if (e.def.name == kAuditionEvent) continue;
+        if (e.old || e.def.name == kAuditionEvent) continue;
         size_t i = 0;
         while (i < out.size() && out[i].name != e.def.bank) ++i;
         if (i == out.size()) {
@@ -993,6 +935,8 @@ void Mixer::update(double dt) {
     m->manageVoices(dt);
     if (!m->tails.empty()) m->runTails();
     m->timeLineSubtitle();
+    if (m->speaks) m->talk(dt);
+    if (m->oldEvents > 0) m->dropOld();
     m->updateMusic(dt);
     m->updateMix(dt);
     if (!m->retired.empty()) std::erase_if(m->retired, [&](const auto& r) { return m->gate.passed(r.first); });

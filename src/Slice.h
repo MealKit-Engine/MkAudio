@@ -24,6 +24,7 @@ struct LoopRegion {
     bool within(uint64_t length) const { return from > 0 || to < length; } // not all of it
     uint64_t turned(uint64_t frame) const { return frame < to || to <= from ? frame : from + (frame - from) % (to - from); }
 };
+constexpr float kMouthTop = -15.0f; // dB, RMS
 constexpr uint64_t kMinLoop = 32; // frames. A shorter region is none: it would seek all the time
 LoopRegion loopRegion(const ClipCut& cut, uint64_t length, double rate); // length: what plays of the clip. All of it if the points are no good
 
@@ -47,11 +48,16 @@ struct Slice {
     std::atomic<uint64_t> cursor{0};
     std::atomic<bool> looping{false};
     std::atomic<bool> again{false}; // its loop came round
+    bool measures = false;          // set before it opens: `level` is kept
+    std::atomic<float> level{0.0f}; // how loud the last 10 ms were, 0..1, for a mouth
     // audio thread only
     bool joined = false;  // it gave that frame
     bool started = false; // the first gain isn't a change
     float now = 1.0f, to = 1.0f, step = 0.0f;
     uint32_t left = 0; // frames of the ramp
+    double energy = 0.0; // of `level`: what came of its 10 ms
+    uint32_t measured = 0;
+    float top = kMouthTop; // dB: what counts as wide open. It falls slowly, so that quiet recordings move the mouth too
 };
 
 // A copy of a decoded clip, or (decoded null) the file streamed. The caller checked the file's size. at: seconds after `from` it starts at (a loop

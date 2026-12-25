@@ -106,6 +106,7 @@ const BusKey kBusKeys[] = {
     {{"duckRelease", 0.0f, 10.0f, 0.6f, true, "s"}, &BusDef::duckRelease},
     {{"hdrWindow", 0.0f, 100.0f, 0.0f, false, "dB"}, &BusDef::hdrWindow},
     {{"hdrRelease", 0.0f, 10.0f, 0.5f, true, "s"}, &BusDef::hdrRelease},
+    {{"sub", 0.0f, 1.0f, 0.0f, false, ""}, &BusDef::sub},
 };
 
 } // namespace

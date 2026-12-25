@@ -1,6 +1,6 @@
 #pragma once
 
-// The mixer's insides, shared by Mixer.cpp (public functions, clips, banks, dialogue lines), MixerVoices.cpp, MixerParts.cpp, MixerBuses.cpp
+// The mixer's insides, shared by Mixer.cpp (public functions, clips, banks), MixerDialogue.cpp, MixerVoices.cpp, MixerParts.cpp, MixerBuses.cpp
 // MixerMusic.cpp, MixerSections.cpp, MixerNotices.cpp, MixerTools.cpp, MixerSends.cpp, MixerSnapshots.cpp, MixerSpace.cpp, Hdr.cpp and Timeline.cpp
 #include "mkaudio/Mixer.h"
 
@@ -299,6 +299,7 @@ struct EventInfo {
     double length = -1.0; // of its timeline, seconds; -1: not worked out yet
     bool warned = false; // played while its bank wasn't loaded
     bool shaped = false; // it has a size, a cone, or a curve on flat or spread
+    bool old = false;    // the clips of the name have other files now (another language): only for sounds that end with it. Nobody finds it by name
 };
 
 // A parameter the game set: on a sound, a waiting line, or for all sounds. A state is looked up in the event that uses it
@@ -316,6 +317,7 @@ struct Layer {
     float cutoff = 0.0f; // the lowpass currently applied (not rebuilt if the same)
     float focus = 1.0f;  // miniaudio's directional factor now
     std::unique_ptr<SurroundNode> around; // on more than two speakers. After the lowpass
+    std::unique_ptr<Slice> measured;      // EventDef::mouth, without a Program: what the sound reads through
 };
 inline ma_node* lastNode(Layer& l) { return l.around ? static_cast<ma_node*>(&l.around->base) : l.lpf_ ? static_cast<ma_node*>(&l.lpf.base) : static_cast<ma_node*>(&l.sound); }
 
@@ -435,6 +437,11 @@ struct Voice {
     float hdr = 1.0f;   // gain by the HDR of its bus
     bool begun = false; // its Started is told, or came before anybody listened. Right while somebody does
     MarkClock marks;
+    float mouth = 0.0f; // eased
+    std::string cueKey;    // the subtitle it shows now, with EventDef::cues
+    double cueUntil = 0.0; // Impl::time it ends at, if no other sound shows it longer
+    std::string spoken;    // the language of its cues
+    bool asked = false;    // that is known
     std::unique_ptr<Wire> wire; // while it is mixed, only with effects or sends. The gain of the whole sound is on it then, not on the layers
 };
 
@@ -446,6 +453,8 @@ struct Line {
     std::vector<GivenParam> params;
     uint32_t priority = 0;
     double asked = 0.0;
+    std::string said; // the name say() was called with
+    std::string dialogue, speaker;
 };
 
 inline float lerpf(float a, float b, float t) { return a + (b - a) * t; }
@@ -571,6 +580,12 @@ struct Mixer::Impl {
     uint32_t linePriority = 0;
     bool lineStarted = false; // its subtitle doesn't have the line's length yet
     double lineFree = 0.0;    // the next one may start
+    std::string language;
+    std::unordered_map<std::string, std::vector<uint32_t>> dialogues; // events by EventDef::dialogue
+    std::unordered_map<std::string, std::vector<std::string>> decks;  // by dialogue and speaker: events that wait for their turn, the next one last
+    std::unordered_map<std::string, std::string> lastSaid;            // the same: the last one
+    bool speaks = false;    // an event has cues or a mouth
+    uint32_t oldEvents = 0; // EventInfo::old
     std::unordered_set<std::string> muteEvents, soloEvents, muteBuses, soloBuses; // Mixer::setAudition
     bool auditioning = false; // there are some, or a sound still comes back
     std::unique_ptr<SpectrumTap> tap; // from the first setSpectrum on
@@ -784,7 +799,22 @@ struct Mixer::Impl {
     void tellMusicMarkers(const MusicTrack& t, const MusicDef& d, uint64_t from, uint64_t to);
     void tellRuns(MusicTrack& t, const MusicDef& d, uint64_t from, uint64_t to); // the same of a graph, and its sections
 
-    // ---------------------------------------------------------------- Dialogue lines
+    // ---------------------------------------------------------------- Dialogue (MixerDialogue.cpp)
+    void findDialogues(); // after the events changed
+    const EventInfo* chooseLine(const std::string& dialogue, const std::vector<GivenParam>& params);
+    bool holds(const EventDef& d, const ConditionDef& c, const std::vector<GivenParam>& params) const;
+    std::string speakerOf(const EventDef& d, const std::vector<GivenParam>& params) const;
+    void dropOld(); // events that no sound needs any more
+    struct SpokenPlace { // on the clock of the cues
+        double at = 0.0, end = 0.0; // seconds. end 0: not known
+        double speed = 1.0;
+        double wait = 0.0; // real seconds until it begins
+    };
+    bool spokenPlace(const Voice& v, SpokenPlace& out);
+    uint32_t spokenClip(const Voice& v) const; // kMissing: not known
+    void showCue(Voice& v);
+    void moveMouth(Voice& v, float dt);
+    void talk(double dt); // both, for all sounds
     void say(std::string_view name, bool spatial, Vec3 position, std::initializer_list<Param> params);
     // The waiting line that plays next: the highest priority, then the first asked for
     size_t nextLine() const;

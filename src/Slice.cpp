@@ -23,6 +23,24 @@ void fade(float* samples, uint64_t frames, uint32_t channels, uint64_t at, int s
     }
 }
 
+void takeLevel(Slice& s, const float* samples, uint64_t frames) {
+    constexpr float kRange = 30.0f, kLowestTop = -30.0f, kFall = 0.15f; // dB, dB, and dB in 10 ms: all of the range in 2 s
+    while (frames > 0) {
+        const auto now = static_cast<uint32_t>(std::min<uint64_t>(frames, s.rampFrames - s.measured));
+        for (uint32_t i = 0; i < now * s.channels; ++i) s.energy += static_cast<double>(samples[i]) * static_cast<double>(samples[i]);
+        samples += size_t{now} * s.channels;
+        frames -= now;
+        s.measured += now;
+        if (s.measured < s.rampFrames) return;
+        const double mean = s.energy / (static_cast<double>(s.rampFrames) * s.channels);
+        const float db = mean > 1e-10 ? static_cast<float>(10.0 * std::log10(mean)) : -100.0f;
+        s.top = std::clamp(std::max(db, s.top - kFall), kLowestTop, kMouthTop);
+        s.level.store(std::clamp((db - s.top) / kRange + 1.0f, 0.0f, 1.0f), std::memory_order_relaxed);
+        s.energy = 0.0;
+        s.measured = 0;
+    }
+}
+
 Slice& of(ma_data_source* source) { return *reinterpret_cast<Slice*>(source); }
 
 ma_result sliceRead(ma_data_source* source, void* out, ma_uint64 frames, ma_uint64* got) {
@@ -65,6 +83,7 @@ ma_result sliceRead(ma_data_source* source, void* out, ma_uint64 frames, ma_uint
         const uint64_t skip = out0 > at ? out0 - at : 0;
         fade(static_cast<float*>(out) + skip * s.channels, read - skip, s.channels, s.length - std::min<uint64_t>(at + skip, s.length), -1, s.fadeOut);
     }
+    if (s.measures) takeLevel(s, static_cast<const float*>(out), read);
     const float target = s.gain.load(std::memory_order_relaxed);
     if (!s.started) {
         s.started = true;
@@ -197,6 +216,10 @@ ma_result openSlice(Slice& s, ma_engine& engine, const ma_sound* decoded, const 
     s.gain.store(1.0f, std::memory_order_relaxed);
     s.started = s.joined = false;
     s.left = 0;
+    s.level.store(0.0f, std::memory_order_relaxed);
+    s.energy = 0.0;
+    s.measured = 0;
+    s.top = kMouthTop;
     s.open = true;
     return MA_SUCCESS;
 }

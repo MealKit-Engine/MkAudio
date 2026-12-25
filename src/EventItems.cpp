@@ -2,6 +2,7 @@
 
 #include "EffectDefs.h"
 #include "EventText.h"
+#include "MusicItems.h" // compareName
 #include "mkaudio/Check.h" // kMaxNesting
 
 #include <algorithm>
@@ -244,6 +245,7 @@ void writeHeader(std::string& out, const CurveDef& c) {
 }
 void writeHeader(std::string& out, const MarkerDef& m) { out += "marker " + m.name + ' ' + exactNumber(m.at) + '\n'; }
 void writeHeader(std::string& out, const EffectDef& e) { out += "effect " + e.id + ' ' + effectName(e.kind) + '\n'; }
+void writeHeader(std::string& out, const Cue& c) { out += "cue " + exactNumber(c.seconds) + ' ' + c.key + (c.language.empty() ? "" : ' ' + c.language) + '\n'; }
 void writeHeader(std::string& out, const SendDef& s) { out += "send " + s.bus + ' ' + exactNumber(s.amount) + '\n'; }
 
 // The dotted keys of an object that differ from another one with the same header
@@ -274,6 +276,8 @@ bool sameHeader(const NodeDef& a, const NodeDef& b) {
 bool sameHeader(const MarkerDef& a, const MarkerDef& b) { return a.name == b.name && a.at == b.at; }
 bool sameHeader(const EffectDef& a, const EffectDef& b) { return a.id == b.id && a.kind == b.kind; }
 bool sameHeader(const SendDef& a, const SendDef& b) { return a.bus == b.bus && a.amount == b.amount; }
+bool sameHeader(const Cue& a, const Cue& b) { return a.seconds == b.seconds && a.key == b.key && a.language == b.language; }
+bool sameHeader(const ConditionDef& a, const ConditionDef& b) { return a.param == b.param && a.op == b.op && a.value == b.value; }
 bool sameHeader(const CurveDef& a, const CurveDef& b) {
     return a.from == b.from && a.target == b.target && std::equal(a.points.begin(), a.points.end(), b.points.begin(), b.points.end(), [](const CurvePoint& p, const CurvePoint& q) {
         return p.x == q.x && p.y == q.y && p.shape == q.shape;
@@ -282,7 +286,7 @@ bool sameHeader(const CurveDef& a, const CurveDef& b) {
 
 template <class T>
 void writeKind(std::string& out, const char* plural, const std::vector<T>& items, const std::vector<T>* base) {
-    constexpr bool keys = !std::is_same_v<T, CurveDef> && !std::is_same_v<T, MarkerDef> && !std::is_same_v<T, SendDef>;
+    constexpr bool keys = !std::is_same_v<T, CurveDef> && !std::is_same_v<T, MarkerDef> && !std::is_same_v<T, SendDef> && !std::is_same_v<T, Cue>;
     if (base && !base->empty()) {
         if (items.empty()) {
             out += std::string("none ") + plural + '\n';
@@ -300,7 +304,12 @@ void writeKind(std::string& out, const char* plural, const std::vector<T>& items
     }
 }
 
-const char* const kPlurals[] = {"parameters", "modulators", "curves", "structure", "markers", "effects", "sends"}; // in the order of ItemReader::Kind
+template <class T>
+bool sameList(const std::vector<T>& a, const std::vector<T>& b) {
+    return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const T& x, const T& y) { return sameHeader(x, y); });
+}
+
+const char* const kPlurals[] = {"parameters", "modulators", "curves", "structure", "markers", "effects", "sends", "if", "cue"}; // in the order of ItemReader::Kind
 
 } // namespace
 
@@ -538,6 +547,8 @@ int ItemReader::kindOf(std::string_view header) {
     if (header == "marker") return static_cast<int>(Kind::Marker);
     if (header == "effect") return static_cast<int>(Kind::Effect);
     if (header == "send") return static_cast<int>(Kind::Send);
+    if (header == "if") return static_cast<int>(Kind::Condition);
+    if (header == "cue") return static_cast<int>(Kind::Cue);
     NodeKind node = NodeKind::Clip;
     return parseName(kNodes, header, node) ? static_cast<int>(Kind::Node) : -1;
 }
@@ -585,6 +596,8 @@ ItemReader::ItemReader(EventDef& event, const std::vector<EventLine>& lines, con
     merge(Kind::Marker, event.markers, own.markers);
     merge(Kind::Effect, event.effects, own.effects);
     merge(Kind::Send, event.sends, own.sends);
+    merge(Kind::Condition, event.conditions, own.conditions);
+    merge(Kind::Cue, event.cues, own.cues);
     m_ids.clear(); // now of all
 }
 
@@ -609,7 +622,7 @@ bool ItemReader::read(const EventLine& l) {
 void ItemReader::declare(EventDef& own, Kind kind, const EventLine& l) {
     const std::string value(l.value);
     const auto bad = [&] { m_note(l.number, true, "bad value for " + std::string(l.key) + ": '" + value + "'"); };
-    const size_t counts[kKinds] = {own.params.size(), own.modulators.size(), own.curves.size(), own.nodes.size(), own.markers.size(), own.effects.size(), own.sends.size()};
+    const size_t counts[kKinds] = {own.params.size(), own.modulators.size(), own.curves.size(), own.nodes.size(), own.markers.size(), own.effects.size(), own.sends.size(), own.conditions.size(), own.cues.size()};
     const size_t k = static_cast<size_t>(kind);
     if (counts[k] >= kMaxItems) {
         if (!std::exchange(m_full[k], true)) m_note(l.number, true, "more than " + std::to_string(kMaxItems) + " " + kPlurals[k] + " in one event, the rest is skipped");
@@ -634,6 +647,22 @@ void ItemReader::declare(EventDef& own, Kind kind, const EventLine& l) {
     }
     if (kind == Kind::Send) {
         if (!readSend(own.sends, value)) bad();
+        return;
+    }
+    if (kind == Kind::Condition) { // all of the line or nothing: a line of dialogue with half its conditions would be said too often
+        std::vector<ConditionDef> conditions;
+        std::string error;
+        if (!parseConditions(value, conditions, error)) return bad();
+        own.conditions.insert(own.conditions.end(), std::make_move_iterator(conditions.begin()), std::make_move_iterator(conditions.end()));
+        return;
+    }
+    if (kind == Kind::Cue) {
+        const std::vector<std::string> words = splitWords(value);
+        Cue c;
+        if (words.size() < 2 || words.size() > 3 || !parseFinite(words[0], c.seconds) || !validName(words[1]) || (words.size() == 3 && !validName(words[2]))) return bad();
+        c.key = words[1];
+        if (words.size() == 3) c.language = words[2];
+        own.cues.push_back(std::move(c));
         return;
     }
     const size_t space = value.find_first_of(" \t");
@@ -687,6 +716,8 @@ void ItemReader::declare(EventDef& own, Kind kind, const EventLine& l) {
         return;
     }
     case Kind::Curve:
+    case Kind::Condition:
+    case Kind::Cue:
     case Kind::Send: return;
     }
 }
@@ -707,6 +738,8 @@ void ItemReader::set(const EventLine& l, size_t dot) {
     case Kind::Effect: r = setEffectValue(m_event.effects[i], key, value); break;
     case Kind::Curve:
     case Kind::Send:
+    case Kind::Condition:
+    case Kind::Cue:
     case Kind::Marker: break; // no keys
     }
     if (r < 0) m_note(l.number, false, "unknown key '" + std::string(l.key) + "' ignored");
@@ -714,7 +747,8 @@ void ItemReader::set(const EventLine& l, size_t dot) {
 }
 
 bool hasItems(const EventDef& e) {
-    return !e.params.empty() || !e.modulators.empty() || !e.curves.empty() || !e.nodes.empty() || !e.markers.empty() || !e.effects.empty() || !e.sends.empty();
+    return !e.params.empty() || !e.modulators.empty() || !e.curves.empty() || !e.nodes.empty() || !e.markers.empty() || !e.effects.empty() || !e.sends.empty() ||
+           !e.conditions.empty() || !e.cues.empty();
 }
 
 void writeItems(std::string& out, const EventDef& e, const EventDef* base) {
@@ -726,6 +760,16 @@ void writeItems(std::string& out, const EventDef& e, const EventDef* base) {
     writeKind(out, kPlurals[4], e.markers, base ? &base->markers : nullptr);
     writeKind(out, kPlurals[5], e.effects, base ? &base->effects : nullptr);
     writeKind(out, kPlurals[6], e.sends, base ? &base->sends : nullptr);
+    static const std::vector<ConditionDef> always;
+    if (!sameList(e.conditions, base ? base->conditions : always)) { // one line
+        if (e.conditions.empty()) out += "none if\n";
+        for (size_t i = 0; i < e.conditions.size(); ++i) {
+            const ConditionDef& c = e.conditions[i];
+            out += (i ? " and " : "if ") + c.param + ' ' + compareName(c.op) + ' ' + c.value;
+        }
+        if (!e.conditions.empty()) out += '\n';
+    }
+    writeKind(out, kPlurals[8], e.cues, base ? &base->cues : nullptr);
 }
 
 // ---------------------------------------------------------------- One edit for several events
@@ -898,6 +942,18 @@ void applyItems(const EventDef& before, const EventDef* beforeBase, const EventD
                 const Lost& lost) {
     if (!hasItems(before) && !hasItems(after)) return;
     const auto change = [&](auto kind) { return changeOf(kind, before, beforeBase, after, afterBase, target, targetBase); };
+    // Conditions are one setting, cues belong to a recording
+    const auto whole = [&](auto kind, bool fits, const char* what) {
+        const bool own = !afterBase ? !(after.*kind).empty() : !sameList(after.*kind, afterBase->*kind);
+        const bool had = !beforeBase ? !(before.*kind).empty() : !sameList(before.*kind, beforeBase->*kind);
+        if (sameList(before.*kind, after.*kind) || (!own && !had)) return; // or another preset did it
+        if (!fits) return lost(std::string(what) + " left out: this event has others");
+        if (own) target.*kind = after.*kind;
+        else if (targetBase) target.*kind = targetBase->*kind;
+        else (target.*kind).clear();
+    };
+    whole(&EventDef::conditions, true, "conditions");
+    whole(&EventDef::cues, sameList(target.cues, before.cues), "later subtitles");
     const auto params = change(&EventDef::params);
     const auto modulators = change(&EventDef::modulators);
     const auto nodes = change(&EventDef::nodes);

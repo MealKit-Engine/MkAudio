@@ -1,6 +1,7 @@
 #include "mkaudio/Check.h"
 #include "mkaudio/Names.h"
 
+#include "CheckDialogue.h"
 #include "CheckMusic.h"
 #include "EffectDefs.h"
 #include "EventItems.h"
@@ -116,6 +117,12 @@ const char* issueText(Issue issue) {
     case Issue::SpatialUnused: return "only a 3D event uses this: %s";
     case Issue::MaterialTwice: return "this material is there twice, the first one counts: %s";
     case Issue::MaterialUnknown: return "a scene uses this surface, but it has no material and there is no default: %s";
+    case Issue::MissingRecording: return "a voice isn't recorded in a language: %s";
+    case Issue::PlaceholderVoice: return "a voice from a text-to-speech program: %s";
+    case Issue::DialogueClash: return "a dialogue has the name of an event, say plays the event: %s";
+    case Issue::NeverSaid: return "this line is never said: %s";
+    case Issue::CueOrder: return "later subtitles are out of order, or past the end of the clip: %s";
+    case Issue::MissingText: return "no text for a subtitle in a language: %s";
     case Issue::Memory: return "clips in memory are over the budget: %s";
     }
     return "%s";
@@ -304,6 +311,20 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
         if (presets.loops[i]) add(Issue::PresetLoop, false, "preset", file.presets[i].name, file.presets[i].base);
     }
 
+    const auto endOf = [&](const EventDef& e) { // seconds of its timeline, or of what plays of a clip
+        const auto seconds = [&](const ClipRef& c) { return c.file.empty() ? 0.0 : info(c.file).seconds; };
+        if (hasTimeline(e)) return lengthOf(e, seconds);
+        double end = 0.0;
+        for (const ClipRef& c : e.clips) end = std::max(end, seconds(c));
+        for (const NodeDef& n : e.nodes) {
+            for (const ClipRef& c : n.clips) end = std::max(end, seconds(c));
+            if (n.kind != NodeKind::Clip) continue;
+            const double whole = seconds(n.clip), to = n.to > 0.0f ? std::min(static_cast<double>(n.to), whole) : whole;
+            end = std::max(end, to - static_cast<double>(std::max(n.from, 0.0f)));
+        }
+        return end;
+    };
+
     std::set<std::string> inMemory;
     uint64_t bytes = 0;
     for (const EventDef& e : file.events) {
@@ -446,22 +467,7 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
         if (e.loop && (e.repeatMin > 0.0f || e.repeatMax > 0.0f)) add(Issue::RepeatIgnored, false, "event", e.name);
         if (e.spatial && e.maxDistance <= e.minDistance)
             add(Issue::Distances, false, "event", e.name, text("%g m, %g m", static_cast<double>(e.minDistance), static_cast<double>(e.maxDistance)));
-        if (!e.markers.empty()) { // seconds of its timeline, or of what plays of a clip
-            const auto seconds = [&](const ClipRef& c) { return c.file.empty() ? 0.0 : info(c.file).seconds; };
-            double end = 0.0;
-            if (hasTimeline(e)) {
-                end = lengthOf(e, seconds);
-            } else {
-                for (const ClipRef& c : e.clips) end = std::max(end, seconds(c));
-                for (const NodeDef& n : e.nodes) {
-                    for (const ClipRef& c : n.clips) end = std::max(end, seconds(c));
-                    if (n.kind != NodeKind::Clip) continue;
-                    const double whole = seconds(n.clip), to = n.to > 0.0f ? std::min(static_cast<double>(n.to), whole) : whole;
-                    end = std::max(end, to - static_cast<double>(std::max(n.from, 0.0f)));
-                }
-            }
-            markers("event", e.name, e.markers, end);
-        }
+        if (!e.markers.empty()) markers("event", e.name, e.markers, endOf(e));
         if (e.stream) continue;
         for (const ClipRef& c : all) {
             if (c.file.empty()) continue;
@@ -493,6 +499,7 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
         }
         out.push_back({Issue::NameClash, false, kind, name, all});
     }
+    checkDialogue(file, options, endOf, [&](Issue issue, const char* kind, const std::string& name, const std::string& detail) { add(issue, false, kind, name, detail); });
     if (options.maxClipBytes > 0 && bytes > options.maxClipBytes)
         add(Issue::Memory, true, "", "", text("%.1f MB of %.1f MB", static_cast<double>(bytes) / 1048576.0, static_cast<double>(options.maxClipBytes) / 1048576.0));
 

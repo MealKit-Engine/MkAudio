@@ -58,6 +58,14 @@ bool readCondition(Words& words, ConditionDef& out) {
     return parseFinite(out.value, number) || validId(out.value);
 }
 
+bool readConditions(Words& words, std::vector<ConditionDef>& out) {
+    do {
+        out.emplace_back();
+        if (!readCondition(words, out.back())) return false;
+    } while (words.skip("and"));
+    return true;
+}
+
 bool readJump(std::string_view text, JumpDef& out) {
     Words words(text);
     if (!words.next(out.from) || !words.next(out.to)) return false;
@@ -66,10 +74,7 @@ bool readJump(std::string_view text, JumpDef& out) {
         if (words.skip("at")) {
             if (!words.next(out.at) || !isPoint(out.at)) return false;
         } else if (words.skip("if")) {
-            do {
-                out.conditions.emplace_back();
-                if (!readCondition(words, out.conditions.back())) return false;
-            } while (words.skip("and"));
+            if (!readConditions(words, out.conditions)) return false;
         } else if (words.skip("chance")) {
             if (!words.number(out.chance)) return false;
         } else if (words.skip("keep")) {
@@ -174,6 +179,16 @@ T* named(std::vector<T>& items, std::string_view name) {
 const char* compareName(Compare op) {
     const size_t i = static_cast<size_t>(op);
     return kCompares[i < std::size(kCompares) ? i : 0];
+}
+
+bool parseConditions(std::string_view text, std::vector<ConditionDef>& out, std::string& error) {
+    out.clear();
+    error.clear();
+    Words words(text);
+    if (readConditions(words, out) && words.done()) return true;
+    out.clear();
+    error = "\"" + std::string(trim(text)) + "\" is not PARAMETER = VALUE (also != < <= > >=), with \"and\" between them";
+    return false;
 }
 
 bool validMusicId(std::string_view id) { return validId(id) && !among(kWords, id); }

@@ -137,6 +137,12 @@ struct ConditionDef {
     Compare op = Compare::Equal;
     std::string value; // a number, or a state of the parameter
 };
+// A later subtitle of a long line: from this second of the clip on
+struct Cue {
+    float seconds = 0.0f;
+    std::string key;      // "-" hides the subtitle
+    std::string language; // of the recording. A language with cues of its own uses only those. Empty = for all others
+};
 struct FillDef { // an event that plays over a change: the old part stops, and the new one starts this many beats later
     std::string event; // empty = none
     float beats = 0.0f;

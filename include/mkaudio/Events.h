@@ -85,7 +85,7 @@
 // "marker ID SECONDS". IDs are letters, digits, _ and -, unique in the event ("send" is reserved). Keys are the field names of EventParts.h; "<id>.in <parent>" nests.
 // Headers are read before the lines that set their parts, wherever they stand in the block.
 // Objects of a preset are inherited by kind: "<id>.<key>" changes one in place, a header of a kind replaces all of that kind, and
-// "none parameters|modulators|curves|structure|markers|effects|sends" drops them. An own part wins over one of the preset with the same id. A list or text the preset has is emptied by its key alone ("clips").
+// "none parameters|modulators|curves|structure|markers|effects|sends|if|cue" drops them. An own part wins over one of the preset with the same id. A list or text the preset has is emptied by its key alone ("clips").
 // A clip that loops can have a loop region: "<id>.loopFrom <seconds>" and "<id>.loopTo <seconds>".
 // Mixing, in a mixbus, event or preset: "send BUS AMOUNT", "effect ID KIND" (played in this order) and "<id>.<key> VALUE" with the keys of effectKeys,
 // "<id>.on false", "<id>.ir PATH" (convolution) and "<id>.sidechain BUS" (compressor). In an event they are parts like the others ("none effects", "none sends").
@@ -94,6 +94,16 @@
 // Space: "size M", "coneInner D", "coneOuter D" (full angles), "coneVolume V" and "coneLowpass HZ" of an event; the curve targets "flat" (0..1) and "spread"
 // (0..360 degrees), which are of the whole sound; "sub V" of a mixbus. What walls let through stands before all blocks, one line each:
 //   material wood volume 0.35 lowpass 1200
+// Dialogue: events with the same "dialogue NAME" are the lines of one situation, and say("NAME") picks one of those whose conditions are true:
+//   event line.guard.hurt
+//   clips voices/guard/hurt.wav   looked up as voices/<language>/guard/hurt.wav by who resolves the clips (voicePath)
+//   subtitle line.guard.hurt
+//   dialogue greet
+//   speaker guard
+//   mouth true                    how loud it is moves lips (Mixer::mouth)
+//   if health < 0.3 and situation = combat      PARAMETER =|!=|<|<=|>|>= VALUE, a number or a state. More of these lines: all of them
+//   cue 2.4 line.guard.hurt.2     from this second on another subtitle, "-" for none; "cue 2.9 line.guard.hurt.2 en" is only for that language
+// The lines "if" and "cue" are parts ("none if", "none cue"). One with a word that isn't known is left out whole.
 // "folder weapons/guns", "tag loud combat" and "color e06c4a" sort the tool's list. The mixer doesn't read them, and a preset doesn't hand them on.
 // Markers call the game (Mixer::listen): "marker ID SECONDS" in an event, a preset or a music block.
 // An event parameter (`param`) that is also declared takes its range from the declaration.
@@ -199,6 +209,11 @@ bool validMusicId(std::string_view id);
 // The track an EnterDef::from names, and the section of it (empty: none given). The longest name of a track that is there wins, so a track may be
 // called "boss.phase2". "*" and "none" stay as they are
 std::pair<std::string, std::string> enterSource(const std::vector<MusicDef>& music, std::string_view from);
+
+// "health < 0.3 and situation = combat", as after `if`. false: error says what is wrong, and out is empty
+bool parseConditions(std::string_view text, std::vector<ConditionDef>& out, std::string& error);
+// Where a voice is in a language: "voices/a.wav", "en" -> "voices/en/a.wav". Anything that isn't in voices/ stays as it is
+std::string voicePath(std::string_view clip, std::string_view language);
 
 // The parameter a switch or blend goes by: the group's own, else the event's. group null: the event itself
 const std::string& paramOf(const EventDef& event, const NodeDef* group);

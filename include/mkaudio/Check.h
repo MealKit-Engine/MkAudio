@@ -5,6 +5,7 @@
 #include "mkaudio/Events.h"
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -77,6 +78,12 @@ enum class Issue : uint8_t {
     SpatialUnused,   // size, cone, flat or spread of a 2D event
     MaterialTwice,   // two lines for one material: the first counts
     MaterialUnknown, // a surface in a scene without a material, and there is no `default` (CheckOptions::surfaces)
+    MissingRecording, // a voice that a language has no file for ("en: guard/hurt.wav"; over 20 of a language: their number)
+    PlaceholderVoice, // CheckOptions::placeholders, in the same form
+    DialogueClash,   // the dialogue of an event is also the name of one, which say() plays
+    NeverSaid,       // the conditions of a line contradict each other, or another line with more of them always fits too
+    CueOrder,        // later subtitles that don't come one after another, or that the clip never gets to
+    MissingText,     // a subtitle that a language has no text for
     Memory,          // all clips together are over the budget (stays the last one)
 };
 inline constexpr uint32_t kMaxNesting = 8; // groups and tracks inside each other
@@ -98,6 +105,11 @@ struct CheckOptions {
     uint64_t maxClipBytes = 0;           // decoded clips of all banks together (0 = no limit)
     double longSeconds = 30.0;           // clips over this should be streamed
     std::vector<std::string> surfaces;   // what the walls in the game are made of (MaterialUnknown)
+    // Dialogue. Clip names have the language of a voice left out ("voices/guard/hurt.wav"), also in audioFiles; these have it
+    std::vector<std::string> languages;    // that voices are recorded in
+    std::vector<std::string> voiceFiles;   // "voices/en/guard/hurt.wav"
+    std::vector<std::string> placeholders; // those of voiceFiles that aren't a real recording
+    std::map<std::string, std::vector<std::string>> texts; // by language: the keys that have a text
 };
 // The clips must be resolved (resolveClips). Problems are in file order
 std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& options = {});

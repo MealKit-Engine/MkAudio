@@ -145,6 +145,11 @@ void Mixer::setDirection(Handle h, Vec3 forward) {
 void Mixer::setOcclusion(Handle h, float amount) {
     Voice* const v = m->voiceOf(h);
     if (!v) return;
+    if (amount > 0.0f && v->walls && v->occlusion > 0.0f) { // from a known material to what the event says, without a jump
+        const EventDef& d = m->events[v->event].def;
+        m->setWalls(*v, {amount, d.occlusionVolume, d.occlusionLowpass});
+        return;
+    }
     v->occlusionTarget = std::clamp(amount, 0.0f, 1.0f);
     if (amount > 0.0f) v->walls = false;
 }

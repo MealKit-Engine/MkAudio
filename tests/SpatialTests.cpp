@@ -136,6 +136,7 @@ void testWalls() {
     h = p.mixer.play("plain", {0.0f, 0.0f, 3.0f});
     const std::vector<float> s = renderLeft(p.mixer, 1.0, [&](int i) {
         if (i == 15) p.mixer.setOcclusion(h, {1.0f, 0.3f, 900.0f});
+        if (i == 23) p.mixer.setOcclusion(h, 1.0f); // a wall nobody knows behind one of a material
         if (i == 30) p.mixer.setOcclusion(h, {1.0f, 0.8f, 5000.0f});
         if (i == 45) p.mixer.setOcclusion(h, Occlusion{});
     });
@@ -262,6 +263,22 @@ void testSub() {
         p.mixer.play2D("high");
         CHECK(p.settled()[3] < 0.01f);
     }
+    Place p(Speakers::Surround51); // and by a snapshot
+    BusDef sfx;
+    sfx.name = "sfx";
+    p.mixer.setBuses({sfx});
+    EventDef low = event("low", kLow);
+    low.loop = true;
+    p.mixer.setEvents({low});
+    SnapshotDef deep;
+    deep.name = "deep";
+    deep.fade = 0.0f;
+    deep.sets = {{"sfx", "sub", 1.0f}};
+    p.mixer.setSnapshots({deep});
+    p.mixer.play2D("low");
+    CHECK(p.settled()[3] == 0.0f);
+    p.mixer.setSnapshot("deep");
+    CHECK(p.settled()[3] > 0.8f * kLevel);
 }
 
 void testChecks() {

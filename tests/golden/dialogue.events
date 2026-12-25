@@ -1,0 +1,31 @@
+# Lines of dialogue, for tests/golden/dialogue.golden. The clips are those of format2.events
+@format audio-events 3
+
+preset spoken
+spatial false
+bus voice
+subtitleSeconds 1
+mouth true
+
+event line.calm
+base spoken
+clips long.wav
+subtitle line.calm
+dialogue greet
+speaker guard
+cue 0.4 line.calm.2
+
+event line.hurt
+base spoken
+clips mid.wav
+subtitle line.hurt
+dialogue greet
+speaker guard
+if health < 0.3
+
+event line.alarm
+base spoken
+clips low.wav high.wav
+container sequence
+priority 90
+subtitle line.alarm

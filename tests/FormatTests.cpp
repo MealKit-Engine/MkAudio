@@ -873,6 +873,53 @@ void testSpaceLines() {
     for (const char* one : {"material a\n", "mixbus sfx\nsub 1\n", "event a\nsize 1\n", "event a\nconeInner 90\n"}) CHECK(eventsFormatOf(clean(one)) == 3);
 }
 
+void testDialogueLines() {
+    const std::string hurt = "event hurt\nclips voices/guard/hurt.wav\nsubtitle line.hurt\ndialogue greet\nspeaker guard\nmouth true\nif health < 0.3 and situation = combat\ncue 2.4 line.hurt.2\ncue 2.9 - en\n";
+    const EventFile f = clean("@format audio-events 3\n\n" + hurt);
+    const EventDef& e = f.events[0];
+    CHECK(e.dialogue == "greet" && e.speaker == "guard" && e.mouth && e.conditions.size() == 2 && e.cues.size() == 2);
+    CHECK(e.conditions[0].param == "health" && e.conditions[0].op == Compare::Less && e.conditions[0].value == "0.3" && e.conditions[1].op == Compare::Equal && e.conditions[1].value == "combat");
+    CHECK(e.cues[0].seconds == 2.4f && e.cues[0].key == "line.hurt.2" && e.cues[0].language.empty() && e.cues[1].key == "-" && e.cues[1].language == "en");
+    const std::string text = writeEvents(f);
+    CHECK(eventsFormatOf(f) == 3 && blockOf(text, "event hurt") == hurt && writeEvents(clean(text)) == text);
+    for (const char* one : {"dialogue a", "speaker a", "mouth true", "if a = 1", "cue 1 b"}) CHECK(eventsFormatOf(clean("event a\n" + std::string(one) + "\n")) == 3);
+    CHECK(eventsFormatOf(clean("event a\nsubtitle x\nsubtitleSeconds 3\nlineWait 1\npriority 3\n")) == 2);
+    CHECK(clean("event a\nif a = 1\nif b != two\n").events[0].conditions.size() == 2); // all of them
+
+    // What a preset has stays until an event says otherwise
+    const std::string made = "@format audio-events 3\n\npreset p\nspeaker guard\nif a = 1\ncue 1 x\n\nevent same\nbase p\n\nevent none\nbase p\nnone if\nnone cue\n\nevent own\nbase p\nif b >= -2.5\ncue 2 y\ncue 3 z\n";
+    const EventFile m = clean(made);
+    CHECK(m.events[0].speaker == "guard" && m.events[0].conditions.size() == 1 && m.events[0].cues.size() == 1 && m.events[1].conditions.empty() && m.events[1].cues.empty());
+    CHECK(m.events[2].conditions.size() == 1 && m.events[2].conditions[0].value == "-2.5" && m.events[2].cues.size() == 2 && m.events[2].cues[1].key == "z");
+    const std::string again = writeEvents(m);
+    CHECK(blockOf(again, "event same") == "event same\nbase p\n" && blockOf(again, "event none") == "event none\nbase p\nnone if\nnone cue\n" && blockOf(again, "event own") == "event own\nbase p\nif b >= -2.5\ncue 2 y\ncue 3 z\n");
+
+    // One edit for several events
+    EventFile edit = m;
+    EventDef after = edit.events[2];
+    after.conditions[0].value = "7";
+    after.cues[0].seconds = 1.5f;
+    std::vector<std::string> lost;
+    applyChange(edit, edit.events[2], after, edit.events[0], &lost);
+    CHECK(edit.events[0].conditions.size() == 1 && edit.events[0].conditions[0].value == "7" && edit.events[0].cues[0].key == "x" && lost.size() == 1);
+
+    // A line with a word that is wrong isn't there at all
+    std::vector<ParseMessage> messages;
+    const std::vector<std::string> wrong = {"if", "if a", "if a = 1 and", "if a = 1 or b = 2", "if a == 1", "if a.b = 1", "if a = 1 b = 2", "cue 1", "cue x y", "cue 1 a b c", "cue 1 a!"};
+    std::string lines = "event bad\n";
+    for (const std::string& l : wrong) lines += l + "\n";
+    const EventFile bad = parsed(lines, &messages);
+    CHECK(messages.size() == wrong.size() && std::all_of(messages.begin(), messages.end(), [](const ParseMessage& p) { return p.error; }) && bad.events[0].conditions.empty() && bad.events[0].cues.empty());
+
+    std::vector<ConditionDef> conditions;
+    std::string error;
+    CHECK(parseConditions(" a = 1  and b<c = x ", conditions, error) == false && conditions.empty() && !error.empty());
+    CHECK(parseConditions("a = 1 and b <= x", conditions, error) && conditions.size() == 2 && error.empty() && !parseConditions("", conditions, error));
+
+    CHECK(voicePath("voices/a.wav", "en") == "voices/en/a.wav" && voicePath("voices/guard/a b.wav", "pt-BR") == "voices/pt-BR/guard/a b.wav");
+    CHECK(voicePath("voices/a.wav", "") == "voices/a.wav" && voicePath("sounds/voices/a.wav", "en") == "sounds/voices/a.wav" && voicePath("voices.wav", "en") == "voices.wav");
+}
+
 void testMusicLines() {
     const std::string head = "@format audio-events 3\n\n";
     const EventFile f = clean(head + kBattle + "\nmusic night\ntracks battle battle\norder shuffle\ngap 0.5\nrepeats 3\n");
@@ -964,6 +1011,7 @@ void formatTests() {
     testApplyMixing();
     testMusicMarkers();
     testSpaceLines();
+    testDialogueLines();
     testMusicLines();
     testMusicChecks();
     testDamagedFiles();

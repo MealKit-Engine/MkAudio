@@ -102,6 +102,12 @@ struct EventDef {
     // (360 = no cone), coneVolume and the lowpass outside the outer one
     float coneInner = 360.0f, coneOuter = 360.0f;
     float coneVolume = 1.0f, coneLowpass = 0.0f; // Hz, 0 = off
+    // Dialogue. say(dialogue) plays one of the events that have it, one whose conditions are true
+    std::string dialogue;
+    std::string speaker; // who says it (empty = anyone). Also a condition: say(..., {{"speaker", "guard"}})
+    std::vector<ConditionDef> conditions; // all of them
+    std::vector<Cue> cues; // subtitles after `subtitle`
+    bool mouth = false;    // measured for Mixer::mouth
     // For the tool's list. The mixer doesn't read them, and a preset doesn't hand them on
     std::string folder;            // "weapons/guns"
     std::vector<std::string> tags; // words to filter by
@@ -349,6 +355,9 @@ struct Desc {
     uint32_t maxListeners = 1; // of setListeners, up to kMaxListeners
     // Directions for headphones (Spatializer.h), for setHeadphones. Nothing touches it before that, and shutdown() lets it go. Only in stereo with one listener
     std::shared_ptr<Spatializer> spatializer;
+    // The language a voice file is spoken in, for the later subtitles that fit it (Cue). Asked once when such a sound starts; the sound keeps the answer.
+    // Empty, or without this: the one of setLanguage
+    std::function<std::string(const std::string& file)> languageOf;
 };
 
 struct VoiceInfo {
@@ -384,6 +393,8 @@ struct LineInfo {
     bool playing = false;
     uint32_t priority = 0;
     float waited = 0.0f; // seconds
+    std::string dialogue; // of the event
+    std::string speaker;  // of the event, or as given to say
 };
 // A mixed 3D voice: the game checks the line from the listener to position and passes the result to setOcclusion
 struct Emitter {
@@ -452,6 +463,7 @@ struct BusInfo {
 struct Subtitle {
     std::string key;
     float secondsLeft = 0.0f;
+    std::string speaker; // empty = not known
 };
 // What a tool silences while listening; it isn't part of the event file. Names of events and buses, a bus with all that is in it. Mute wins over solo,
 // and with any solo everything else is silent. Silenced sounds go on without being heard, so they come back where they would be
@@ -520,6 +532,16 @@ public:
     void say2D(std::string_view event, std::initializer_list<Param> params = {});
     void stopLines(float fadeSeconds = 0.1f); // the one playing and all that wait
     void lines(std::vector<LineInfo>& out) const;
+    // say(name) plays the event of that name. When there is none, one of the events whose EventDef::dialogue it is: of those whose speaker and conditions
+    // fit now, one with the most conditions (a speaker counts as one). Equal ones take turns in a random order. A condition looks at the parameters
+    // given here, then the default of a parameter the event declares, then the global one; a value nobody gave fits nothing. None fits: silence.
+    // The parameter "speaker" (a state: stateParam("speaker", "guard")) says who speaks
+    //
+    // The language later subtitles are for. When voices change with it, resolve the clips again and give them to setEvents: what plays ends in the old one
+    void setLanguage(std::string_view language);
+    // How far open the mouth is, 0..1, from how loud the clip is by itself: distance and mix don't matter. Only of events with `mouth`, else 0
+    float mouth(Handle handle) const;
+    float mouthOf(std::string_view speaker) const; // of what this speaker says now
 
     // Banks: clips of events with a bank are decoded by loadBank (a loading screen: it returns when they are ready) and freed by unloadBank
     // when no loaded event uses them. Sounds that play go on. An event of a bank that isn't loaded still plays, read from disk with a warning

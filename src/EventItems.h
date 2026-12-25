@@ -28,8 +28,8 @@ public:
     bool read(const EventLine& line); // the other lines, in file order. false: not a part line
 
 private:
-    enum class Kind : uint8_t { Param, Modulator, Curve, Node, Marker, Effect, Send };
-    static constexpr size_t kKinds = 7;
+    enum class Kind : uint8_t { Param, Modulator, Curve, Node, Marker, Effect, Send, Condition, Cue };
+    static constexpr size_t kKinds = 9;
     struct Slot {
         Kind kind;
         size_t index;

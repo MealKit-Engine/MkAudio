@@ -55,6 +55,8 @@ void Mixer::Impl::unrealize(Voice& v) {
 
 void Mixer::Impl::closeLayer(Layer& l) {
     if (l.sound_) ma_sound_uninit(&l.sound);
+    if (l.measured) closeSlice(*l.measured);
+    l.measured.reset();
     if (l.lpf_) closeLowpass(l.lpf);
     l.around.reset();
     l.focus = 1.0f;
@@ -166,9 +168,15 @@ bool Mixer::Impl::openLayer(Layer& l, const Voice& v, uint32_t clip, bool lowpas
         // A stream needs its length only to start in its middle, or to loop a part of it
         const bool measure = !decoded && (cursor > 0.0 || part->cut.from > 0.0 || part->cut.to > 0.0);
         part->slice.joins = v.live->timeline != nullptr;
+        part->slice.measures = e.def.mouth;
         r = openSlice(part->slice, engine, decoded ? &c.source : nullptr, c.file, measure ? static_cast<uint64_t>(clipFrames(clip)) : 0, part->cut, loop, cursor, again);
         if (r == MA_SUCCESS) r = ma_sound_init_from_data_source(&engine, &part->slice.base, flags, nullptr, &l.sound);
         if (r != MA_SUCCESS) closeSlice(part->slice);
+    } else if (e.def.mouth) {
+        l.measured = std::make_unique<Slice>();
+        l.measured->measures = true;
+        r = openSlice(*l.measured, engine, decoded ? &c.source : nullptr, c.file, decoded ? 0 : static_cast<uint64_t>(clipFrames(clip)), {}, loop, cursor, false);
+        if (r == MA_SUCCESS) r = ma_sound_init_from_data_source(&engine, &l.measured->base, flags, nullptr, &l.sound);
     } else if (decoded) {
         r = ma_sound_init_copy(&engine, &c.source, flags, nullptr, &l.sound);
     } else {
@@ -179,6 +187,8 @@ bool Mixer::Impl::openLayer(Layer& l, const Voice& v, uint32_t clip, bool lowpas
         if (l.lpf_) closeLowpass(l.lpf);
         l.lpf_ = false;
         l.around.reset();
+        if (l.measured) closeSlice(*l.measured);
+        l.measured.reset();
         return false;
     }
     l.sound_ = true;
@@ -186,7 +196,7 @@ bool Mixer::Impl::openLayer(Layer& l, const Voice& v, uint32_t clip, bool lowpas
     ma_node_attach_output_bus(&l.sound, 0, l.lpf_ ? static_cast<ma_node*>(&l.lpf.base) : target, 0);
     ma_sound_set_looping(&l.sound, loop); // a new ma_sound also turns off what its slice was opened with
     if (v.spatial) ma_sound_set_attenuation_model(&l.sound, ma_attenuation_model_linear);
-    if (cursor > 0.0 && !part) place(l, cursor, loop); // a loop returning from virtual, or a start from a point
+    if (cursor > 0.0 && !part && !l.measured) place(l, cursor, loop); // a loop returning from virtual, or a start from a point
     return true;
 }
 
@@ -465,6 +475,12 @@ void Mixer::Impl::rest(Voice& v) {
     v.audibility = 0.0f;
     const float from = std::max(std::min(d.repeatMin, d.repeatMax), 0.0f), to = std::max(d.repeatMin, d.repeatMax);
     v.nextAt = time + static_cast<double>(rng.range(from, to));
+    v.asked = false;
+    if (!events[v.event].old) return;
+    if (const EventInfo* now = find(v.eventName)) { // the clip in the old language is over
+        const uint32_t was = std::exchange(v.event, static_cast<uint32_t>(now - events.data()));
+        rebind(v, events[was]);
+    }
 }
 
 Voice* Mixer::Impl::voiceOf(Handle h) const {
@@ -487,7 +503,12 @@ Handle Mixer::Impl::request(std::string_view name, bool spatial, Vec3 position, 
     if (!e->def.subtitle.empty()) { // subtitles: same keys on one line
         auto at = std::find_if(subtitles.begin(), subtitles.end(), [&](const Subtitle& s) { return s.key == e->def.subtitle; });
         if (at != subtitles.end()) at->secondsLeft = std::max(at->secondsLeft, e->def.subtitleSeconds);
-        else subtitles.push_back({e->def.subtitle, e->def.subtitleSeconds});
+        else {
+            std::string speaker = e->def.speaker;
+            for (size_t p = 0; p < count && speaker.empty(); ++p)
+                if (params[p].state && std::string_view(params[p].name) == "speaker") speaker = params[p].state;
+            subtitles.push_back({e->def.subtitle, e->def.subtitleSeconds, std::move(speaker)});
+        }
     }
     for (uint32_t i = 0; i < kVoiceSlots; ++i) {
         Voice& v = voices[i];
@@ -522,6 +543,10 @@ Handle Mixer::Impl::request(std::string_view name, bool spatial, Vec3 position, 
         v.hdr = 1.0f;
         v.onlySends = sendsOnly(*e);
         v.begun = false;
+        v.mouth = 0.0f;
+        v.asked = false;
+        v.cueKey = e->def.cues.empty() ? std::string() : e->def.subtitle;
+        v.cueUntil = time + static_cast<double>(e->def.subtitleSeconds);
         v.marks = {};
         v.heard = auditioning && !heard(e, e->bus) ? 0.0f : 1.0f;
         return handleOf(i);
