@@ -22,6 +22,7 @@ struct Program {
         uint32_t holder = 0; // its own (0: a plain clip)
         uint32_t clip = kMissing; // the mixer's clip; kMissing also for a group
         uint32_t ref = 0; // plain clip: its number in the event's or group's list
+        const SynthDef* synth = nullptr; // a sound without a file: clip is kMissing then
         bool group = false;
         bool hasWhen = false;
         float when = 0.0f; // switch, blend (NaN: a state nobody knows, never picked)
@@ -43,14 +44,14 @@ struct Program {
         uint32_t avoid = 1;
         bool placed = false;  // it is in the event or in another holder (its place may still be nowhere: a group inside itself)
     };
-    enum class Target : uint8_t { Volume, Pitch, Lowpass, Send, Effect, Flat, Spread };
+    enum class Target : uint8_t { Volume, Pitch, Lowpass, Send, Effect, Flat, Spread, Synth };
     struct Curve {
         const CurveDef* def = nullptr;
         uint32_t from = 0; // EventDef::params, or modulators
         bool modulator = false;
         uint32_t holder = 0;
         Target target = Target::Volume;
-        uint32_t index = 0; // of EventDef::sends, or of Motion::effects
+        uint32_t index = 0; // of EventDef::sends, Motion::effects or Motion::synths
         float peak = 0.0f; // its highest value
         bool life = false; // an adsr on the event's volume
     };
@@ -61,7 +62,7 @@ struct Program {
     uint32_t tracks = 0, starts = 0, ends = 0; // holders: tracks, start parts, end parts
     bool timeline = false; // hasTimeline
     bool rounds = false;   // comesRound
-    uint32_t sends = 0, effects = 0; // sizes of the lists in Motion, 0 without a curve on one
+    uint32_t sends = 0, effects = 0, synths = 0; // sizes of the lists in Motion, 0 without a curve on one
     bool space = false;   // a curve on flat or spread
     float release = 0.0f; // the longest release of an adsr that turns the event's volume, seconds
 };
@@ -99,6 +100,7 @@ struct Motion {
     std::vector<Gain> gains; // by holder
     std::vector<float> sends;   // times the amount of each
     std::vector<float> effects; // kEffectSlots of each effect: its values, then `on`. NaN: no curve turns it
+    std::vector<float> synths;  // kSynthValues of each part (its number in EventDef::nodes). NaN: no curve turns it
     float flat = 0.0f, spread = 0.0f; // the highest of the curves on them
     float life = 1.0f; // the event's volume by its adsr. Not in gains: an end part plays after them
     bool fresh = true;       // nothing moved yet

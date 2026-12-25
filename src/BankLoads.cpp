@@ -253,7 +253,7 @@ void Mixer::loadBankAsync(std::string_view bank) {
 }
 
 float Mixer::bankProgress(std::string_view bank) const {
-    if (m->bankLoaded(bank)) return 1.0f;
+    if (bankLoaded(bank)) return 1.0f;
     const auto at = std::find_if(m->loading.begin(), m->loading.end(), [&](const BankLoad& b) { return b.name == bank; });
     if (at == m->loading.end()) return 0.0f;
     std::vector<bool> counted(m->clips.size(), false);

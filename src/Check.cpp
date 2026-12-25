@@ -9,6 +9,7 @@
 #include "MiniaudioConfig.h"
 #include "MusicGraph.h"
 #include "Program.h"
+#include "SynthDefs.h"
 #include "Vorbis.h"
 
 #include <algorithm>
@@ -128,6 +129,10 @@ const char* issueText(Issue issue) {
     case Issue::UnknownPlayed: return "something plays a name nobody defined: %s";
     case Issue::NeverPlayed: return "nothing plays this event: %s";
     case Issue::CompressClash: return "events want different compression for one clip: %s";
+    case Issue::UnknownSynth: return "no such kind of sound without a file: %s";
+    case Issue::SynthRange: return "a value out of range plays as the nearest one: %s";
+    case Issue::SynthEndless: return "it never ends, so what comes after it is never heard: %s";
+    case Issue::SynthTwoCurves: return "two curves turn the same value, the last one counts: %s";
     case Issue::Memory: return "clips in memory are over the budget: %s";
     }
     return "%s";
@@ -323,6 +328,7 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
         for (const ClipRef& c : e.clips) end = std::max(end, seconds(c));
         for (const NodeDef& n : e.nodes) {
             for (const ClipRef& c : n.clips) end = std::max(end, seconds(c));
+            if (n.kind == NodeKind::Synth && n.synth.other.empty()) end = std::max(end, synthSeconds(n.synth));
             if (n.kind != NodeKind::Clip) continue;
             const double whole = seconds(n.clip), to = n.to > 0.0f ? std::min(static_cast<double>(n.to), whole) : whole;
             end = std::max(end, to - static_cast<double>(std::max(n.from, 0.0f)));
@@ -330,12 +336,13 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
         return end;
     };
 
+    const auto leaf = [](const NodeDef& n) { return n.kind == NodeKind::Clip || n.kind == NodeKind::Synth; };
     std::set<std::string> inMemory;
     uint64_t bytes = 0;
     for (const EventDef& e : file.events) {
         std::vector<ClipRef> all;
         forEachClip(e, [&](const ClipRef& c) { all.push_back(c); });
-        clips("event", e.name, all);
+        if (!all.empty() || std::none_of(e.nodes.begin(), e.nodes.end(), [](const NodeDef& n) { return n.kind == NodeKind::Synth; })) clips("event", e.name, all);
         bus("event", e.name, e.bus);
         base("event", e);
         mixing("event", e.name, e.effects, e.sends, kMaxEventEffects, kMaxEventSends);
@@ -363,7 +370,7 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
         for (const NodeDef& n : e.nodes) {
             const auto parentOf = [&](const NodeDef& node) { // 0: not a group or track
                 const auto at = ids.find(node.in);
-                return at == ids.end() || e.nodes[at->second - 1].kind == NodeKind::Clip ? size_t{0} : at->second;
+                return at == ids.end() || leaf(e.nodes[at->second - 1]) ? size_t{0} : at->second;
             };
             size_t parent = n.in.empty() ? 0 : parentOf(n);
             uint32_t depth = 0;
@@ -377,7 +384,7 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
         for (size_t i = 0; i < holders.size(); ++i) {
             const Holder& h = holders[i];
             const NodeKind kind = i ? e.nodes[i - 1].kind : NodeKind::Group;
-            if (kind == NodeKind::Clip) continue;
+            if (kind == NodeKind::Clip || kind == NodeKind::Synth) continue;
             if (i && h.children == 0) add(Issue::EmptyGroup, false, "event", e.name, e.nodes[i - 1].id);
             if (kind == NodeKind::Track) continue;
             if ((h.container == Container::Switch || h.container == Container::Blend) && h.children > 1 && !h.param)
@@ -403,6 +410,13 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
             const bool picked = in ? in->kind == NodeKind::Group : n.kind != NodeKind::Track && n.part == Part::Body;
             if (n.chance <= 0.0f || (n.weight <= 0.0f && picked && container == Container::Random)) add(Issue::NeverPlays, false, "event", e.name, n.id);
             if (n.at > 0.0f && !usesAt(e, n)) add(Issue::TimelineIgnored, false, "event", e.name, n.id);
+            if (n.kind == NodeKind::Synth) {
+                if (!n.synth.other.empty()) add(Issue::UnknownSynth, true, "event", e.name, n.id + ' ' + n.synth.other);
+                for (const std::string& s : synthOutOfRange(n.synth)) add(Issue::SynthRange, false, "event", e.name, n.id + '.' + s);
+                for (const std::string& s : synthTwoCurves(e.curves, n.id, n.synth)) add(Issue::SynthTwoCurves, false, "event", e.name, s);
+                if (picked && container == Container::Sequence && holders[in ? at->second : 0].children > 1 && e.loop && !comesRound(e) && n.synth.other.empty() && synthEndless(n.synth.kind))
+                    add(Issue::SynthEndless, false, "event", e.name, n.id);
+            }
             const auto past = [&](const NodeDef& part) { return e.length > 0.0f && startOf(e, part) >= static_cast<double>(e.length); };
             if (usesAt(e, n) && past(n) && !(in && past(*in))) add(Issue::PastEnd, false, "event", e.name, n.id);
             if (n.kind == NodeKind::Clip && (n.loopFrom > 0.0f || n.loopTo > 0.0f)) { // as loopRegion does it
@@ -441,6 +455,8 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
                 if (!named(e.effects, e.sends, c.target, key)) add(Issue::UnknownEffect, true, "event", e.name, c.target);
             } else if (!part.data() && (value == "flat" || value == "spread")) {
                 if (!e.spatial) flat.push_back(c.target);
+            } else if (part.data() && ids.count(std::string(part)) && e.nodes[ids[std::string(part)] - 1].kind == NodeKind::Synth && synthCurves(e.nodes[ids[std::string(part)] - 1].synth, value)) {
+                // a value of a sound without a file
             } else if ((value != "volume" && value != "pitch" && value != "lowpass") || (part.data() && !ids.count(std::string(part))))
                 add(Issue::UnknownTarget, false, "event", e.name, c.target);
             for (size_t i = 1; i < c.points.size(); ++i)

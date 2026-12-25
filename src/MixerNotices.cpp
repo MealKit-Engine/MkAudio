@@ -268,17 +268,21 @@ void Mixer::Impl::watchClip(Voice& v, uint64_t now, bool recent) {
     double truth = 0.0, speed = 1.0;
     const ma_sound* sound = nullptr; // while it is mixed
     uint32_t clip = kMissing;
+    bool known = false;
     if (v.live) {
         const Instance& live = *v.live;
         if (!live.picks.empty()) {
             const Instance::Pick& p = live.picks.front();
             clip = e.program->holders[p.holder].children[p.child].clip;
-            if (clip != kMissing) {
+            const SynthDef* const synth = e.program->holders[p.holder].children[p.child].synth;
+            if (clip != kMissing || synth) {
+                known = true;
                 const auto length = static_cast<uint64_t>(std::llround(playedOf(e, p) * rate));
                 ClipCut cut = cutOf(e.def, *e.program, p);
-                if (!clips[clip]->decoded) cut.loopFrom = cut.loopTo = 0.0; // as turn() does it
+                if (clip == kMissing || !clips[clip]->decoded) cut.loopFrom = cut.loopTo = 0.0; // as turn() does it
                 const LoopRegion region = p.loop ? loopRegion(cut, length, rate) : LoopRegion{0, length};
                 lap = {static_cast<double>(region.from) / rate, static_cast<double>(region.to) / rate, p.loop};
+                if (length == 0 && synth) lap = {0.0, 1e12, false}; // it has no end
                 truth = p.cursor;
                 speed = static_cast<double>(pitchOf(v, e.def) * p.pitch);
                 for (size_t i = 0; i < live.mixed; ++i)
@@ -291,14 +295,15 @@ void Mixer::Impl::watchClip(Voice& v, uint64_t now, bool recent) {
         } else if (!e.clips.empty()) {
             clip = e.clips[v.clip % e.clips.size()];
         }
-        if (clip != kMissing) {
+        known = clip != kMissing;
+        if (known) {
             lap = {0.0, static_cast<double>(clipFrames(clip)) / rate, e.def.loop};
             truth = v.virtualCursor;
             speed = static_cast<double>(v.real ? pitchOf(v, e.def) : e.def.pitch); // as manageVoices moves a virtual one on
             if (v.real && v.layerCount > 0) sound = &v.layers[0].sound;
         }
     }
-    if (clip == kMissing) return begun(v, now);
+    if (!known) return begun(v, now);
     speed = std::max(speed, 0.01);
     if (ma_uint64 cursor = 0; sound && ma_sound_get_cursor_in_pcm_frames(sound, &cursor) == MA_SUCCESS) truth = static_cast<double>(cursor) / rate;
     truth = lap.wrapped(truth);

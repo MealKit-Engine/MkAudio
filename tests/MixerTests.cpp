@@ -1179,6 +1179,8 @@ void roomsTests();     // RoomsTests.cpp
 void bankTests();      // BankTests.cpp
 void sessionTests();   // SessionTests.cpp
 void playedNamesTests(); // PlayedNamesTests.cpp
+void synthTests();     // SynthTests.cpp
+void synthMixTests();  // SynthMixTests.cpp
 #ifdef MKAUDIO_TESTS_OPUS
 void opusTests(); // OpusTests.cpp
 #endif
@@ -1193,12 +1195,13 @@ int updateNamesGolden();
 int updateMusicGolden();
 int updateSpatialGolden();
 int updateDialogueGolden();
+int updateSynthGolden();
 
-// --update-golden: records tests/golden/format3.golden, workflow.golden, mixing.golden, callbacks.golden, music.golden, spatial.golden, dialogue.golden and names_sounds.h again (never format 2's, that is how existing projects sound)
+// --update-golden: records tests/golden/format3.golden, workflow.golden, mixing.golden, callbacks.golden, music.golden, spatial.golden, dialogue.golden, synth.golden and names_sounds.h again (never format 2's, that is how existing projects sound)
 // --mixing: only the tests of effects, sends and what comes with them
 int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "--update-golden") == 0)
-        return updateGolden() || updateWorkflowGolden() || updateMixingGolden() || updateNoticeGolden() || updateNamesGolden() || updateMusicGolden() || updateSpatialGolden() || updateDialogueGolden() ? 1 : 0;
+        return updateGolden() || updateWorkflowGolden() || updateMixingGolden() || updateNoticeGolden() || updateNamesGolden() || updateMusicGolden() || updateSpatialGolden() || updateDialogueGolden() || updateSynthGolden() ? 1 : 0;
     tapTests();
     effectTests();
     mixingTests();
@@ -1223,6 +1226,8 @@ int main(int argc, char** argv) {
     bankTests();
     sessionTests();
     playedNamesTests();
+    synthTests();
+    synthMixTests();
 #ifdef MKAUDIO_TESTS_OPUS
     opusTests();
 #endif

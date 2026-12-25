@@ -2,6 +2,8 @@
 
 // The parts an event can be made of (event file format 3, mkaudio/Events.h): parameters, modulators, curves, and clips, groups and tracks inside
 // each other. They live in EventDef's vectors in file order and refer to each other by name.
+#include "mkaudio/Synth.h"
+
 #include <cstdint>
 #include <span>
 #include <string>
@@ -87,7 +89,7 @@ ModulatorDef defaultModulator(ModulatorKind kind);
 // at 1. Random holds a new value each cycle, another row of them for another seed
 float lfoValue(LfoShape shape, double cycles, uint32_t seed = 0);
 
-enum class NodeKind : uint8_t { Clip, Group, Track };
+enum class NodeKind : uint8_t { Clip, Group, Track, Synth }; // appended only
 enum class Part : uint8_t { Body, Start, End };
 // A clip, group or track of an event. Tracks play side by side and their children start at `at`; a group picks from its clips and children by its container
 struct NodeDef {
@@ -95,6 +97,7 @@ struct NodeDef {
     std::string in; // the group or track it is in, empty = the event itself
     NodeKind kind = NodeKind::Clip;
     ClipRef clip;               // Clip
+    SynthDef synth;             // Synth: a sound without a file
     std::vector<ClipRef> clips; // Group: plain clips, before the children
     std::vector<float> weights; // of the plain clips
     Container container = Container::Random;

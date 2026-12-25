@@ -147,7 +147,9 @@ Playhead Mixer::Impl::playhead(const Voice& v) const {
 
 bool Mixer::Impl::openLayer(Layer& l, const Voice& v, uint32_t clip, bool lowpass, float cutoff, bool loop, double cursor, PartVoice* part, bool again) {
     const EventInfo& e = events[v.event];
-    const Clip& c = *clips[clip];
+    const Instance::Pick* const pick = part ? &v.live->picks[part->pick] : nullptr;
+    const SynthDef* const synth = pick ? e.program->holders[pick->holder].children[pick->child].synth : nullptr;
+    const Clip* const c = synth ? nullptr : clips[clip].get();
     ma_node* target = wayOut(v);
     if (v.spatial && surround() && (l.around = openSurround(engine, target))) target = &l.around->base;
     if (v.eared && (l.ears = openSpatial(engine, target, *desc.spatializer, {seenBy(heads[v.head], heardAt(v)), v.focus, false}))) target = &l.ears->base;
@@ -160,26 +162,34 @@ bool Mixer::Impl::openLayer(Layer& l, const Voice& v, uint32_t clip, bool lowpas
     }
     ma_result r;
     const ma_uint32 flags = v.spatial ? 0 : MA_SOUND_FLAG_NO_SPATIALIZATION; // play2D of a 3D event has no place in the world
-    const bool decoded = c.decoded && !e.def.stream;
-    if (!decoded && (tooBig(c.file) || !openable(c.file))) {
+    const bool decoded = c && c->decoded && !e.def.stream;
+    if (synth) {
+        part->slice.joins = v.live->timeline != nullptr;
+        part->slice.measures = e.def.mouth;
+        SynthDef first = *synth;
+        for (uint32_t i = 0; i < kSynthValues; ++i) first.values[i] = synthValueOf(v, *pick, *synth, i); // from its first frame on
+        r = openSynthSlice(part->slice, engine, first, pick->seed, loop, cursor);
+        if (r == MA_SUCCESS) r = ma_sound_init_from_data_source(&engine, &part->slice.base, flags, nullptr, &l.sound);
+        if (r != MA_SUCCESS) closeSlice(part->slice);
+    } else if (!decoded && (tooBig(c->file) || !openable(c->file))) {
         r = MA_INVALID_FILE;
     } else if (part) {
         // A stream needs its length only to start in its middle, or to loop a part of it
         const bool measure = !decoded && (cursor > 0.0 || part->cut.from > 0.0 || part->cut.to > 0.0);
         part->slice.joins = v.live->timeline != nullptr;
         part->slice.measures = e.def.mouth;
-        r = openSlice(part->slice, engine, decoded ? &c.source : nullptr, c.file, measure ? static_cast<uint64_t>(clipFrames(clip)) : 0, part->cut, loop, cursor, again);
+        r = openSlice(part->slice, engine, decoded ? &c->source : nullptr, c->file, measure ? static_cast<uint64_t>(clipFrames(clip)) : 0, part->cut, loop, cursor, again);
         if (r == MA_SUCCESS) r = ma_sound_init_from_data_source(&engine, &part->slice.base, flags, nullptr, &l.sound);
         if (r != MA_SUCCESS) closeSlice(part->slice);
     } else if (e.def.mouth) {
         l.measured = std::make_unique<Slice>();
         l.measured->measures = true;
-        r = openSlice(*l.measured, engine, decoded ? &c.source : nullptr, c.file, decoded ? 0 : static_cast<uint64_t>(clipFrames(clip)), {}, loop, cursor, false);
+        r = openSlice(*l.measured, engine, decoded ? &c->source : nullptr, c->file, decoded ? 0 : static_cast<uint64_t>(clipFrames(clip)), {}, loop, cursor, false);
         if (r == MA_SUCCESS) r = ma_sound_init_from_data_source(&engine, &l.measured->base, flags, nullptr, &l.sound);
     } else if (decoded) {
-        r = ma_sound_init_copy(&engine, &c.source, flags, nullptr, &l.sound);
+        r = ma_sound_init_copy(&engine, &c->source, flags, nullptr, &l.sound);
     } else {
-        r = ma_sound_init_from_file(&engine, c.file.c_str(), flags | MA_SOUND_FLAG_STREAM, nullptr, nullptr, &l.sound);
+        r = ma_sound_init_from_file(&engine, c->file.c_str(), flags | MA_SOUND_FLAG_STREAM, nullptr, nullptr, &l.sound);
     }
     vfs.kept = {};
     if (r != MA_SUCCESS) {
@@ -299,6 +309,10 @@ void Mixer::Impl::apply(Voice& v) {
             PartVoice& part = *v.live->parts[i];
             const Instance::Pick& p = v.live->picks[part.pick];
             part.slice.gain.store(volume * (v.wire ? p.inner : p.gain) * (ending && p.part == Part::End ? 1.0f : fade), std::memory_order_relaxed);
+            if (part.slice.synth) {
+                const SynthDef& synth = *e.program->holders[p.holder].children[p.child].synth;
+                for (uint32_t k = 0; k < kSynthValues; ++k) turnSynth(*part.slice.synth, k, synthValueOf(v, p, synth, k));
+            }
             setLayer(part.layer, v, 1.0f, std::max(0.01f, pitch * p.pitch), cutoffOf(v, d, t, p.lowpass));
         }
         return;
@@ -371,7 +385,7 @@ void Mixer::Impl::start(Voice& v, bool sounds) {
     if (wait > 0.0f) v.startAt = std::max<uint64_t>(v.startAt, engineFrame()) + frames(wait);
     e.lastPlay = time;
     ++stats.playsThisFrame;
-    if (!bankLoaded(d.bank) && !d.stream && !e.warned && !isLoading(d.bank)) {
+    if (!bankLoaded(d.bank) && !d.stream && !e.warned && !isLoading(d.bank) && !(e.clips.empty() && e.program && e.program->clips.empty())) {
         e.warned = true;
         log(LogLevel::Warn, "event " + d.name + " plays from disk: bank " + d.bank + " isn't loaded");
     }

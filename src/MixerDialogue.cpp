@@ -239,7 +239,7 @@ bool Mixer::Impl::spokenPlace(const Voice& v, SpokenPlace& out) {
     if (v.live) { // the first clip, as for markers
         if (v.live->picks.empty()) return false;
         const Instance::Pick& p = v.live->picks.front();
-        if (e.program->holders[p.holder].children[p.child].clip == kMissing) return false;
+        if (const Program::Child& c = e.program->holders[p.holder].children[p.child]; c.clip == kMissing && !c.synth) return false;
         out.at = p.cursor;
         out.end = playedOf(e, p);
         out.speed = static_cast<double>(pitchOf(v, e.def) * p.pitch);

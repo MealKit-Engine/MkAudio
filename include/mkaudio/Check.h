@@ -88,6 +88,10 @@ enum class Issue : uint8_t {
     UnknownPlayed,   // the code plays a name that nobody defined: "push (src/Push.cpp:41)"
     NeverPlayed,     // no code, scene or line of this file names the event
     CompressClash,   // two events want one clip compressed in different ways: none counts before the best vorbis before opus
+    UnknownSynth,    // a sound without a file of a kind this version doesn't know: it is silent
+    SynthRange,      // a value of one is outside of its range
+    SynthEndless,    // one without an end in a sequence of an event that loops: the next part never comes
+    SynthTwoCurves,  // two curves turn one value of it
     Memory,          // all clips together are over the budget (stays the last one)
 };
 inline constexpr uint32_t kMaxNesting = 8; // groups and tracks inside each other

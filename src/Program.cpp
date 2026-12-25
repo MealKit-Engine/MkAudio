@@ -3,6 +3,7 @@
 #include "EffectDefs.h"
 #include "EventItems.h"
 #include "EventText.h"
+#include "SynthDefs.h"
 #include "mkaudio/Check.h"
 
 #include <algorithm>
@@ -150,10 +151,11 @@ std::unique_ptr<Program> compile(const EventDef& d, const std::vector<uint32_t>&
             plain(h, list, n.weights);
         }
     }
+    const auto leaf = [](const NodeDef& n) { return n.kind == NodeKind::Clip || n.kind == NodeKind::Synth; };
     const auto parentOf = [&](const NodeDef& n) { // kMissing: it isn't in the event
         if (n.in.empty()) return 0u;
         const auto at = ids.find(n.in);
-        return at == ids.end() || d.nodes[at->second - 1].kind == NodeKind::Clip ? kMissing : at->second;
+        return at == ids.end() || leaf(d.nodes[at->second - 1]) ? kMissing : at->second;
     };
     for (size_t i = 0; i < d.nodes.size(); ++i) {
         const NodeDef& n = d.nodes[i];
@@ -164,10 +166,12 @@ std::unique_ptr<Program> compile(const EventDef& d, const std::vector<uint32_t>&
         if (depth > kMaxNesting + 1) continue;
         if (parent == 0) parent = n.part == Part::Start ? p.starts : n.part == Part::End ? p.ends : n.kind == NodeKind::Track ? p.tracks : 0u;
         Program::Holder& h = p.holders[parent];
-        if (n.kind == NodeKind::Clip && clips[i] == kMissing && together(h.container)) continue;
+        const SynthDef* const synth = n.kind == NodeKind::Synth && n.synth.other.empty() ? &n.synth : nullptr;
+        if (leaf(n) && clips[i] == kMissing && !synth && together(h.container)) continue;
         Program::Child c;
         c.holder = static_cast<uint32_t>(i + 1);
-        c.group = n.kind != NodeKind::Clip;
+        c.group = !leaf(n);
+        c.synth = synth;
         c.clip = clips[i];
         c.hasWhen = !n.when.empty();
         if (c.hasWhen && !parseFinite(n.when, c.when)) {
@@ -223,6 +227,13 @@ std::unique_ptr<Program> compile(const EventDef& d, const std::vector<uint32_t>&
             const auto at = ids.find(std::string(part));
             if (at == ids.end()) continue;
             c.holder = at->second;
+            if (const NodeDef& node = d.nodes[c.holder - 1]; node.kind == NodeKind::Synth && value != "volume" && value != "pitch" && value != "lowpass" && synthCurves(node.synth, value)) {
+                c.target = Program::Target::Synth;
+                c.index = (c.holder - 1) * kSynthValues + synthKeyNamed(node.synth.kind, value);
+                p.synths = static_cast<uint32_t>(d.nodes.size()) * kSynthValues;
+                p.curves.push_back(c);
+                continue;
+            }
         }
         if (value == "volume") c.target = Program::Target::Volume;
         else if (value == "pitch") c.target = Program::Target::Pitch;
@@ -318,6 +329,7 @@ void applyCurves(Motion& m, const Program& p) {
     m.flat = m.spread = 0.0f;
     if (p.sends) m.sends.assign(p.sends, 1.0f);
     if (p.effects) m.effects.assign(p.effects, std::numeric_limits<float>::quiet_NaN());
+    if (p.synths) m.synths.assign(p.synths, std::numeric_limits<float>::quiet_NaN());
     for (const Program::Curve& c : p.curves) {
         const float y = curveValue(c.def->points, c.modulator ? m.modulators[c.from].value : m.params[c.from]);
         Motion::Gain& g = m.gains[c.holder];
@@ -332,6 +344,7 @@ void applyCurves(Motion& m, const Program& p) {
             break;
         case Program::Target::Send: m.sends[c.index] *= std::max(y, 0.0f); break;
         case Program::Target::Effect: m.effects[c.index] = y; break;
+        case Program::Target::Synth: m.synths[c.index] = y; break;
         case Program::Target::Flat: m.flat = std::max(m.flat, y); break;
         case Program::Target::Spread: m.spread = std::max(m.spread, y); break;
         }

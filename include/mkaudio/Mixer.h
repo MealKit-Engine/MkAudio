@@ -319,7 +319,7 @@ struct ValueInfo {
 // One clip that plays in a sound: which part of the event it is, and where it is in its file (seconds)
 struct PartInfo {
     std::string node;  // NodeDef::id of the clip or of the group it was picked from; empty = the event's own clips
-    std::string clip;  // ClipRef::name
+    std::string clip;  // ClipRef::name, or "synth:<id>"
     std::string track; // NodeDef::id of its track, empty = none
     double start = 0.0; // seconds of the sound's timeline it starts at, in the round that plays (0 without one, and for start and end parts)
     double seconds = 0.0; // of the file: a trimmed clip begins at its `from`
@@ -403,6 +403,7 @@ struct VoiceInfo {
     bool viaPortal = false; // it comes through an opening, not straight. `distance` is the length of that way then
     float spread = 0.0f;   // how wide it is, degrees
     Vec3 position;         // where it is, with its scatter
+    std::string clip;      // what plays, by the name in the events file, or "synth:<id>" of a part without a file. Of several the first
 };
 // A bank named by events (EventDef::bank)
 struct BankInfo {

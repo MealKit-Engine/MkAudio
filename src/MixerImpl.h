@@ -444,6 +444,7 @@ struct Instance {
         double length = 0.0; // of the clip, as it is cut (seconds)
         int64_t start = 0, end = kForever; // engine frames. end: only where it is cut
         int64_t counted = 0; // the engine frame `cursor` is of
+        uint32_t seed = 0;   // of a sound without a file
         double speed = 1.0;  // since then
         bool open = false;   // it has a PartVoice
         bool done = false;   // played, or never will. It stays for a seek until its round is over
@@ -734,6 +735,7 @@ struct Mixer::Impl {
 
     // ---------------------------------------------------------------- Banks
     bool bankLoaded(std::string_view name) const { return name.empty() || std::find(loadedBanks.begin(), loadedBanks.end(), name) != loadedBanks.end(); }
+    bool noClips(std::string_view bank) const; // the bank has events, and none of them a clip: there is nothing to load
     bool inMemory(const EventDef& d) const { return !d.stream && bankLoaded(d.bank); }
     // Frees decoded clips no loaded event uses. Playing sounds hold their own reference to the data
     void freeUnused();
@@ -874,7 +876,9 @@ struct Mixer::Impl {
     // After setEvents: `was` is the voice's old event, v.event the new one
     void rebind(Voice& v, const EventInfo& was);
     bool loops(const Voice& v) const; // goes on until it is stopped
-    const ClipRef& clipRef(const EventDef& d, const Program& p, const Instance::Pick& pick) const;
+    std::string clipName(const EventDef& d, const Program& p, const Instance::Pick& pick) const; // or "synth:<id>"
+    std::string clipName(const Voice& v) const; // VoiceInfo::clip
+    float synthValueOf(const Voice& v, const Instance::Pick& pick, const SynthDef& synth, uint32_t key) const; // by its curve, or its own
     void values(const Voice& v, std::vector<ValueInfo>& out) const;
     void parts(const Voice& v, std::vector<PartInfo>& out) const;
     void listenToBuses(); // takes the levels followers read

@@ -52,7 +52,7 @@ ma_result sliceRead(ma_data_source* source, void* out, ma_uint64 frames, ma_uint
         frames = std::min<ma_uint64>(frames, s.length - std::min<uint64_t>(s.cursor.load(std::memory_order_relaxed), s.length));
     ma_result result = frames == 0 ? MA_AT_END
                        : s.stream  ? ma_resource_manager_data_stream_read_pcm_frames(&s.inner.backend.stream, out, frames, &read)
-                                   : ma_data_source_read_pcm_frames(&s.inner, out, frames, &read);
+                                   : ma_data_source_read_pcm_frames(s.source(), out, frames, &read);
     const bool looping = s.looping.load(std::memory_order_relaxed);
     if (result == MA_AT_END && read == 0 && s.stream && looping) { // it began to loop when its end was already read
         s.again.store(true, std::memory_order_relaxed);
@@ -111,10 +111,10 @@ ma_result sliceSeek(ma_data_source* source, ma_uint64 frame) {
     if (s.loop.within(s.length) && s.looping.load(std::memory_order_relaxed)) frame = s.loop.turned(frame);
     s.cursor.store(frame, std::memory_order_relaxed);
     s.joined = false;
-    return ma_data_source_seek_to_pcm_frame(&s.inner, s.stream ? s.from + frame : frame);
+    return ma_data_source_seek_to_pcm_frame(s.source(), s.stream ? s.from + frame : frame);
 }
 ma_result sliceFormat(ma_data_source* source, ma_format* format, ma_uint32* channels, ma_uint32* rate, ma_channel* map, size_t mapCap) {
-    return ma_data_source_get_data_format(&of(source).inner, format, channels, rate, map, mapCap);
+    return ma_data_source_get_data_format(of(source).source(), format, channels, rate, map, mapCap);
 }
 ma_result sliceCursor(ma_data_source* source, ma_uint64* cursor) {
     *cursor = of(source).cursor.load(std::memory_order_relaxed);
@@ -126,10 +126,44 @@ ma_result sliceLength(ma_data_source* source, ma_uint64* length) {
 }
 ma_result sliceLoop(ma_data_source* source, ma_bool32 loop) {
     of(source).looping.store(loop != 0, std::memory_order_relaxed);
-    return ma_data_source_set_looping(&of(source).inner, loop);
+    return ma_data_source_set_looping(of(source).source(), loop);
 }
 const ma_data_source_vtable kSliceVtable = {sliceRead, sliceSeek, sliceFormat, sliceCursor, sliceLength, sliceLoop,
                                             MA_DATA_SOURCE_SELF_MANAGED_RANGE_AND_LOOP_POINT};
+
+void closeInner(Slice& s) {
+    if (s.synth) closeSynth(*s.synth);
+    else ma_resource_manager_data_source_uninit(&s.inner);
+    s.synth.reset();
+}
+
+// The last of opening, when the inner source is there
+ma_result finish(Slice& s, ma_engine& engine, bool loop, bool again, uint64_t start) {
+    s.looping.store(loop, std::memory_order_relaxed);
+    s.again.store(again, std::memory_order_relaxed);
+    s.cursor.store(start, std::memory_order_relaxed);
+    ma_format format = ma_format_unknown;
+    ma_uint32 channels = 0;
+    ma_data_source_config config = ma_data_source_config_init();
+    config.vtable = &kSliceVtable;
+    ma_result r = ma_data_source_get_data_format(s.source(), &format, &channels, nullptr, nullptr, 0);
+    if (r == MA_SUCCESS) r = format == ma_format_f32 ? ma_data_source_init(&config, &s.base) : MA_FORMAT_NOT_SUPPORTED; // the engine decodes to float
+    if (r != MA_SUCCESS) {
+        closeInner(s);
+        return r;
+    }
+    s.channels = channels;
+    s.rampFrames = std::max(ma_engine_get_sample_rate(&engine) / 100u, 1u);
+    s.gain.store(1.0f, std::memory_order_relaxed);
+    s.started = s.joined = false;
+    s.left = 0;
+    s.level.store(0.0f, std::memory_order_relaxed);
+    s.energy = 0.0;
+    s.measured = 0;
+    s.top = kMouthTop;
+    s.open = true;
+    return MA_SUCCESS;
+}
 
 uint64_t framesOf(double seconds, double rate) { return static_cast<uint64_t>(std::llround(std::clamp(seconds, 0.0, 1e6) * rate)); }
 
@@ -198,36 +232,30 @@ ma_result openSlice(Slice& s, ma_engine& engine, const ma_sound* decoded, const 
     }
     s.fadeIn = std::min(framesOf(cut.fadeIn, rate), loop ? s.loop.to : s.length);
     s.fadeOut = std::min(framesOf(cut.fadeOut, rate), s.length);
-    s.looping.store(loop, std::memory_order_relaxed);
-    s.again.store(again, std::memory_order_relaxed);
-    s.cursor.store(start, std::memory_order_relaxed);
-    ma_format format = ma_format_unknown;
-    ma_uint32 channels = 0;
-    ma_data_source_config config = ma_data_source_config_init();
-    config.vtable = &kSliceVtable;
-    r = ma_data_source_get_data_format(&s.inner, &format, &channels, nullptr, nullptr, 0);
-    if (r == MA_SUCCESS) r = format == ma_format_f32 ? ma_data_source_init(&config, &s.base) : MA_FORMAT_NOT_SUPPORTED; // the engine decodes to float
-    if (r != MA_SUCCESS) {
-        ma_resource_manager_data_source_uninit(&s.inner);
+    return finish(s, engine, loop, again, start);
+}
+
+ma_result openSynthSlice(Slice& s, ma_engine& engine, const SynthDef& def, uint32_t seed, bool loop, double at) {
+    const uint32_t rate = ma_engine_get_sample_rate(&engine);
+    s.synth = std::make_unique<SynthSource>();
+    if (const ma_result r = openSynth(*s.synth, def, seed, rate, loop, at); r != MA_SUCCESS) {
+        s.synth.reset();
         return r;
     }
-    s.channels = channels;
-    s.rampFrames = std::max(ma_engine_get_sample_rate(&engine) / 100u, 1u);
-    s.gain.store(1.0f, std::memory_order_relaxed);
-    s.started = s.joined = false;
-    s.left = 0;
-    s.level.store(0.0f, std::memory_order_relaxed);
-    s.energy = 0.0;
-    s.measured = 0;
-    s.top = kMouthTop;
-    s.open = true;
-    return MA_SUCCESS;
+    s.stream = false;
+    s.from = 0;
+    s.whole = s.length = s.synth->synth.length();
+    s.loop = {0, s.length};
+    s.fadeIn = s.fadeOut = 0;
+    auto start = static_cast<uint64_t>(std::max(at, 0.0) * rate);
+    if (s.length > 0) start = loop ? start % s.length : std::min(start, s.length);
+    return finish(s, engine, loop, start > 0, start);
 }
 
 void closeSlice(Slice& s) {
     if (!s.open) return;
     ma_data_source_uninit(&s.base);
-    ma_resource_manager_data_source_uninit(&s.inner);
+    closeInner(s);
     s.open = false;
 }
 

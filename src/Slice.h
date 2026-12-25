@@ -3,9 +3,11 @@
 // What a clip of an event with a Program is read through: the part of it between two points, its fades, and a gain that moves evenly over 10 ms. The main thread changes volumes once
 // per update, and a modulated volume would be heard as steps
 #include "MiniaudioConfig.h"
+#include "SynthSource.h"
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <string>
 
 namespace mkaudio {
@@ -31,6 +33,8 @@ LoopRegion loopRegion(const ClipCut& cut, uint64_t length, double rate); // leng
 struct Slice {
     ma_data_source_base base; // first member: miniaudio casts the ma_data_source* to it
     ma_resource_manager_data_source inner;
+    std::unique_ptr<SynthSource> synth; // read in its place: a sound without a file
+    ma_data_source* source() { return synth ? static_cast<ma_data_source*>(synth.get()) : &inner; }
     bool open = false;
     uint32_t channels = 1;
     uint32_t rampFrames = 480;
@@ -64,6 +68,8 @@ struct Slice {
 // wraps around). whole: the file's length in frames (0: not known, then a stream can't start in its middle or loop a part right). again: it is a loop that was there before, and doesn't fade in. MA_INVALID_ARGS: the cut leaves nothing
 ma_result openSlice(Slice& s, ma_engine& engine, const ma_sound* decoded, const std::string& file, uint64_t whole, const ClipCut& cut, bool loop, double at,
                     bool again);
+// A sound without a file. seed: never 0. One that loops without an end has no length, and begins anew wherever `at` is
+ma_result openSynthSlice(Slice& s, ma_engine& engine, const SynthDef& def, uint32_t seed, bool loop, double at);
 void closeSlice(Slice& s); // after the ma_sound that reads it is gone
 
 } // namespace mkaudio

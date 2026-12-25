@@ -41,6 +41,7 @@ double Mixer::Impl::timelineSeconds(EventInfo& e) {
 }
 
 double Mixer::Impl::playedOf(const EventInfo& e, const Instance::Pick& p) {
+    if (const SynthDef* const synth = e.program->holders[p.holder].children[p.child].synth) return p.loop && synthEndless(synth->kind) ? 0.0 : synthSeconds(*synth);
     const ClipCut cut = cutOf(e.def, *e.program, p);
     const double whole = static_cast<double>(clipFrames(e.program->holders[p.holder].children[p.child].clip)) / ma_engine_get_sample_rate(&engine);
     return std::max((cut.to > 0.0 ? std::min(cut.to, whole) : whole) - cut.from, 0.0);
@@ -295,7 +296,7 @@ void Mixer::Impl::schedule(Voice& v, PartVoice& part) {
     const LoopRegion& loop = part.slice.loop;
     const double turn = loop.to < part.slice.length ? static_cast<double>(loop.to) / t.rate : p.length;
     const double turns = turn > 0.0 ? static_cast<double>(lasts) / t.rate * p.speed / turn : 0.0;
-    part.whole = loop.from == 0 && std::fabs(turns - std::round(turns)) * turn * t.rate <= 1.0;
+    part.whole = turn > 0.0 && loop.from == 0 && std::fabs(turns - std::round(turns)) * turn * t.rate <= 1.0;
     ma_sound_set_stop_time_in_pcm_frames(sound, p.end == kForever ? UINT64_MAX : static_cast<ma_uint64>(part.whole ? p.end + 1 : p.end));
 }
 

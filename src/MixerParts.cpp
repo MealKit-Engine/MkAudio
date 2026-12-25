@@ -1,6 +1,7 @@
 // Sounds of events with a Program: their parameters and modulators, which clips and groups play, and what becomes of them when the events change.
 // When they play is in Timeline.cpp
 #include "MixerImpl.h"
+#include "SynthDefs.h"
 
 namespace mkaudio {
 namespace {
@@ -111,7 +112,7 @@ void Mixer::Impl::choose(Voice& v, uint32_t holder, const Path& path) {
                 return;
             }
         }
-        if (c.clip == kMissing) {
+        if (c.clip == kMissing && !c.synth) {
             live.missing = true;
             return;
         }
@@ -133,6 +134,7 @@ void Mixer::Impl::choose(Voice& v, uint32_t holder, const Path& path) {
         p.track = inside.track;
         p.round = path.round;
         p.at = inside.at;
+        if (c.synth) p.seed = c.synth->seed ? c.synth->seed : rng.next() | 1u;
         live.picks.push_back(p);
     };
     const auto n = static_cast<uint32_t>(h.children.size());
@@ -265,15 +267,22 @@ ClipCut Mixer::Impl::cutOf(const EventDef& d, const Program& p, const Instance::
 void Mixer::Impl::turn(const EventInfo& e, Instance::Pick& p) {
     if (!p.loop) return;
     const uint32_t clip = e.program->holders[p.holder].children[p.child].clip;
-    if (clip == kMissing) return;
+    if (clip == kMissing && !e.program->holders[p.holder].children[p.child].synth) return;
     const double rate = ma_engine_get_sample_rate(&engine);
     ClipCut cut = cutOf(e.def, *e.program, p);
-    if (!clips[clip]->decoded) cut.loopFrom = cut.loopTo = 0.0;
+    if (clip == kMissing || !clips[clip]->decoded) cut.loopFrom = cut.loopTo = 0.0;
     const LoopRegion loop = loopRegion(cut, static_cast<uint64_t>(std::llround(playedOf(e, p) * rate)), rate);
     const double from = static_cast<double>(loop.from) / rate, to = static_cast<double>(loop.to) / rate;
     if (to <= from || p.cursor < to) return;
     p.cursor = from + std::fmod(p.cursor - from, to - from);
     p.again = true;
+}
+
+float Mixer::Impl::synthValueOf(const Voice& v, const Instance::Pick& p, const SynthDef& synth, uint32_t key) const {
+    const Program& program = *events[v.event].program;
+    const std::vector<float>& turned = v.live->motion.synths;
+    const size_t at = size_t{program.holders[p.holder].children[p.child].holder - 1} * kSynthValues + key;
+    return at < turned.size() && turned[at] == turned[at] ? turned[at] : synth.values[key];
 }
 
 void Mixer::Impl::openParts(Voice& v) {
@@ -312,6 +321,7 @@ void Mixer::Impl::rebind(Voice& v, const EventInfo& was) {
             live.motion.modulators.push_back(now);
         }
         live.motion.gains.resize(e.program->holders.size());
+        if (e.program->synths) applyCurves(live.motion, *e.program); // they go on at the values of their curves
         // The same clips, by part and file
         const auto find = [&](const Instance::Pick& p, uint32_t& holder, uint32_t& child) {
             if (p.holder > was.def.nodes.size()) holder = p.holder == was.program->starts ? e.program->starts : e.program->ends;
@@ -324,7 +334,7 @@ void Mixer::Impl::rebind(Voice& v, const EventInfo& was) {
             bool found = false;
             for (uint32_t i = 0; i < h.children.size(); ++i) {
                 const Program::Child& now = h.children[i];
-                const bool same = c.holder ? now.holder && e.def.nodes[now.holder - 1].id == was.def.nodes[c.holder - 1].id && !now.group && now.clip != kMissing
+                const bool same = c.holder ? now.holder && e.def.nodes[now.holder - 1].id == was.def.nodes[c.holder - 1].id && !now.group && (now.synth ? c.synth != nullptr : !c.synth && now.clip != kMissing)
                                            : !now.holder && now.clip == c.clip;
                 if (!same || (found && now.ref != c.ref)) continue; // the same file twice: the one at its place
                 child = i;
@@ -336,12 +346,22 @@ void Mixer::Impl::rebind(Voice& v, const EventInfo& was) {
         if (clock) count(v, static_cast<int64_t>(v.paused ? v.pausedAt : engineFrame())); // resumeTimeline moves it on
         std::vector<Instance::Pick> picks;
         std::vector<uint32_t> moved(live.picks.size(), kMissing);
+        std::vector<bool> other; // by new pick: a sound without a file that has to begin again
         for (size_t i = 0; same && i < live.picks.size(); ++i) {
             Instance::Pick p = live.picks[i];
             if (!find(live.picks[i], p.holder, p.child)) continue;
             p.loop = p.part == Part::Body && ((e.def.loop && !e.program->rounds) || e.program->holders[e.program->holders[p.holder].children[p.child].holder].loop);
             if (p.track) p.track = partNamed(e.def, was.def.nodes[p.track - 1].id);
             if (p.track == kMissing) p.track = 0;
+            const SynthDef* const synth = e.program->holders[p.holder].children[p.child].synth;
+            other.push_back(false);
+            if (const SynthDef* const old = was.program->holders[live.picks[i].holder].children[live.picks[i].child].synth; synth && old) {
+                if (synth->seed != old->seed) p.seed = synth->seed ? synth->seed : rng.next() | 1u;
+                bool changed = synth->kind != old->kind || synth->seed != old->seed || (p.loop != live.picks[i].loop && synthEndless(synth->kind));
+                const std::span<const SynthKey> keys = synthKeys(synth->kind);
+                for (size_t k = 0; k < keys.size() && !changed; ++k) changed = !keys[k].curve && synth->values[k] != old->values[k]; // the others move there
+                other.back() = changed;
+            }
             moved[i] = static_cast<uint32_t>(picks.size());
             picks.push_back(p);
         }
@@ -360,7 +380,7 @@ void Mixer::Impl::rebind(Voice& v, const EventInfo& was) {
                 PartVoice& part = *live.parts[i];
                 part.pick = moved[part.pick];
                 const bool gone = part.pick == kMissing;
-                if (!gone && filtered(v, live.picks[part.pick]) == part.layer.lpf_ && cutOf(e.def, *e.program, live.picks[part.pick]) == part.cut) {
+                if (!gone && !other[part.pick] && filtered(v, live.picks[part.pick]) == part.layer.lpf_ && cutOf(e.def, *e.program, live.picks[part.pick]) == part.cut) {
                     ma_sound_set_looping(&part.layer.sound, live.picks[part.pick].loop);
                     ++i;
                     continue;
@@ -420,10 +440,25 @@ void Mixer::Impl::rebind(Voice& v, const EventInfo& was) {
     else pickParts(v, true);
 }
 
-const ClipRef& Mixer::Impl::clipRef(const EventDef& d, const Program& p, const Instance::Pick& pick) const {
+std::string Mixer::Impl::clipName(const EventDef& d, const Program& p, const Instance::Pick& pick) const {
     const Program::Child& c = p.holders[pick.holder].children[pick.child];
-    if (c.holder) return d.nodes[c.holder - 1].clip;
-    return pick.holder ? d.nodes[pick.holder - 1].clips[c.ref] : d.clips[c.ref];
+    if (c.synth) return "synth:" + d.nodes[c.holder - 1].id;
+    if (c.holder) return d.nodes[c.holder - 1].clip.name;
+    return pick.holder ? d.nodes[pick.holder - 1].clips[c.ref].name : d.clips[c.ref].name;
+}
+
+std::string Mixer::Impl::clipName(const Voice& v) const {
+    if (v.pending || v.waiting) return {};
+    const EventInfo& e = events[v.event];
+    if (v.live) {
+        if (v.live->picks.empty()) return {};
+        const Instance::Pick* pick = &v.live->picks.front();
+        for (const Instance::Pick& p : v.live->picks) // of a timeline what began last
+            if (v.live->timeline && !p.done && p.start <= static_cast<int64_t>(engineFrame()) && (pick->done || p.start >= pick->start)) pick = &p;
+        return clipName(e.def, *e.program, *pick);
+    }
+    if (e.def.clips.empty()) return {};
+    return e.def.clips[together(e.def.container) ? 0 : v.clip % e.def.clips.size()].name;
 }
 
 void Mixer::Impl::values(const Voice& v, std::vector<ValueInfo>& out) const {
@@ -456,7 +491,7 @@ void Mixer::Impl::parts(const Voice& v, std::vector<PartInfo>& out) const {
             const PartVoice& part = *v.live->parts[i];
             const Instance::Pick& p = v.live->picks[part.pick];
             const uint32_t own = e.program->holders[p.holder].children[p.child].holder, node = own ? own : p.holder;
-            add(part.layer, node ? e.def.nodes[node - 1].id : std::string(), clipRef(e.def, *e.program, p).name, part.slice.from, part.slice.whole);
+            add(part.layer, node ? e.def.nodes[node - 1].id : std::string(), clipName(e.def, *e.program, p), part.slice.from, part.slice.whole);
             if (!v.live->timeline) continue;
             PartInfo& info = out.back();
             if (p.track) info.track = e.def.nodes[p.track - 1].id;

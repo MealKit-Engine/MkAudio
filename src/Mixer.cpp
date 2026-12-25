@@ -279,6 +279,16 @@ void Mixer::Impl::decode(Clip& c) {
     counted(c);
 }
 
+bool Mixer::Impl::noClips(std::string_view bank) const {
+    bool any = false;
+    for (const EventInfo& e : events) {
+        if (e.old || e.def.bank != bank) continue;
+        any = true;
+        if (!e.def.clips.empty() || std::any_of(e.def.nodes.begin(), e.def.nodes.end(), [](const NodeDef& n) { return n.kind == NodeKind::Clip || !n.clips.empty(); })) return false;
+    }
+    return any;
+}
+
 void Mixer::Impl::counted(Clip& c) {
     c.decoded = true;
     c.length = -1;
@@ -765,7 +775,7 @@ void Mixer::unloadBank(std::string_view bank) {
     if ((std::erase(m->loadedBanks, std::string(bank)) > 0 || begun) && m->ready) m->freeUnused();
 }
 
-bool Mixer::bankLoaded(std::string_view bank) const { return m->bankLoaded(bank); }
+bool Mixer::bankLoaded(std::string_view bank) const { return m->bankLoaded(bank) || m->noClips(bank); }
 
 void Mixer::banks(std::vector<BankInfo>& out) const {
     out.clear();
@@ -775,7 +785,7 @@ void Mixer::banks(std::vector<BankInfo>& out) const {
         size_t i = 0;
         while (i < out.size() && out[i].name != e.def.bank) ++i;
         if (i == out.size()) {
-            out.push_back({e.def.bank, m->bankLoaded(e.def.bank), 0, 0});
+            out.push_back({e.def.bank, bankLoaded(e.def.bank), 0, 0});
             counted.emplace_back();
         }
         ++out[i].events;
@@ -1063,7 +1073,7 @@ void Mixer::voices(std::vector<VoiceInfo>& out) const {
         if (!v.used || v.pending) continue;
         out.push_back({v.eventName, !v.real, m->loops(v), v.audibility, v.distance, m->time - v.startTime, v.occlusion, v.waiting, v.paused, m->handleOf(i),
                        v.hdr == 1.0f ? 0.0f : 20.0f * std::log10(std::max(v.hdr, 1e-6f)), v.head, m->rooms.name(v.room), v.occlusion, v.detour.on && v.detour.viaPortal, v.spread,
-                       v.spatial ? placeOf(v) : Vec3{}});
+                       v.spatial ? placeOf(v) : Vec3{}, m->clipName(v)});
     }
 }
 

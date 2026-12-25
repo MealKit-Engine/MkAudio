@@ -3,6 +3,7 @@
 #include "EffectDefs.h"
 #include "EventText.h"
 #include "MusicItems.h" // compareName
+#include "SynthDefs.h"
 #include "mkaudio/Check.h" // kMaxNesting
 
 #include <algorithm>
@@ -26,7 +27,7 @@ const char* const kSources[] = {"game", "distance", "angle", "speed"};
 const char* const kModulators[] = {"lfo", "adsr", "follower"};
 const char* const kLfoShapes[] = {"sine", "triangle", "square", "saw", "random"};
 const char* const kParts[] = {"body", "start", "end"};
-const char* const kNodes[] = {"clip", "group", "track"}; // headers
+const char* const kNodes[] = {"clip", "group", "track", "synth"}; // headers
 
 template <class E, size_t N>
 const char* nameOf(const char* const (&names)[N], E value) {
@@ -145,22 +146,22 @@ const Field<ModulatorDef> kModulatorFields[] = {
     field<&ModulatorDef::release>("release", kAdsr | kFollower),
 };
 
-constexpr uint8_t kClip = bit(NodeKind::Clip), kGroup = bit(NodeKind::Group), kTrack = bit(NodeKind::Track);
+constexpr uint8_t kClip = bit(NodeKind::Clip), kGroup = bit(NodeKind::Group), kTrack = bit(NodeKind::Track), kSynth = bit(NodeKind::Synth);
 const Field<NodeDef> kNodeFields[] = {
-    field<&NodeDef::in>("in", kClip | kGroup),
+    field<&NodeDef::in>("in", kClip | kGroup | kSynth),
     field<&NodeDef::clips>("clips", kGroup),
     field<&NodeDef::weights>("weights", kGroup),
     field<&NodeDef::param>("param", kGroup),
     field<&NodeDef::avoid>("avoid", kGroup),
-    field<&NodeDef::part>("part", kClip | kGroup),
-    field<&NodeDef::at>("at", kClip | kGroup),
-    field<&NodeDef::when>("when", kClip | kGroup),
-    field<&NodeDef::weight>("weight", kClip | kGroup),
-    field<&NodeDef::chance>("chance", kClip | kGroup),
-    field<&NodeDef::volume>("volume", kClip | kGroup | kTrack),
-    field<&NodeDef::volumeRandom>("volumeRandom", kClip | kGroup | kTrack),
-    field<&NodeDef::pitch>("pitch", kClip | kGroup | kTrack),
-    field<&NodeDef::pitchRandom>("pitchRandom", kClip | kGroup | kTrack),
+    field<&NodeDef::part>("part", kClip | kGroup | kSynth),
+    field<&NodeDef::at>("at", kClip | kGroup | kSynth),
+    field<&NodeDef::when>("when", kClip | kGroup | kSynth),
+    field<&NodeDef::weight>("weight", kClip | kGroup | kSynth),
+    field<&NodeDef::chance>("chance", kClip | kGroup | kSynth),
+    field<&NodeDef::volume>("volume", kClip | kGroup | kTrack | kSynth),
+    field<&NodeDef::volumeRandom>("volumeRandom", kClip | kGroup | kTrack | kSynth),
+    field<&NodeDef::pitch>("pitch", kClip | kGroup | kTrack | kSynth),
+    field<&NodeDef::pitchRandom>("pitchRandom", kClip | kGroup | kTrack | kSynth),
     field<&NodeDef::from>("from", kClip),
     field<&NodeDef::to>("to", kClip),
     field<&NodeDef::fadeIn>("fadeIn", kClip),
@@ -233,6 +234,7 @@ void writeHeader(std::string& out, const NodeDef& n) {
     out += ' ' + n.id;
     if (n.kind == NodeKind::Clip && !n.clip.name.empty()) out += ' ' + n.clip.name;
     if (n.kind == NodeKind::Group) out += std::string(" ") + containerName(n.container);
+    if (n.kind == NodeKind::Synth) out += ' ' + synthKindText(n.synth);
     out += '\n';
 }
 void writeHeader(std::string& out, const CurveDef& c) {
@@ -254,12 +256,22 @@ void writeKeys(std::string& out, const ParamDef& p, const ParamDef& base) {
     writeStates(out, p, base);
 }
 void writeKeys(std::string& out, const ModulatorDef& m, const ModulatorDef& base) { writeFields(out, m.name, kModulatorFields, bit(m.kind), m, base); }
-void writeKeys(std::string& out, const NodeDef& n, const NodeDef& base) { writeFields(out, n.id, kNodeFields, bit(n.kind), n, base); }
+void writeKeys(std::string& out, const NodeDef& n, const NodeDef& base) {
+    writeFields(out, n.id, kNodeFields, bit(n.kind), n, base);
+    if (n.kind == NodeKind::Synth) writeSynthValues(out, n.id, n.synth, &base.synth);
+}
 void writeKeys(std::string& out, const EffectDef& e, const EffectDef& base) { writeEffectValues(out, e, base); }
 
 ParamDef fresh(const ParamDef&) { return {}; }
 ModulatorDef fresh(const ModulatorDef& m) { return defaultModulator(m.kind); }
-NodeDef fresh(const NodeDef&) { return {}; }
+NodeDef fresh(const NodeDef& n) {
+    NodeDef out;
+    if (n.kind == NodeKind::Synth) {
+        out.synth = defaultSynth(n.synth.kind);
+        out.synth.other = n.synth.other;
+    }
+    return out;
+}
 EffectDef fresh(const EffectDef& e) { return defaultEffect(e.kind); }
 
 // The difference can be told by dotted keys alone
@@ -271,7 +283,8 @@ bool sameHeader(const ParamDef& a, const ParamDef& b) {
 }
 bool sameHeader(const ModulatorDef& a, const ModulatorDef& b) { return a.name == b.name && a.kind == b.kind; }
 bool sameHeader(const NodeDef& a, const NodeDef& b) {
-    return a.id == b.id && a.kind == b.kind && (a.kind != NodeKind::Clip || a.clip.name == b.clip.name) && (a.kind != NodeKind::Group || a.container == b.container);
+    return a.id == b.id && a.kind == b.kind && (a.kind != NodeKind::Clip || a.clip.name == b.clip.name) && (a.kind != NodeKind::Group || a.container == b.container) &&
+           (a.kind != NodeKind::Synth || sameSynthKind(a.synth, b.synth));
 }
 bool sameHeader(const MarkerDef& a, const MarkerDef& b) { return a.name == b.name && a.at == b.at; }
 bool sameHeader(const EffectDef& a, const EffectDef& b) { return a.id == b.id && a.kind == b.kind; }
@@ -422,6 +435,8 @@ double lengthOf(const EventDef& event, const std::function<double(const ClipRef&
         if (n.kind == NodeKind::Clip) {
             const double from = static_cast<double>(std::max(n.from, 0.0f)), whole = seconds(n.clip);
             add(at, (n.to > 0.0f ? std::min(static_cast<double>(n.to), whole) : whole) - from, pitch);
+        } else if (n.kind == NodeKind::Synth) {
+            if (n.synth.other.empty()) add(at, synthSeconds(n.synth), pitch);
         } else {
             for (const ClipRef& c : n.clips) add(at, seconds(c), pitch);
         }
@@ -703,6 +718,7 @@ void ItemReader::declare(EventDef& own, Kind kind, const EventLine& l) {
         if (n.kind == NodeKind::Clip) n.clip.name = rest;
         else if (n.kind == NodeKind::Group && !rest.empty() && !parseContainer(rest, n.container)) bad(); // stays random, so its children have a place
         else if (n.kind == NodeKind::Track && !rest.empty()) return bad();
+        else if (n.kind == NodeKind::Synth && !readSynthKind(rest, n.synth)) return bad();
         own.nodes.push_back(std::move(n));
         m_ids[id] = {kind, own.nodes.size() - 1, l.number};
         return;
@@ -734,7 +750,12 @@ void ItemReader::set(const EventLine& l, size_t dot) {
     switch (const size_t i = at->second.index; at->second.kind) {
     case Kind::Param: r = key == "state" ? setState(m_event.params[i], value) : setField(kParamFields, 0xFF, key, value, m_event.params[i]); break;
     case Kind::Modulator: r = setField(kModulatorFields, bit(m_event.modulators[i].kind), key, value, m_event.modulators[i]); break;
-    case Kind::Node: r = setField(kNodeFields, bit(m_event.nodes[i].kind), key, value, m_event.nodes[i]); break;
+    case Kind::Node: {
+        NodeDef& node = m_event.nodes[i];
+        r = setField(kNodeFields, bit(node.kind), key, value, node);
+        if (r < 0 && node.kind == NodeKind::Synth) r = setSynthValue(node.synth, key, value);
+        break;
+    }
     case Kind::Effect: r = setEffectValue(m_event.effects[i], key, value); break;
     case Kind::Curve:
     case Kind::Send:
@@ -895,6 +916,26 @@ void applyEffect(const Change<EffectDef>& c, const EffectDef& before, const Effe
     });
 }
 
+void applySynth(const Change<NodeDef>& c, const NodeDef& before, const NodeDef& after, const Lost& lost) { // of the same kind, as applyEffect
+    NodeDef* const to = withId(c.target, after.id);
+    const auto from = [&](const std::vector<NodeDef>* base, const NodeDef& item) {
+        const NodeDef* const at = c.in(base, after.id);
+        return at && at->kind == NodeKind::Synth && sameSynthKind(at->synth, item.synth) ? at->synth : fresh(item).synth;
+    };
+    const SynthDef beforeBase = from(c.beforeBase, before), afterBase = from(c.afterBase, after), targetBase = from(c.targetBase, after);
+    std::vector<std::pair<bool, bool>> inherited; // by setting: `before` and `after` have it from their presets
+    eachSynthSetting(before.synth, beforeBase, [&](std::string_view, bool same, const auto&) { inherited.push_back({same, false}); });
+    size_t i = 0;
+    eachSynthSetting(after.synth, afterBase, [&](std::string_view, bool same, const auto&) { inherited[i++].second = same; });
+    i = 0;
+    eachSynthSetting(before.synth, after.synth, [&](std::string_view name, bool same, const auto& copy) {
+        const auto [was, is] = inherited[i++];
+        if (same || (was && is)) return;
+        if (to && to->kind == NodeKind::Synth && sameSynthKind(to->synth, after.synth)) copy(is ? targetBase : after.synth, to->synth);
+        else lost("'" + after.id + (name.empty() ? "" : ".") + std::string(name) + "' left out: this event has no such '" + after.id + "'");
+    });
+}
+
 // Effects that were put in another order: only where the target has the same ones
 void applyOrder(const Change<EffectDef>& c, const Lost& lost) {
     const auto ids = [](const std::vector<EffectDef>& list, const std::vector<EffectDef>& other) { // of those both have
@@ -979,13 +1020,15 @@ void applyItems(const EventDef& before, const EventDef* beforeBase, const EventD
     both(nodes, [&](const NodeDef& a, const NodeDef& b) {
         if (a.kind != b.kind) return lost("'" + b.id + "' left out: it became something else");
         applyFields(kNodeFields, nodes, a, b, target, lost);
+        if (a.kind == NodeKind::Synth && sameSynthKind(a.synth, b.synth)) applySynth(nodes, a, b, lost);
         if (sameHeader(a, b)) return;
         NodeDef* const to = withId(target.nodes, b.id);
         const NodeDef *const was = nodes.in(nodes.beforeBase, a.id), *const is = nodes.in(nodes.afterBase, b.id);
         if (was && is && sameHeader(*was, a) && sameHeader(*is, b)) return; // the preset did it
-        if (!to || to->kind != b.kind || (b.kind == NodeKind::Clip && to->clip.name != a.clip.name)) return lost("'" + b.id + "' left out: this event has another or none");
+        if (!to || to->kind != b.kind || (b.kind == NodeKind::Clip && to->clip.name != a.clip.name) || (b.kind == NodeKind::Synth && !sameSynthKind(to->synth, a.synth))) return lost("'" + b.id + "' left out: this event has another or none");
         to->clip = b.clip;
         to->container = b.container;
+        to->synth = b.synth;
     });
     both(effects, [&](const EffectDef& a, const EffectDef& b) {
         if (a.kind == b.kind) return applyEffect(effects, a, b, lost);
