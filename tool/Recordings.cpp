@@ -21,6 +21,15 @@
 namespace mkaudio::tool {
 namespace form = mktool::form;
 
+namespace {
+// Of VoiceProgram.h, for the translation
+[[maybe_unused]] constexpr const char* kWords[] = {
+    trn("it needs the whole path of the program"),
+    trn("there is no such file"),
+    trn(".bat and .cmd files can't be used: choose the program itself"),
+};
+} // namespace
+
 // Languages with voices, or those of the texts before there is one
 const std::vector<std::string>& App::recordedLanguages() const { return m_voiceLanguages.empty() ? m_languages : m_voiceLanguages; }
 
@@ -48,15 +57,18 @@ void App::updateRecordings() {
             const std::filesystem::path p = assets / "voices" / pathOf(file);
             std::error_code ec, es;
             VoiceFile f;
+            if (std::filesystem::symlink_status(p, ec).type() == std::filesystem::file_type::not_found) continue; // missing
             f.time = std::filesystem::last_write_time(p, ec);
             f.size = std::filesystem::file_size(p, es);
-            if (ec || es) continue; // missing
-            if (const auto old = before.files.find(file); old != before.files.end() && old->second.time == f.time && old->second.size == f.size) {
+            if (const auto old = before.files.find(file); !ec && !es && old != before.files.end() && !old->second.hash.empty() && old->second.time == f.time && old->second.size == f.size) {
                 now.files[file] = old->second;
                 continue;
             }
             const std::optional<std::string> bytes = fileText(p);
-            if (!bytes) continue;
+            if (!bytes) { // there, but it can't be read now
+                now.files[file] = std::move(f);
+                continue;
+            }
             f.hash = hashOf(*bytes);
             ClipInfo info;
             f.ok = readClipInfo(utf8Of(p), info);
@@ -70,7 +82,7 @@ Recording App::recordingNow(const std::string& file) const {
     const auto at = m_voiceScan.files.find(file);
     if (at == m_voiceScan.files.end()) return Recording::Missing;
     const auto made = m_voiceScan.placeholders.find(file);
-    return made != m_voiceScan.placeholders.end() && made->second == at->second.hash ? Recording::Placeholder : Recording::Recorded;
+    return made != m_voiceScan.placeholders.end() && made->second.contains(at->second.hash) ? Recording::Placeholder : Recording::Recorded;
 }
 // Asked of the disk, for what is written or handed out
 Recording App::recordingOnDisk(const std::string& file) const { return recordingOf(pathOf(assetsDir()), readPlaceholders(pathOf(assetsDir())), file); }
@@ -103,7 +115,8 @@ void App::voiceWritten(const std::string& file) {
 
 // A file dropped on a cell becomes the recording. One that is there already stays
 void App::putRecording(const std::string& file, const std::string& from) {
-    const std::filesystem::path target = pathOf(assetsDir()) / "voices" / pathOf(file);
+    const std::filesystem::path target = voiceTarget(pathOf(assetsDir()), file);
+    if (target.empty()) return;
     std::string has = utf8Of(pathOf(from).extension());
     std::transform(has.begin(), has.end(), has.begin(), [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c; });
     if (has != utf8Of(target.extension())) {
@@ -112,6 +125,11 @@ void App::putRecording(const std::string& file, const std::string& from) {
     }
     if (recordingOnDisk(file) == Recording::Recorded) {
         notify(trf("There is a recording already, delete it first: voices/%s", file.c_str()), true);
+        return;
+    }
+    ClipInfo info;
+    if (!readClipInfo(from, info) || info.seconds <= 0.0) {
+        notify(trf("%s can't be read as a sound", from.c_str()), true);
         return;
     }
     const std::optional<std::string> bytes = fileText(pathOf(from));
@@ -186,9 +204,7 @@ void App::updateVoices() {
         if (failed.empty()) {
             const std::filesystem::path assets = pathOf(assetsDir());
             if (recordingOnDisk(task.file) != Recording::Recorded) { // someone may have put one there meanwhile
-                Placeholders made = readPlaceholders(assets);
-                made[task.file] = hashOf(*bytes); // first: a voice that isn't on the list would count as a recording
-                if (!writePlaceholders(assets, made) || !writeWhole(assets / "voices" / pathOf(task.file), *bytes)) failed = trf("Cannot write %s", ("voices/" + task.file).c_str());
+                if (!putPlaceholder(assets, task.file, *bytes)) failed = trf("Cannot write %s", ("voices/" + task.file).c_str());
                 else ++m_voicesMade, voiceWritten(task.file);
             }
         }
@@ -245,6 +261,7 @@ void App::drawVoicePrograms() {
     ImGui::SetNextWindowPos(view->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(ImVec2(std::min(620.0f * d, view->WorkSize.x * 0.95f), std::min(480.0f * d, view->WorkSize.y * 0.9f)), ImGuiCond_Appearing);
     if (!ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_NoSavedSettings)) return;
+    bool wrong = false;
     ImGui::TextWrapped("%s", tr("A text-to-speech program on this computer can speak lines until they are recorded. It gets the text and writes a WAV file. MkAudio brings none along: check the license of the one you use."));
     const float buttons = ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
     if (ImGui::BeginChild("##programs", ImVec2(0.0f, -buttons))) {
@@ -256,7 +273,13 @@ void App::drawVoicePrograms() {
             char program[1024];
             std::snprintf(program, sizeof(program), "%s", p.program.c_str());
             if (ImGui::InputText("##program", program, sizeof(program))) p.program = program;
-            form::label(tr("Arguments"), tr("One per line. {textfile}: a UTF-8 file with the text. {text}: the text itself. {out}: the WAV file to write. {lang}, {speaker}: of the line"), form::kWide);
+            if (const char* problem = p.program.empty() ? nullptr : programProblem(p.program)) {
+                wrong = true;
+                ImGui::PushStyleColor(ImGuiCol_Text, mkkit::danger());
+                ImGui::TextWrapped("%s", tr(problem));
+                ImGui::PopStyleColor();
+            }
+            form::label(tr("Arguments"), tr("One per line. {textfile}: a UTF-8 file with the text. {text}: the text itself, which some programs take as an option when it begins with -. {out}: the WAV file to write. {lang}, {speaker}: of the line"), form::kWide);
             std::string all;
             for (const std::string& a : p.arguments) all += (&a != p.arguments.data() ? "\n" : "") + a;
             char arguments[4096];
@@ -272,7 +295,7 @@ void App::drawVoicePrograms() {
         }
     }
     ImGui::EndChild();
-    ImGui::BeginDisabled(m_userDir.empty());
+    ImGui::BeginDisabled(m_userDir.empty() || wrong);
     const bool yes = ImGui::Button(tr("OK"));
     ImGui::EndDisabled();
     ImGui::SameLine();

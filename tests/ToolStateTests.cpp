@@ -546,6 +546,10 @@ void testTimedText() {
     CHECK(timedText(timedText("A {1.5}")) == "A {1.5}"); // hidden from there on
     CHECK(spokenText(p) == "Stop there! I said {player} stop.");
     CHECK(plainText(escapedText("a\nb\\n")) == "a\nb\\n");
+    CHECK(storedText(" a \r\nb ") == "a \nb" && storedText("a\n") == "a\n");
+    CHECK(textKey("sub.door-1") && !textKey("1a") && !textKey("a/b") && !textKey(""));
+    const std::vector<TextPiece> todo = timedText("A {1.5} {todo}");
+    CHECK(todo.size() == 2 && todo[1].missing && !todo[1].hidden() && timedText(todo) == "A {1.5} {todo}" && spokenText(todo) == "A");
 }
 
 void testStringsFile() {
@@ -603,6 +607,73 @@ void testDialogueTable() {
     CHECK(!readTable("name\nx\n", table, notes, error) && !readTable("id\n\xFF\n", table, notes, error));
 }
 
+ImportPlan imported(EventFile& file, Texts& texts, const std::string& csv) {
+    Table table;
+    std::vector<TableNote> notes;
+    std::string error;
+    CHECK(readTable(csv, table, notes, error));
+    ImportPlan plan = planImport(file, texts, table);
+    applyImport(file, texts, plan);
+    return plan;
+}
+const EventDef& eventNamed(const EventFile& file, const std::string& name) {
+    static const EventDef none;
+    for (const EventDef& e : file.events)
+        if (e.name == name) return e;
+    CHECK(false);
+    return none;
+}
+
+// Two lines never share the key of a text
+void testDialogueKeys() {
+    EventFile file;
+    Texts texts;
+    imported(file, texts, "id,text.en\nguard.hi,One {1} Two {2} Three\nguard.hi.2,Other\n");
+    const EventDef& hi = eventNamed(file, "line.guard.hi");
+    CHECK(hi.cues.size() == 2 && hi.cues[0].key == "line.guard.hi.3" && hi.cues[1].key == "line.guard.hi.4");
+    CHECK(texts["en"]["line.guard.hi.2"] == "Other" && texts["en"]["line.guard.hi.3"] == "Two" && texts["en"]["line.guard.hi.4"] == "Three");
+    // The part was there first, and the line comes later
+    EventFile later;
+    Texts laterTexts;
+    imported(later, laterTexts, "id,text.en\na,One {1} Two\n");
+    imported(later, laterTexts, "id,text.en\na.2,Other\n");
+    CHECK(laterTexts["en"]["line.a.2"] == "Two" && eventNamed(later, "line.a.2").subtitle != "line.a.2");
+    CHECK(piecesOf(eventNamed(later, "line.a.2"), laterTexts, "en")[0].text == "Other");
+}
+
+// "guard" and "line.guard" are two lines, and a line without a clip stays without
+void testDialogueRoundTrip() {
+    EventFile file;
+    for (const char* name : {"guard", "line.guard"}) {
+        EventDef e;
+        e.name = name;
+        e.dialogue = "greet";
+        file.events.push_back(e);
+    }
+    Texts texts;
+    const std::vector<std::vector<std::string>> rows = tableOf(file, texts, {"en"});
+    CHECK(rows.size() == 3 && rows[1][0] == "guard" && rows[2][0] == "line.guard");
+    ImportPlan plan = imported(file, texts, csvText(rows));
+    CHECK(plan.changes.empty() && plan.notes.empty());
+    imported(file, texts, "id,text.en\nguard,A\nline.guard,B\n");
+    CHECK(piecesOf(file.events[0], texts, "en")[0].text == "A" && piecesOf(file.events[1], texts, "en")[0].text == "B");
+    CHECK(clipNames(file.events[0]).empty());
+    EventFile empty; // neither is there yet
+    Texts none;
+    imported(empty, none, "id,text.en\nguard,A\nline.guard,B\n");
+    CHECK(empty.events.size() == 2 && empty.events[0].name == "guard" && empty.events[1].name == "line.guard");
+
+    // A part that isn't translated stays one, also when another language changes
+    EventFile parts;
+    Texts said;
+    imported(parts, said, "id,text.en,text.ko\na,One {1} Two,Hana {1} {todo}\n");
+    const EventDef& a = parts.events[0];
+    CHECK(a.cues.size() == 1 && a.cues[0].language.empty() && a.cues[0].key == "line.a.2" && !said["ko"].contains("line.a.2"));
+    CHECK(tableOf(parts, said, {"ko"})[1].back() == "Hana {1} {todo}");
+    imported(parts, said, "id,text.en\na,Uno {1} Due\n");
+    CHECK(parts.events[0].cues.size() == 1 && parts.events[0].cues[0].key == "line.a.2" && said["en"]["line.a.2"] == "Due");
+}
+
 void testCandidates() {
     EventFile file;
     std::string error;
@@ -636,10 +707,26 @@ void testVoices() {
     CHECK((voiceLanguages(assets) == std::vector<std::string>{"en", "ko"}));
     CHECK(resolveVoice(assets, "voices/a.wav", "ko", "en").ends_with("en/a.wav") && resolveVoice(assets, "voices/b.wav", "en", "en").ends_with("ko/b.wav"));
     CHECK(resolveVoice(assets, "voices/c.wav", "ko", "en").empty());
-    CHECK(writePlaceholders(assets, {{"en/a.wav", hashOf("one")}}));
+    CHECK(writePlaceholders(assets, {{"en/a.wav", {hashOf("one")}}}));
     CHECK(recordingOf(assets, readPlaceholders(assets), "en/a.wav") == Recording::Placeholder);
     CHECK(writeWhole(assets / "voices" / "en" / "a.wav", "a real one")); // recorded over it
     CHECK(recordingOf(assets, readPlaceholders(assets), "en/a.wav") == Recording::Recorded && recordingOf(assets, {}, "en/b.wav") == Recording::Missing);
+    std::filesystem::create_directories(assets / "voices" / "en" / "c.wav", ec); // there, but nothing that can be read or replaced
+    CHECK(recordingOf(assets, {}, "en/c.wav") == Recording::Recorded);
+    CHECK(writeWhole(assets / "voices" / "en" / "c.wav" / "x", "x"));
+    const Placeholders before = readPlaceholders(assets);
+    CHECK(!putPlaceholder(assets, "en/c.wav", "new") && readPlaceholders(assets) == before && !std::filesystem::exists(assets / "voices" / "en" / "c.wav.new", ec));
+    CHECK(putPlaceholder(assets, "en/d.wav", "1") && putPlaceholder(assets, "en/d.wav", "2") && readPlaceholders(assets).at("en/d.wav") == std::set<std::string>{hashOf("2")});
+    CHECK(recordingOf(assets, readPlaceholders(assets), "en/d.wav") == Recording::Placeholder);
+    CHECK(!putPlaceholder(assets, "en/../../out.wav", "x") && !std::filesystem::exists(assets / "out.wav", ec));
+    CHECK(voiceTarget(assets, "/a.wav").empty() && voiceTarget(assets, "en/C:/a.wav").empty() && !voiceTarget(assets, "en/a.wav").empty());
+    EventFile file;
+    EventDef e;
+    e.name = "line.a";
+    e.clips.push_back({"voices/../../a.wav", {}});
+    e.clips.push_back({"voices/a.wav", {}});
+    file.events.push_back(e);
+    CHECK(voiceClips(file).size() == 1 && voiceClips(file)[0].clip == "voices/a.wav");
     std::filesystem::remove_all(assets, ec);
 }
 
@@ -652,6 +739,13 @@ void testVoiceProgram() {
     CHECK((command == std::vector<std::string>{"/usr/bin/speak", "--text=say {out}; rm", "a b.wav", "{other}", "{"}));
     const std::vector<VoiceProgram> again = readPrograms(writePrograms({p}));
     CHECK(again.size() == 1 && again[0].language == "en" && again[0].program == p.program && again[0].arguments == p.arguments);
+    const std::filesystem::path folder = std::filesystem::absolute(std::filesystem::temp_directory_path() / "mkaudio_program_test");
+    std::error_code ec;
+    CHECK(writeWhole(folder / "speak", "x") && writeWhole(folder / "speak.BAT", "x"));
+    CHECK(programProblem(utf8Text(folder / "speak")) == nullptr && programProblem("speak") == kProgramPath && programProblem("") == kProgramPath);
+    CHECK(programProblem(utf8Text(folder / "speak.BAT")) == kProgramBatch && programProblem(utf8Text(folder / "speak.bat. ")) == kProgramBatch);
+    CHECK(programProblem(utf8Text(folder / "other")) == kProgramFile && programProblem(utf8Text(folder)) == kProgramFile);
+    std::filesystem::remove_all(folder, ec);
 }
 
 } // namespace
@@ -681,6 +775,8 @@ void toolStateTests() {
     testTimedText();
     testStringsFile();
     testDialogueTable();
+    testDialogueKeys();
+    testDialogueRoundTrip();
     testCandidates();
     testVoices();
     testVoiceProgram();

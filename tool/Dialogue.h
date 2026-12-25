@@ -59,7 +59,10 @@ inline bool writeWhole(const std::filesystem::path& file, std::string_view text)
         if (!out) return false;
     }
     std::filesystem::rename(next, file, ec);
-    return !ec;
+    if (!ec) return true;
+    std::error_code gone;
+    std::filesystem::remove(next, gone);
+    return false;
 }
 
 // ---------------------------------------------------------------- Languages
@@ -134,6 +137,16 @@ inline std::string plainText(std::string_view text) {
 inline std::string_view trimmed(std::string_view s) {
     const size_t a = s.find_first_not_of(" \t\r"), b = s.find_last_not_of(" \t\r");
     return a == std::string_view::npos ? std::string_view() : s.substr(a, b + 1 - a);
+}
+// As it comes back from such a file: without spaces at its ends and without \r. Another form would look like a change by another program
+inline std::string storedText(std::string_view text) {
+    const std::string line = escapedText(text);
+    return plainText(trimmed(line));
+}
+// What the game takes as a key (module-loc)
+inline bool textKey(std::string_view s) {
+    const auto letter = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); };
+    return !s.empty() && letter(s[0]) && std::all_of(s.begin(), s.end(), [&](char c) { return letter(c) || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'; });
 }
 // The key of a line of such a file, empty: a comment or something else
 inline std::string_view keyOf(std::string_view line) {
@@ -237,10 +250,14 @@ inline std::string conditionsText(const std::vector<ConditionDef>& conditions) {
     return out;
 }
 
-// "Stop there! {2.4} I said stop.": from second 2.4 on it is the other text. Nothing behind a time: no subtitle from there on
+// "Stop there! {2.4} I said stop.": from second 2.4 on it is the other text. Nothing behind a time: no subtitle from there on. {todo}: there is one,
+// but not in this language yet
+inline constexpr std::string_view kTodo = "{todo}";
 struct TextPiece {
     float at = 0.0f;
     std::string text;
+    bool missing = false; // {todo}
+    bool hidden() const { return text.empty() && !missing; }
     bool operator==(const TextPiece&) const = default;
 };
 inline float milliseconds(float seconds) { return std::round(seconds * 1000.0f) / 1000.0f; }
@@ -252,14 +269,18 @@ inline std::string secondsText(float seconds) {
 inline std::vector<TextPiece> timedText(std::string_view cell) {
     std::vector<TextPiece> out(1);
     size_t begin = 0;
-    const auto close = [&](size_t end) { out.back().text = std::string(trimmed(cell.substr(begin, end - begin))); };
+    const auto close = [&](size_t end) {
+        const std::string_view text = trimmed(cell.substr(begin, end - begin));
+        out.back().missing = text == kTodo;
+        if (!out.back().missing) out.back().text = storedText(text);
+    };
     for (size_t at = cell.find('{'); at != std::string_view::npos; at = cell.find('{', at + 1)) {
         const size_t to = cell.find('}', at);
         if (to == std::string_view::npos) break;
         const std::string inner(cell.substr(at + 1, to - at - 1)); // {player} is a value of the game
         if (inner.empty() || inner.find_first_not_of("0123456789.") != std::string::npos || std::count(inner.begin(), inner.end(), '.') > 1 || inner == ".") continue;
         close(at);
-        out.push_back({milliseconds(std::strtof(inner.c_str(), nullptr)), {}});
+        out.push_back({milliseconds(std::strtof(inner.c_str(), nullptr)), {}, false});
         begin = to + 1;
     }
     close(cell.size());
@@ -269,7 +290,7 @@ inline std::string timedText(const std::vector<TextPiece>& pieces) {
     std::string out;
     for (size_t i = 0; i < pieces.size(); ++i) {
         if (i) out += (out.empty() ? "{" : " {") + secondsText(pieces[i].at) + "}";
-        if (!pieces[i].text.empty()) out += (out.empty() ? "" : " ") + pieces[i].text;
+        if (!pieces[i].hidden()) out += (out.empty() ? "" : " ") + (pieces[i].missing ? std::string(kTodo) : pieces[i].text);
     }
     return out;
 }
@@ -291,20 +312,55 @@ inline std::vector<int> cuesOf(const EventDef& e, const std::string& language) {
     return out;
 }
 inline std::vector<TextPiece> piecesOf(const EventDef& e, const Texts& texts, const std::string& language) {
-    const auto text = [&](const std::string& key) {
-        const std::string* t = key.empty() || key == "-" ? nullptr : textIn(texts, language, key);
-        return t ? *t : std::string();
+    const auto piece = [&](float at, const std::string& key) {
+        const bool shows = !key.empty() && key != "-";
+        const std::string* t = shows ? textIn(texts, language, key) : nullptr;
+        const std::string text = t ? *t : std::string();
+        return TextPiece{at, text, shows && text.empty()};
     };
-    std::vector<TextPiece> out{{0.0f, text(e.subtitle)}};
-    for (const int i : cuesOf(e, language)) out.push_back({milliseconds(e.cues[static_cast<size_t>(i)].seconds), text(e.cues[static_cast<size_t>(i)].key)});
+    std::vector<TextPiece> out{piece(0.0f, e.subtitle)};
+    for (const int i : cuesOf(e, language)) out.push_back(piece(milliseconds(e.cues[static_cast<size_t>(i)].seconds), e.cues[static_cast<size_t>(i)].key));
     return out;
 }
+
+// Which events say a key. The key of line.<id> belongs to that event even before it has a text: the third part of "guard" must not become the text
+// of a line "guard.3"
+using KeyOwners = std::map<std::string, std::set<std::string>>;
+inline void ownKeys(const EventDef& e, KeyOwners& out) {
+    if (e.name.rfind("line.", 0) == 0) out[e.name].insert(e.name);
+    if (!e.subtitle.empty() && e.subtitle != "-") out[e.subtitle].insert(e.name);
+    for (const Cue& c : e.cues)
+        if (c.key != "-") out[c.key].insert(e.name);
+}
+inline KeyOwners keyOwners(const EventFile& file) {
+    KeyOwners out;
+    for (const std::vector<EventDef>* list : {&file.events, &file.presets})
+        for (const EventDef& e : *list) ownKeys(e, out);
+    return out;
+}
+inline bool othersKey(const KeyOwners& owners, const std::string& key, const std::string& event) {
+    const auto at = owners.find(key);
+    return at != owners.end() && std::any_of(at->second.begin(), at->second.end(), [&](const std::string& o) { return o != event; });
+}
+// "line.guard.2" and so on: the first from n on that no other event has. n is its number then
+inline std::string partKey(const KeyOwners& owners, const std::string& base, const std::string& event, int& n) {
+    while (othersKey(owners, base + "." + std::to_string(n), event)) ++n;
+    return base + "." + std::to_string(n);
+}
 // Subtitle and cues of a line from what each language says. Cues are for all languages while their times are the same. The texts go into `texts`
-inline void setPieces(EventDef& e, const std::map<std::string, std::vector<TextPiece>>& says, Texts& texts) {
-    const std::string key = lineKey(e.name);
+// under keys that no other event has
+inline void setPieces(EventDef& e, const std::map<std::string, std::vector<TextPiece>>& says, Texts& texts, const KeyOwners& owners = {}) {
+    std::string key = lineKey(e.name);
+    for (int n = 2; othersKey(owners, key, e.name); ++n) key = lineKey(e.name) + "-" + std::to_string(n);
+    std::vector<std::string> keys{key}; // of the parts
+    for (const auto& [language, pieces] : says)
+        for (int n = 2; keys.size() < pieces.size(); ++n) {
+            if (keys.size() > 1) n = std::max(n, std::atoi(keys.back().c_str() + key.size() + 1) + 1);
+            keys.push_back(partKey(owners, key, e.name, n));
+        }
     const auto shape = [](const std::vector<TextPiece>& p) {
         std::vector<std::pair<float, bool>> out;
-        for (size_t i = 1; i < p.size(); ++i) out.emplace_back(p[i].at, p[i].text.empty());
+        for (size_t i = 1; i < p.size(); ++i) out.emplace_back(p[i].at, p[i].hidden());
         return out;
     };
     e.subtitle.clear();
@@ -312,17 +368,17 @@ inline void setPieces(EventDef& e, const std::map<std::string, std::vector<TextP
     bool same = true;
     for (const auto& [language, pieces] : says) {
         same = same && shape(pieces) == shape(says.begin()->second);
-        if (!pieces.front().text.empty()) e.subtitle = key;
+        if (!pieces.front().hidden()) e.subtitle = key;
     }
     bool first = true;
     for (const auto& [language, pieces] : says) {
         for (size_t i = 0; i < pieces.size(); ++i) {
-            const std::string of = i ? key + "." + std::to_string(i + 1) : key;
+            const std::string& of = keys[i];
             if (!pieces[i].text.empty()) texts[language][of] = pieces[i].text;
             if (!i || (same && !first)) continue;
             Cue c;
             c.seconds = pieces[i].at;
-            c.key = pieces[i].text.empty() ? "-" : of;
+            c.key = pieces[i].hidden() ? "-" : of;
             if (!same) c.language = language;
             e.cues.push_back(std::move(c));
         }
@@ -416,6 +472,12 @@ inline std::vector<std::string> clipNames(const EventDef& e) {
     return out;
 }
 
+// Where "guard" and "line.guard" are both lines, the second has its whole name in the table
+inline std::string tableId(const EventFile& file, const EventDef& e) {
+    const std::string id = lineId(e.name);
+    return id != e.name && std::any_of(file.events.begin(), file.events.end(), [&](const EventDef& o) { return o.name == id && isLine(o); }) ? e.name : id;
+}
+
 enum class LineEdit : uint8_t { New, Changed, Gone };
 struct LineChange {
     LineEdit kind = LineEdit::New;
@@ -438,15 +500,23 @@ struct ImportPlan {
 inline ImportPlan planImport(const EventFile& file, const Texts& texts, const Table& table) {
     ImportPlan plan;
     const EventDef plain;
-    std::set<std::string> seen; // events of the table
-    const auto eventOf = [&](const std::string& id) {
-        const EventDef* other = nullptr;
-        for (const EventDef& e : file.events) {
-            if (e.name == "line." + id) return &e;
-            if (e.name == id && isLine(e)) other = &e;
-        }
-        return other;
+    std::set<std::string> seen, ids; // events of the table, and its ids as they are written
+    for (const TableRow& row : table.rows)
+        if (const auto at = row.cells.find("id"); at != row.cells.end()) ids.insert(at->second);
+    const auto named = [&](const std::string& name) -> const EventDef* {
+        const auto at = std::find_if(file.events.begin(), file.events.end(), [&](const EventDef& e) { return e.name == name; });
+        return at == file.events.end() ? nullptr : &*at;
     };
+    // The event of an id: line.<id>. One of that very name when it is a line, or when line.<id> has a row of its own (tableId)
+    const auto eventName = [&](const std::string& id) {
+        if (id.rfind("line.", 0) == 0) return id;
+        const EventDef* plainOne = named(id);
+        const bool line = plainOne && isLine(*plainOne);
+        return ids.contains("line." + id) || line ? id : "line." + id;
+    };
+    KeyOwners owners = keyOwners(file);
+    for (const std::string& id : ids)
+        if (const std::string name = eventName(id); name.rfind("line.", 0) == 0) owners[name].insert(name); // what a row will say, for the parts of those before it
     std::set<std::string> languages;
     for (const auto& [language, keys] : texts) languages.insert(language);
     for (const std::string& column : table.columns)
@@ -457,16 +527,18 @@ inline ImportPlan planImport(const EventFile& file, const Texts& texts, const Ta
             const auto at = row.cells.find(name);
             return at == row.cells.end() ? nullptr : &at->second;
         };
-        const std::string id = lineId(*cell("id"));
-        if (!validName(id)) {
+        const std::string& written = *cell("id");
+        const std::string id = ids.contains(lineId(written)) ? written : lineId(written); // two of them: the whole name
+        if (!validName(id) || lineId(id).empty()) {
             plan.notes.push_back({kNoteBadId, "\"" + id + "\" (" + std::to_string(row.number) + ")"});
             continue;
         }
-        const EventDef* was = eventOf(id);
+        const std::string event = eventName(written);
+        const EventDef* was = named(event);
         LineChange c;
         c.kind = was ? LineEdit::Changed : LineEdit::New;
         c.id = id;
-        c.event = was ? was->name : "line." + id;
+        c.event = event;
         if (!seen.insert(c.event).second) {
             plan.notes.push_back({kNoteTwice, id + " (" + std::to_string(row.number) + ")"});
             continue;
@@ -524,7 +596,7 @@ inline ImportPlan planImport(const EventFile& file, const Texts& texts, const Ta
         const std::string* asked = cell("file");
         std::string clip = asked ? *asked : std::string();
         std::replace(clip.begin(), clip.end(), '\\', '/');
-        if (clip.empty() && clips.empty()) clip = std::string(kVoices) + (e.speaker.empty() ? std::string() : e.speaker + "/") + id + ".wav";
+        if (clip.empty() && !was) clip = std::string(kVoices) + (e.speaker.empty() ? std::string() : e.speaker + "/") + id + ".wav";
         if (!clip.empty() && (clips.size() != 1 || clips.front() != clip)) {
             if (clip.find_first_of(" \t\n:") != std::string::npos || clip.find("..") != std::string::npos || clip.front() == '/') {
                 note(kNoteFile, clip);
@@ -552,7 +624,10 @@ inline ImportPlan planImport(const EventFile& file, const Texts& texts, const Ta
             }
             if (!spokenText(now).empty()) says[language] = std::move(now);
         }
-        if (different) setPieces(e, says, c.texts);
+        if (different) {
+            setPieces(e, says, c.texts, owners);
+            ownKeys(e, owners);
+        }
         if (was && c.fields.empty()) plan.notes.insert(plan.notes.end(), c.notes.begin(), c.notes.end());
         else plan.changes.push_back(std::move(c));
     }
@@ -560,7 +635,7 @@ inline ImportPlan planImport(const EventFile& file, const Texts& texts, const Ta
         if (!isLine(e) || seen.contains(e.name)) continue;
         LineChange c;
         c.kind = LineEdit::Gone;
-        c.id = lineId(e.name), c.event = e.name;
+        c.id = tableId(file, e), c.event = e.name;
         c.take = false;
         plan.changes.push_back(std::move(c));
     }
@@ -591,7 +666,7 @@ inline std::vector<std::vector<std::string>> tableOf(const EventFile& file, cons
     for (const EventDef& e : file.events) {
         if (!isLine(e)) continue;
         const std::vector<std::string> clips = clipNames(e);
-        std::vector<std::string> row{lineId(e.name), e.dialogue, e.speaker, conditionsText(e.conditions), clips.size() == 1 ? clips.front() : std::string(), std::to_string(e.priority), e.base};
+        std::vector<std::string> row{tableId(file, e), e.dialogue, e.speaker, conditionsText(e.conditions), clips.size() == 1 ? clips.front() : std::string(), std::to_string(e.priority), e.base};
         for (const std::string& language : languages) {
             const std::vector<TextPiece> pieces = piecesOf(e, texts, language);
             row.push_back(spokenText(pieces).empty() ? std::string() : timedText(pieces));
@@ -603,6 +678,13 @@ inline std::vector<std::vector<std::string>> tableOf(const EventFile& file, cons
 
 // ---------------------------------------------------------------- Recordings
 
+// The file of a voice below assets/voices, empty: the name leads out of it. Names come from the events file of any project
+inline std::filesystem::path voiceTarget(const std::filesystem::path& assets, const std::string& file) {
+    const std::filesystem::path p = utf8Path(file);
+    if (file.empty() || p.has_root_path() || file.find("..") != std::string::npos || file.find(':') != std::string::npos) return {};
+    return assets / "voices" / p;
+}
+
 struct VoiceClip {
     std::string event, clip; // clip: voices/... as the event names it
 };
@@ -611,11 +693,12 @@ inline std::vector<VoiceClip> voiceClips(const EventFile& file) {
     std::set<std::string> seen;
     for (const EventDef& e : file.events)
         for (const std::string& clip : clipNames(e))
-            if (isVoice(clip) && seen.insert(clip).second) out.push_back({e.name, clip});
+            if (isVoice(clip) && !voiceTarget({}, clip.substr(kVoices.size())).empty() && seen.insert(clip).second) out.push_back({e.name, clip});
     return out;
 }
-// Text-to-speech files: assets/voices/placeholders.txt has the hash of each. One with other bytes is a real recording
-using Placeholders = std::map<std::string, std::string>; // "en/guard/hurt.wav" -> hash
+// Text-to-speech files: assets/voices/placeholders.txt has the hash of each. One with other bytes is a real recording. A file has two hashes while it
+// is replaced (putPlaceholder)
+using Placeholders = std::map<std::string, std::set<std::string>>; // "en/guard/hurt.wav" -> hashes
 inline constexpr const char* kPlaceholdersFile = "placeholders.txt";
 
 inline std::string hashOf(std::string_view bytes) { // FNV-1a, 64 bit
@@ -631,13 +714,14 @@ inline Placeholders readPlaceholders(const std::filesystem::path& assets) {
     if (!text) return out;
     eachLine(*text, [&](std::string_view, std::string_view line) {
         line = trimmed(line);
-        if (line.find(' ') == 16) out[std::string(trimmed(line.substr(16)))] = std::string(line.substr(0, 16));
+        if (line.find(' ') == 16) out[std::string(trimmed(line.substr(16)))].insert(std::string(line.substr(0, 16)));
     });
     return out;
 }
 inline bool writePlaceholders(const std::filesystem::path& assets, const Placeholders& all) {
     std::string text = "# Voices made by a text-to-speech program: hash and file. A file with other bytes is a recording. Written by MkAudio\n";
-    for (const auto& [file, hash] : all) text += hash + " " + file + "\n";
+    for (const auto& [file, hashes] : all)
+        for (const std::string& hash : hashes) text += hash + " " + file + "\n";
     return writeWhole(assets / "voices" / kPlaceholdersFile, text);
 }
 
@@ -645,9 +729,28 @@ enum class Recording : uint8_t { Missing, Placeholder, Recorded };
 // file: below voices/, with its language
 inline Recording recordingOf(const std::filesystem::path& assets, const Placeholders& all, const std::string& file) {
     const auto bytes = fileText(assets / "voices" / utf8Path(file));
-    if (!bytes) return Recording::Missing;
+    if (!bytes) { // one that is there but can't be read now (another program has it open) must not be written over
+        std::error_code ec;
+        return std::filesystem::symlink_status(assets / "voices" / utf8Path(file), ec).type() == std::filesystem::file_type::not_found ? Recording::Missing : Recording::Recorded;
+    }
     const auto at = all.find(file);
-    return at != all.end() && at->second == hashOf(*bytes) ? Recording::Placeholder : Recording::Recorded;
+    return at != all.end() && at->second.contains(hashOf(*bytes)) ? Recording::Placeholder : Recording::Recorded;
+}
+// The hash first: a voice that isn't on the list would count as a recording. The one before stays until the new file is there
+inline bool putPlaceholder(const std::filesystem::path& assets, const std::string& file, std::string_view bytes) {
+    const std::filesystem::path target = voiceTarget(assets, file);
+    if (target.empty()) return false;
+    const Placeholders before = readPlaceholders(assets);
+    Placeholders made = before;
+    made[file].insert(hashOf(bytes));
+    if (!writePlaceholders(assets, made)) return false;
+    if (!writeWhole(target, bytes)) {
+        writePlaceholders(assets, before);
+        return false;
+    }
+    made[file] = {hashOf(bytes)};
+    writePlaceholders(assets, made); // when this fails, the older hash is only one too many
+    return true;
 }
 // What the check has to know of the project's languages. texts: with those that aren't written yet
 inline void voiceOptions(const std::filesystem::path& assets, const Texts& texts, CheckOptions& out) {

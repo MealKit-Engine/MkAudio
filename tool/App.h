@@ -93,6 +93,8 @@ private:
     std::string panelTitle(const char* glyph, const char* name) const;
     // Project/file
     bool openProject(const std::string& dir);
+    void startAudio(const std::string& projectDir);
+    [[maybe_unused]] bool m_ears = false; // the headphones have their measured data
     std::string assetsDir() const;
     std::string eventsPath() const;
     std::string resolveClip(const std::string& name) const;
@@ -609,7 +611,11 @@ private:
     void tookFile(FileAsk what, const std::string& path);
     void drawImportDialog();
     std::vector<std::pair<FileAsk, std::string>> m_pendingFiles; // from another thread (m_pendingMutex)
+    void planAgain();
     std::optional<ImportPlan> m_import;
+    Table m_importTable; // that it is made from
+    std::vector<TableNote> m_importNotes;
+    std::string m_importState; // stateText() it is made for
     Texts m_diskTexts, m_texts, m_savedTexts, m_allTexts; // of the files; changed here; as last written; what is shown
     std::map<std::string, std::map<std::string, std::optional<std::string>>> m_textBase; // before the first change here
     std::vector<std::string> m_textsAsked;

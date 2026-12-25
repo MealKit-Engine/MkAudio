@@ -9,7 +9,8 @@
 //     "CHECK error|warning <event|music|...> <name>: ...", exit code 1 on an error (--strict: also on a warning)
 //   MkAudio --recordings --project <folder> [--language <code>]   lines without a voice: "RECORDINGS missing|placeholder <language> <file> <event>".
 //     Exit code 1 only when the project can't be read
-//   MkAudio --import-dialogue <file.csv> --project <folder>   a dialogue table into the events and assets/strings: "DIALOGUE new|changed|gone <event>"
+//   MkAudio --import-dialogue <file.csv> --project <folder>   a dialogue table into the events and assets/strings: "DIALOGUE new|changed|gone <event>".
+//     Exit code 0 also when rows or cells were left out: those are "DIALOGUE warning ...". 1 when nothing could be imported
 //   --language <code> also says which voices --golden, --render and --loudness use
 //   MkAudio --header <file> --project <folder>   the names of events, music and the rest as C++ constants (mkaudio/Names.h): "HEADER ok|written|FAIL <file>".
 //     With --check it isn't written: one that is missing or has other names is an error there
@@ -155,7 +156,11 @@ int runImport(const std::string& project, const std::string& csv) {
     const std::filesystem::path assets = pathOf(project) / "assets";
     const std::string events = utf8Of(assets / "sounds.events");
     mkaudio::EventFile file;
-    if (!mkaudio::loadEventFile(events, file)) return fail("cannot read " + events);
+    std::vector<mkaudio::ParseMessage> skipped;
+    const bool read = mkaudio::loadEventFile(events, file, &skipped);
+    for (const mkaudio::ParseMessage& m : skipped) std::printf("DIALOGUE error sounds.events:%u: %s\n", static_cast<unsigned>(m.line), m.text.c_str());
+    if (!read) return fail("cannot read " + events);
+    if (!skipped.empty()) return fail("nothing was written: these lines of sounds.events can't be read, and would be gone"); // saved without them
     const auto text = tool::fileText(pathOf(csv));
     if (!text) return fail("cannot read " + csv);
     tool::Table table;

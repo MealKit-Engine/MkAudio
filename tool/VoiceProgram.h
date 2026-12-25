@@ -2,9 +2,12 @@
 
 // Placeholder voices from a text-to-speech program the user has set up. Its settings are in the user's folder, never in a project: a project that
 // could name a program to run would let a downloaded one run code. It is started directly with a list of arguments, no shell sees the text.
+#include <algorithm>
+#include <filesystem>
 #include <map>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 struct SDL_Process;
@@ -38,6 +41,22 @@ inline std::string writePrograms(const std::vector<VoiceProgram>& programs) {
         for (const std::string& a : p.arguments) out += "argument " + a + "\n";
     }
     return out;
+}
+
+// Why it isn't started, nullptr: it can be (Recordings.cpp has the texts for the translation). A name without its folder could find a program in the
+// current folder, and .bat and .cmd go to cmd.exe, which reads the arguments once more: a text could run something there
+inline constexpr const char* kProgramPath = "it needs the whole path of the program";
+inline constexpr const char* kProgramFile = "there is no such file";
+inline constexpr const char* kProgramBatch = ".bat and .cmd files can't be used: choose the program itself";
+inline const char* programProblem(const std::string& program) {
+    const std::filesystem::path p(std::u8string(program.begin(), program.end()));
+    if (!p.is_absolute()) return kProgramPath;
+    std::string name = program;
+    while (!name.empty() && (name.back() == '.' || name.back() == ' ')) name.pop_back(); // Windows opens "a.bat. " as a.bat
+    std::transform(name.begin(), name.end(), name.begin(), [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c; });
+    if (name.ends_with(".bat") || name.ends_with(".cmd")) return kProgramBatch;
+    std::error_code ec;
+    return std::filesystem::is_regular_file(p, ec) ? nullptr : kProgramFile;
 }
 
 // The program and its arguments. Each {name} is replaced once, so a text with "{out}" in it stays what it is

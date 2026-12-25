@@ -1,4 +1,5 @@
 #include "VoiceProgram.h"
+#include "Strings.h"
 
 #include <SDL3/SDL.h>
 
@@ -10,6 +11,10 @@ bool VoiceRun::start(const std::vector<std::string>& command, std::string& error
     end(true);
     m_output.clear();
     m_exit = 0;
+    if (const char* problem = programProblem(command.empty() ? std::string() : command.front())) { // the settings can be older than what is on the disk
+        error = tr(problem);
+        return false;
+    }
     std::vector<const char*> args;
     for (const std::string& a : command) args.push_back(a.c_str());
     args.push_back(nullptr);
@@ -18,6 +23,10 @@ bool VoiceRun::start(const std::vector<std::string>& command, std::string& error
     SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER, SDL_PROCESS_STDIO_NULL);
     SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
     SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN, true);
+#ifdef SDL_PLATFORM_WINDOWS
+    // No console window for each line. SDL reports 0 as the exit code of such a program then: whether it worked is told by the file it wrote
+    SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);
+#endif
     m_process = SDL_CreateProcessWithProperties(props);
     if (!m_process) error = SDL_GetError();
     SDL_DestroyProperties(props);

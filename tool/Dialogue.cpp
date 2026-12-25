@@ -110,8 +110,10 @@ void App::rememberText(const std::string& language, const std::string& key) {
     m_textBase[language][key] = now ? std::optional(*now) : std::nullopt;
 }
 void App::setText(const std::string& language, const std::string& key, const std::string& text) {
+    const std::string stored = storedText(text);
+    if (const std::string* now = textIn(m_allTexts, language, key); now && *now == stored) return; // only a space at the end was typed
     rememberText(language, key);
-    m_texts[language][key] = text;
+    m_texts[language][key] = stored;
     foldTexts();
 }
 
@@ -308,17 +310,17 @@ void App::drawLine(EventDef& e) {
     // ---- Subtitles. The texts are those of the language that is heard
     setting(e, tr("String key"), tr("Of the subtitle, in assets/strings/<language>.txt"), &EventDef::subtitle);
     std::string key = e.subtitle;
-    if (textField("##subtitle", tr("e.g. sub.door"), key) && key.find_first_of(" \t#=") == std::string::npos) e.subtitle = key;
+    if (textField("##subtitle", tr("e.g. sub.door"), key) && (key.empty() || textKey(key))) e.subtitle = key;
     if (!m_languages.empty()) {
         form::label(tr("Preview language"), tr("Which recordings and texts are heard and shown here. The game has its own setting"));
         languageCombo();
     }
-    const auto textRow = [&](const char* id, const std::string& textKey) {
-        const std::string* now = textIn(m_allTexts, m_voiceLanguage, textKey);
+    const auto textRow = [&](const char* id, const std::string& ofKey) {
+        const std::string* now = textIn(m_allTexts, m_voiceLanguage, ofKey);
         std::string text = now ? escapedText(*now) : std::string();
         const bool changed = textField(id, trf("no text in %s", m_voiceLanguage.c_str()).c_str(), text);
         ImGui::SetItemTooltip("%s", tr("Written into assets/strings with Save. \\n is a new line"));
-        if (changed) setText(m_voiceLanguage, textKey, plainText(text));
+        if (changed) setText(m_voiceLanguage, ofKey, plainText(text));
     };
     if (!m_voiceLanguage.empty() && !e.subtitle.empty()) {
         form::label(tr("Text"), nullptr, form::kWide);
@@ -382,8 +384,9 @@ void App::drawLine(EventDef& e) {
 
 std::string App::freeCueKey(const EventDef& e) const {
     const std::string base = e.subtitle.empty() ? lineKey(e.name) : e.subtitle;
+    const KeyOwners owners = keyOwners(m_file);
     for (int n = 2;; ++n) {
-        const std::string key = base + "." + std::to_string(n);
+        const std::string key = partKey(owners, base, e.name, n);
         if (std::none_of(e.cues.begin(), e.cues.end(), [&](const Cue& c) { return c.key == key; })) return key;
     }
 }
@@ -624,10 +627,14 @@ void App::tookFile(FileAsk what, const std::string& path) {
             notify(trf("Nothing was imported: %s", tr(error.c_str())), true);
             return;
         }
-        ImportPlan plan = planImport(m_file, m_allTexts, table);
-        plan.notes.insert(plan.notes.begin(), notes.begin(), notes.end());
-        if (plan.changes.empty() && plan.notes.empty()) notify(tr("The table has nothing new"));
-        else m_import = std::move(plan);
+        m_importTable = std::move(table);
+        m_importNotes = std::move(notes);
+        m_import.reset();
+        planAgain();
+        if (m_import->changes.empty() && m_import->notes.empty()) {
+            notify(tr("The table has nothing new"));
+            m_import.reset();
+        }
         return;
     }
     const std::vector<std::vector<std::string>> rows = what == FileAsk::ExportTable ? tableOf(m_file, m_allTexts, m_languages) : missingTable();
@@ -635,6 +642,18 @@ void App::tookFile(FileAsk what, const std::string& path) {
     if (!target.has_extension()) target += ".csv";
     if (writeWhole(target, csvText(rows))) notify(trf("Wrote %d row(s) to %s", static_cast<int>(rows.size()) - 1, utf8Of(target).c_str()));
     else notify(trf("Cannot write %s", utf8Of(target).c_str()), true);
+}
+
+// What the open table changes in the events as they are now. Ticks stay
+void App::planAgain() {
+    ImportPlan plan = planImport(m_file, m_allTexts, m_importTable);
+    plan.notes.insert(plan.notes.begin(), m_importNotes.begin(), m_importNotes.end());
+    if (m_import)
+        for (LineChange& c : plan.changes)
+            for (const LineChange& old : m_import->changes)
+                if (old.event == c.event && old.kind == c.kind) c.take = old.take;
+    m_import = std::move(plan);
+    m_importState = stateText();
 }
 
 // New, changed and gone lines, before anything is changed
@@ -704,6 +723,11 @@ void App::drawImportDialog() {
     if (yes || no) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
     if (!yes && !no) return;
+    if (yes && stateText() != m_importState) { // the plan holds whole events: older ones would go over newer
+        planAgain();
+        m_notices.warn(tr("The project changed meanwhile: look at the list again"));
+        return;
+    }
     const ImportPlan done = std::move(plan);
     m_import.reset();
     if (!yes) return;

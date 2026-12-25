@@ -1188,7 +1188,7 @@ constexpr mkkit::Translation kKorean[] = {
     {"Program", "프로그램"},
     {"The whole path of its file", "프로그램 파일의 전체 경로예요"},
     {"Arguments", "인수"},
-    {"One per line. {textfile}: a UTF-8 file with the text. {text}: the text itself. {out}: the WAV file to write. {lang}, {speaker}: of the line", "한 줄에 하나씩 써요. {textfile}: 글이 든 UTF-8 파일. {text}: 글 자체. {out}: 쓸 WAV 파일. {lang}, {speaker}: 대사의 언어와 말하는 사람"},
+    {"One per line. {textfile}: a UTF-8 file with the text. {text}: the text itself, which some programs take as an option when it begins with -. {out}: the WAV file to write. {lang}, {speaker}: of the line", "한 줄에 하나씩 써요. {textfile}: 글이 든 UTF-8 파일. {text}: 글 자체인데, -로 시작하면 옵션으로 읽는 프로그램도 있어요. {out}: 쓸 WAV 파일. {lang}, {speaker}: 대사의 언어와 말하는 사람"},
     {"OK", "확인"},
     {"Clips named voices/... are looked for in the folder of each language: voices/guard/hurt.wav is assets/voices/en/guard/hurt.wav.", "voices/...라는 클립은 언어마다의 폴더에서 찾아요. voices/guard/hurt.wav는 assets/voices/en/guard/hurt.wav예요."},
     {"All lines", "모든 대사"},
@@ -1217,6 +1217,11 @@ constexpr mkkit::Translation kKorean[] = {
     {"later subtitles are out of order, or past the end of the clip: %s", "이어지는 자막의 순서가 틀렸거나 클립 끝을 넘어요: %s"},
     {"no text for a subtitle in a language: %s", "자막의 글이 없는 언어가 있어요: %s"},
     {"no line fits", "맞는 대사가 없어요"},
+    {"it needs the whole path of the program", "프로그램의 전체 경로가 필요해요"},
+    {"there is no such file", "그런 파일이 없어요"},
+    {".bat and .cmd files can't be used: choose the program itself", ".bat과 .cmd 파일은 쓸 수 없어요. 프로그램 자체를 고르세요"},
+    {"%s can't be read as a sound", "%s 파일을 소리로 읽을 수 없어요"},
+    {"The project changed meanwhile: look at the list again", "그사이 프로젝트가 바뀌었어요. 목록을 다시 확인하세요"},
 };
 
 } // namespace

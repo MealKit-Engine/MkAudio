@@ -79,30 +79,45 @@ void drawWave(ImDrawList& draw, ImVec2 min, ImVec2 max, const std::vector<float>
 
 // ---------------------------------------------------------------- Start/end
 
-bool App::init(const std::string& projectDir, const std::string& userDir) {
-    m_userDir = userDir;
-    buildCommands(userDir);
+#ifdef MKAUDIO_TOOL_STEAM
+// The measured ears of the headphones: of the project, else beside the program
+static std::vector<std::filesystem::path> earFiles(const std::string& projectDir) {
+    const char* base = SDL_GetBasePath();
+    std::vector<std::filesystem::path> out;
+    if (!projectDir.empty()) out.push_back(pathOf(projectDir) / "assets" / "hrtf" / "cipic_124.sofa");
+    if (base) out.push_back(pathOf(base) / "hrtf" / "cipic_124.sofa");
+    return out;
+}
+#endif
+
+void App::startAudio(const std::string& projectDir) {
     Desc d;
     d.streamFromMemory = true; // another program may render over a file while it plays
     d.log = [this](LogLevel, const std::string& text) {
         std::lock_guard<std::mutex> lock(m_pendingMutex); // waveforms are read on another thread
         m_audioLog.push_back(text);
     };
-    mkkit::loadLanguage();
-    if (!languageOverride.empty()) setLanguage(languageOverride);
 #ifdef MKAUDIO_TOOL_STEAM
-    // The measured ears: of the project, else beside the program. Without them there are no directions for headphones
-    const char* base = SDL_GetBasePath();
-    for (const std::filesystem::path& folder : {pathOf(projectDir) / "assets", pathOf(base ? base : "")}) {
-        std::ifstream in(folder / "hrtf" / "cipic_124.sofa", std::ios::binary);
+    // Without them there are no directions for headphones
+    for (const std::filesystem::path& file : earFiles(projectDir)) {
+        std::ifstream in(file, std::ios::binary);
         if (!in || d.spatializer) continue;
         d.spatializer = steamSpatializer(std::vector<uint8_t>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()));
     }
+    m_ears = d.spatializer != nullptr;
 #endif
     m_audio = m_mixer.init(d);
     if (!m_audio) notify(tr("No audio output device: preview is off"), true);
     m_canHeadphones = m_audio && m_mixer.setHeadphones(true); // whether it can: it stays off until asked for
     if (m_canHeadphones) m_mixer.setHeadphones(false);
+}
+
+bool App::init(const std::string& projectDir, const std::string& userDir) {
+    m_userDir = userDir;
+    buildCommands(userDir);
+    mkkit::loadLanguage();
+    if (!languageOverride.empty()) setLanguage(languageOverride);
+    startAudio(projectDir);
     m_remember = !userDir.empty();
     m_icons.setRenderer(renderer);
     m_picker.icon = [this](const mkcontract::ProjectInfo& p) { return m_icons.get(p); };
@@ -170,6 +185,22 @@ bool App::openProject(const std::string& dir) {
     }
     m_mixer.stopAll();
     m_mixer.stopMusic(0.1f);
+#ifdef MKAUDIO_TOOL_STEAM
+    if (const std::vector<std::filesystem::path> files = earFiles(dir); m_audio && !m_ears && std::any_of(files.begin(), files.end(), [](const auto& f) { std::error_code no; return std::filesystem::exists(f, no); })) {
+        // The mixer takes them only when it starts. Two workers read through it
+        if (m_waveJob.valid()) m_waveJob.wait();
+        if (m_fineJob.valid()) m_fineJob.wait();
+        stopCallbacks();
+        m_mixer.shutdown();
+        startAudio(dir);
+        m_headphones = false;
+        m_appliedText.clear();
+        m_spectrumOf.clear();
+        m_heard = {};
+        m_heardRows.clear();
+        if (m_audio) m_mixer.setReverb(m_reverb, 0.0f);
+    }
+#endif
     m_sound = m_music = {};
     m_musicTry = {};
     m_wall.clear();
@@ -315,6 +346,7 @@ bool App::load(bool say) {
     if (m_selected < 0 && !m_file.events.empty()) m_selected = 0;
     if (m_musicSelected < 0 && !m_file.music.empty()) m_musicSelected = 0;
     applyToMixer();
+    if (m_import) planAgain();
     return true;
 }
 
