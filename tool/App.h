@@ -1,10 +1,12 @@
 #pragma once
 
+#include "Dialogue.h"
 #include "LiveDrops.h"
 #include "LivePreview.h"
 #include "Mixing.h"
 #include "Soundboard.h"
 #include "ToolState.h"
+#include "VoiceProgram.h"
 #include "WaveEditor.h"
 
 #include "mkaudio/Check.h"
@@ -74,6 +76,8 @@ public:
     // Project passed from another thread (folder picker dialog)
     void setPendingProject(const std::string& dir);
     void select(const std::string& event); // selects the event with this name (command line --select)
+    enum class FileAsk : uint8_t { ImportTable, ExportTable, ExportMissing };
+    void answerFile(FileAsk what, const std::string& path); // of a file dialog, from another thread
     void* window = nullptr; // SDL_Window* (dialog parent)
     SDL_Renderer* renderer = nullptr;
     bool iconFont = false;  // the icon font merged into the UI font (mkkit/Fonts.h)
@@ -94,7 +98,7 @@ private:
     std::string resolveClip(const std::string& name) const;
     void scanClips();
     bool load(bool say = false); // say: a notice when it went well
-    bool save();
+    bool save(bool overTexts = false); // overTexts: also texts that another program changed
     void importTable();
     void checkExternalChange();
     void applyToMixer();
@@ -270,7 +274,7 @@ private:
     };
     std::vector<Fine> m_fines;
     std::map<std::string, WaveView> m_waveViews;
-    enum class DropPlace : uint8_t { List, Event, Music };
+    enum class DropPlace : uint8_t { List, Event, Music, Voices };
     struct Drop {
         std::vector<std::string> files;
         uintmax_t bytes = 0;
@@ -583,6 +587,83 @@ private:
     std::string m_wallSent;   // its values as the mixer has them
     bool m_headphones = false, m_canHeadphones = false;
     std::vector<std::string> m_surfaces; // what objects in the scenes are made of (Space.h), read with each check
+    // Dialogue (Dialogue.cpp). Texts of assets/strings that aren't written yet are m_texts, and part of the undo steps
+    void refreshVoices();
+    void setVoiceLanguage(const std::string& language);
+    void languageCombo();
+    void foldTexts();
+    void rememberText(const std::string& language, const std::string& key);
+    void setText(const std::string& language, const std::string& key, const std::string& text);
+    std::string stateText() const; // the events and those texts: an undo step
+    std::vector<std::string> textFiles() const; // languages whose file Save would write
+    bool saveTexts(bool write);
+    void drawTextsDialog();
+    void drawLine(EventDef& e);
+    void addCue(EventDef& e, float seconds) const;
+    std::string freeCueKey(const EventDef& e) const;
+    std::vector<ParamDef> lineParams(const std::string& dialogue) const;
+    bool postToGames(const char* route, const std::string& body);
+    void sayDialogue(bool inGame);
+    void drawDialogue();
+    void askFile(FileAsk what);
+    void tookFile(FileAsk what, const std::string& path);
+    void drawImportDialog();
+    std::vector<std::pair<FileAsk, std::string>> m_pendingFiles; // from another thread (m_pendingMutex)
+    std::optional<ImportPlan> m_import;
+    Texts m_diskTexts, m_texts, m_savedTexts, m_allTexts; // of the files; changed here; as last written; what is shown
+    std::map<std::string, std::map<std::string, std::optional<std::string>>> m_textBase; // before the first change here
+    std::vector<std::string> m_textsAsked;
+    std::vector<std::string> m_languages, m_voiceLanguages; // of texts and voices; of voices
+    std::string m_voiceLanguage, m_voiceFallback;
+    double m_voicesRead = 0.0;
+    bool m_voicesShown = false; // something on the screen is about them
+    std::string m_ifFor, m_ifText, m_ifParsed, m_ifError; // the condition that is typed
+    bool m_ifHeld = false;
+    std::string m_sayDialogue, m_saySpeaker;
+    Given m_sayGiven;
+    // Recordings and placeholder voices (Recordings.cpp). Files are named below assets/voices, with the language
+    struct VoiceFile {
+        std::filesystem::file_time_type time{};
+        uintmax_t size = 0;
+        std::string hash;
+        double seconds = 0.0;
+        bool ok = false;
+    };
+    struct VoiceScan {
+        std::string assets; // the project it is about
+        std::map<std::string, VoiceFile> files;
+        Placeholders placeholders;
+    };
+    struct VoiceTask {
+        std::string file, language, speaker, text;
+    };
+    const std::vector<std::string>& recordedLanguages() const;
+    void updateRecordings();
+    Recording recordingNow(const std::string& file) const;
+    Recording recordingOnDisk(const std::string& file) const;
+    std::vector<std::vector<std::string>> missingTable() const;
+    void voiceWritten(const std::string& file);
+    void putRecording(const std::string& file, const std::string& from);
+    void drawRecordings();
+    void loadVoicePrograms();
+    const VoiceProgram* voiceProgram(const std::string& language) const;
+    void queueVoice(const VoiceTask& task);
+    void queueMissingVoices();
+    void stopVoices();
+    void updateVoices();
+    void drawVoicePrograms();
+    VoiceScan m_voiceScan;
+    std::future<VoiceScan> m_voiceJob;
+    double m_scanNext = 0.0;
+    bool m_scanAsked = false, m_recordingsShown = false, m_programsAsked = false;
+    std::string m_voiceCell; // under the mouse, for a dropped file
+    char m_voiceFilter[64] = {}, m_newLanguage[16] = {};
+    int m_voiceShow = 0, m_voicesMade = 0;
+    std::vector<VoiceProgram> m_voicePrograms;
+    std::optional<std::vector<VoiceProgram>> m_programEdit;
+    std::deque<VoiceTask> m_voiceQueue; // the first one runs
+    std::unique_ptr<VoiceRun> m_voiceRun;
+    std::string m_voiceOut, m_voiceText; // files the program writes and reads
     ImVec2 m_topAt{0.0f, 0.0f};                   // in the middle of the view
     float m_topScale = 0.0f;                      // pixels of a meter, 0: all of it fits
     int m_topPick = -1, m_topDrag = -4;

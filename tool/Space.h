@@ -27,12 +27,14 @@ inline bool hasCone(const EventDef& e) { return e.coneInner < 360.0f; }
 inline float coneOutside(const EventDef& e, float degrees) {
     if (!hasCone(e)) return 0.0f;
     const float inner = e.coneInner * 0.5f, outer = std::max(e.coneOuter, e.coneInner) * 0.5f;
-    if (outer <= inner) return degrees > inner ? 1.0f : 0.0f;
+    if (outer <= inner) return std::fabs(degrees) > inner ? 1.0f : 0.0f;
     return std::clamp((std::fabs(degrees) - inner) / (outer - inner), 0.0f, 1.0f);
 }
-// Whole degrees, and the outer angle never inside the inner one: the one that moves takes the other along
+// Whole degrees, and the outer angle never inside the inner one: the one that moves takes the other along. An inner angle of 360 is no cone at all,
+// so a drag stops before it
+inline constexpr float kWidestCone = 359.0f;
 inline void setConeAngle(EventDef& e, bool outer, float degrees) {
-    const float v = std::clamp(std::round(degrees), 0.0f, 360.0f);
+    const float v = std::clamp(std::round(degrees), 0.0f, outer ? 360.0f : kWidestCone);
     if (outer) e.coneOuter = v, e.coneInner = std::min(e.coneInner, v);
     else e.coneInner = v, e.coneOuter = std::max(e.coneOuter, v);
 }
@@ -101,13 +103,14 @@ inline void surfacesIn(std::istream& scene, std::vector<std::string>& names) {
         if (!name.empty() && std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
     }
 }
-// Of all scenes under a folder, sorted
+// Of all scenes and prefabs under a folder, sorted
 inline std::vector<std::string> sceneSurfaces(const std::filesystem::path& assets) {
     std::vector<std::string> names;
     std::error_code ec;
     for (auto it = std::filesystem::recursive_directory_iterator(assets, ec); !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
         std::error_code is;
-        if (it->path().extension() != ".scene" || !it->is_regular_file(is)) continue;
+        const std::filesystem::path kind = it->path().extension();
+        if ((kind != ".scene" && kind != ".prefab") || !it->is_regular_file(is)) continue;
         std::ifstream in(it->path(), std::ios::binary);
         surfacesIn(in, names);
     }

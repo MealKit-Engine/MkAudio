@@ -1,12 +1,14 @@
 // What the tool keeps by the name of an event, through undo, redo and a reload (tool/ToolState.h), its edits of effects and snapshots (tool/Mixing.h), markers (tool/Markers.h), music (tool/MusicEdit.h), space (tool/Space.h), and its files in the user's folder (tool/UserStore.h)
 #include "TestKit.h"
 
+#include "../tool/Dialogue.h"
 #include "../tool/Markers.h"
 #include "../tool/Mixing.h"
 #include "../tool/MusicEdit.h"
 #include "../tool/Space.h"
 #include "../tool/ToolState.h"
 #include "../tool/UserStore.h"
+#include "../tool/VoiceProgram.h"
 
 #include <chrono>
 #include <cmath>
@@ -388,8 +390,13 @@ void testMusicSections() {
     useSections(once);
     CHECK(once.sections.size() == 1 && once.jumps.empty()); // it ends, as before
 
-    // The second half is where the section ends now, so its jump goes there
-    CHECK(splitSection(d, 24.0, 40.0) == "section" && d.sections.size() == 3 && d.jumps[0].from == "section" && d.jumps[0].to == "main");
+    // The second half is where the section ends now, so its jump at the end goes there. One at a bar can come in both halves
+    JumpDef early;
+    early.from = "main", early.to = "intro", early.at = "bar";
+    d.jumps.push_back(early);
+    CHECK(splitSection(d, 24.0, 40.0) == "section" && d.sections.size() == 3 && d.jumps.size() == 3);
+    CHECK(d.jumps[0].at == "end" && d.jumps[0].from == "section" && d.jumps[0].to == "main");
+    CHECK(d.jumps[1].at == "bar" && d.jumps[1].from == "main" && d.jumps[2].at == "bar" && d.jumps[2].from == "section" && d.jumps[2].to == "intro");
     CHECK(near(sectionEnd(d, 1, 40.0), 24.0) && splitSection(d, 24.0, 40.0).empty());
 
     // Borders of sections that touch move together, and no section disappears
@@ -474,6 +481,16 @@ void testMusicStems() {
     CHECK(conditionText(newCondition(p)) == "threat = calm");
     p.states.clear();
     CHECK(conditionText(newCondition(p)) == "threat >= 0.5");
+
+    // Without its parameter a jump keeps the condition: else the music would leave at the next bar
+    MusicDef lost;
+    CurveDef turns;
+    turns.from = "threat", turns.target = "bass.volume";
+    JumpDef j;
+    j.from = "main", j.to = "boss", j.conditions = {newCondition(p)};
+    lost.params = {p}, lost.curves = {turns}, lost.jumps = {j};
+    renameMusicParam(lost, "threat", {});
+    CHECK(lost.curves.empty() && lost.jumps.size() == 1 && lost.jumps[0].conditions.size() == 1 && lost.jumps[0].conditions[0].param == "threat");
 }
 
 void testCone() {
@@ -483,9 +500,11 @@ void testCone() {
     setConeAngle(e, true, 180.0f);
     CHECK(coneOutside(e, 45.0f) == 0.0f && coneOutside(e, 67.5f) == 0.5f && coneOutside(e, -67.5f) == 0.5f && coneOutside(e, 90.0f) == 1.0f);
     setConeAngle(e, true, 40.4f); // takes the inner one along
-    CHECK(e.coneOuter == 40.0f && e.coneInner == 40.0f && coneOutside(e, 20.0f) == 0.0f && coneOutside(e, 21.0f) == 1.0f);
+    CHECK(e.coneOuter == 40.0f && e.coneInner == 40.0f && coneOutside(e, 20.0f) == 0.0f && coneOutside(e, 21.0f) == 1.0f && coneOutside(e, -21.0f) == 1.0f && coneOutside(e, -20.0f) == 0.0f);
     setConeAngle(e, false, 500.0f);
-    CHECK(e.coneInner == 360.0f && e.coneOuter == 360.0f);
+    CHECK(e.coneInner == kWidestCone && e.coneOuter == kWidestCone && hasCone(e)); // still a cone: only its checkbox takes it away
+    setConeAngle(e, true, 360.0f);
+    CHECK(e.coneOuter == 360.0f);
 }
 
 void testDistanceCurves() {
@@ -508,6 +527,131 @@ void testWalls() {
     std::vector<std::string> names;
     surfacesIn(scene, names);
     CHECK((names == std::vector<std::string>{"wood", "thick glass"}));
+
+    const std::filesystem::path assets = std::filesystem::temp_directory_path() / "mkaudio_surfaces_test";
+    std::error_code ec;
+    std::filesystem::remove_all(assets, ec);
+    std::filesystem::create_directories(assets / "prefabs", ec);
+    std::ofstream(assets / "a.scene") << "entity wall\n  field surface wood\n";
+    std::ofstream(assets / "prefabs" / "crate.prefab") << "entity crate\n  field surface metal\n";
+    std::ofstream(assets / "notes.txt") << "field surface paper\n";
+    CHECK((sceneSurfaces(assets) == std::vector<std::string>{"metal", "wood"}));
+    std::filesystem::remove_all(assets, ec);
+}
+
+void testTimedText() {
+    const std::vector<TextPiece> p = timedText("Stop there! {2.4} I said {player} stop.");
+    CHECK(p.size() == 2 && p[0].text == "Stop there!" && p[1].at == 2.4f && p[1].text == "I said {player} stop.");
+    CHECK(timedText(p) == "Stop there! {2.4} I said {player} stop.");
+    CHECK(timedText(timedText("A {1.5}")) == "A {1.5}"); // hidden from there on
+    CHECK(spokenText(p) == "Stop there! I said {player} stop.");
+    CHECK(plainText(escapedText("a\nb\\n")) == "a\nb\\n");
+}
+
+void testStringsFile() {
+    const std::string file = "@format strings 1\n# menu\nmenu.play = Play\nline.a = Old\nmenu.quit = Quit\n";
+    CHECK(readTexts(file).at("line.a") == "Old");
+    const std::string next = withTexts(file, {{"line.a", "New"}, {"line.b", "B"}});
+    CHECK(next == "@format strings 1\n# menu\nmenu.play = Play\nline.a = New\nline.b = B\nmenu.quit = Quit\n");
+    CHECK(withTexts(next, {{"line.b", std::nullopt}, {"line.a", "Old"}}) == file);
+    CHECK(withTexts(file, {}) == file);
+    CHECK(withTexts("a = 1\r\n", {{"line.x", "X"}}) == "a = 1\r\nline.x = X\r\n");
+    CHECK(withTexts("", {{"line.x", "X"}}) == "@format strings 1\n\nline.x = X\n");
+    Texts texts;
+    texts["ko"]["line.a"] = "one\ntwo";
+    CHECK(readNote("event x\n" + noteOf(texts)) == texts);
+}
+
+void testDialogueTable() {
+    EventFile file;
+    EventDef other;
+    other.name = "door";
+    other.clips.push_back({"sounds/door.wav", {}});
+    file.events.push_back(other);
+    Texts texts;
+    const std::string csv = "id,dialogue,speaker,if,text.en,text.ko\n"
+                            "guard.hurt,greet,guard,health < 0.3,Stop! {2.4} I said stop.,Meom {2.4} stop\n"
+                            "guard.hi,greet,guard,,Hello,\n"
+                            "guard.hi,greet,guard,,Again,\n"
+                            "bad id,,,,x,\n";
+    Table table;
+    std::vector<TableNote> notes;
+    std::string error;
+    CHECK(readTable(csv, table, notes, error) && notes.empty());
+    ImportPlan plan = planImport(file, texts, table);
+    CHECK(plan.changes.size() == 2 && plan.notes.size() == 2 && plan.changes[0].kind == LineEdit::New);
+    applyImport(file, texts, plan);
+    CHECK(file.events.size() == 3 && file.events[1].name == "line.guard.hurt" && file.events[1].bus == "voice");
+    const EventDef& hurt = file.events[1];
+    CHECK(clipNames(hurt) == std::vector<std::string>{"voices/guard/guard.hurt.wav"});
+    CHECK(hurt.conditions.size() == 1 && hurt.subtitle == "line.guard.hurt");
+    CHECK(hurt.cues.size() == 1 && hurt.cues[0].language.empty() && hurt.cues[0].key == "line.guard.hurt.2");
+    CHECK(texts["en"]["line.guard.hurt.2"] == "I said stop." && !texts["ko"].contains("line.guard.hi"));
+
+    // A writer's round trip changes nothing
+    const std::string out = csvText(tableOf(file, texts, {"en", "ko"}));
+    CHECK(readTable(out, table, notes, error));
+    CHECK(planImport(file, texts, table).changes.empty() && planImport(file, texts, table).notes.empty());
+
+    // Other times in one language: each has its own. A line that is gone waits for its tick
+    CHECK(readTable("id;text.ko\nguard.hurt;Meom {3} stop\n", table, notes, error));
+    plan = planImport(file, texts, table);
+    CHECK(plan.changes.size() == 2 && plan.changes[1].kind == LineEdit::Gone && !plan.changes[1].take);
+    applyImport(file, texts, plan);
+    CHECK(file.events.size() == 3 && file.events[1].cues.size() == 2 && !file.events[1].cues[0].language.empty());
+    CHECK(piecesOf(file.events[1], texts, "ko")[1].at == 3.0f && piecesOf(file.events[1], texts, "en")[1].at == 2.4f);
+    CHECK(!readTable("name\nx\n", table, notes, error) && !readTable("id\n\xFF\n", table, notes, error));
+}
+
+void testCandidates() {
+    EventFile file;
+    std::string error;
+    const auto line = [&](const char* name, const char* speaker, const char* ifs) {
+        EventDef e;
+        e.name = name;
+        e.dialogue = "greet";
+        e.speaker = speaker;
+        if (*ifs) CHECK(parseConditions(ifs, e.conditions, error));
+        file.events.push_back(e);
+    };
+    line("any", "", "");
+    line("guard", "guard", "");
+    line("hurt", "guard", "health < 0.3");
+    line("fight", "", "situation = combat");
+    std::vector<Candidate> c = candidatesOf(file, "greet", "guard", {{"health", "0.2"}});
+    CHECK(c.size() == 4 && c[2].best && !c[1].best && c[1].fits && !c[3].fits); // nobody gave the situation
+    c = candidatesOf(file, "greet", "bandit", {{"situation", "combat"}});
+    CHECK(c[3].best && !c[1].fits && c[0].fits && !c[0].best);
+    c = candidatesOf(file, "greet", "", {}, [](const std::string& name) { return name == "health" ? std::optional<float>(0.1f) : std::nullopt; });
+    CHECK(c[2].best);
+}
+
+void testVoices() {
+    CHECK(languageName("en") && languageName("pt-BR") && !languageName("guard") && !languageName("en-") && !languageName("EN"));
+    CHECK(withoutLanguage("voices/en/guard/a.wav") == "voices/guard/a.wav" && withoutLanguage("voices/guard/a.wav") == "voices/guard/a.wav" && withoutLanguage("sounds/en/a.wav") == "sounds/en/a.wav");
+    const std::filesystem::path assets = std::filesystem::temp_directory_path() / "mkaudio_voices_test";
+    std::error_code ec;
+    std::filesystem::remove_all(assets, ec);
+    CHECK(writeWhole(assets / "voices" / "en" / "a.wav", "one") && writeWhole(assets / "voices" / "ko" / "b.wav", "two"));
+    CHECK((voiceLanguages(assets) == std::vector<std::string>{"en", "ko"}));
+    CHECK(resolveVoice(assets, "voices/a.wav", "ko", "en").ends_with("en/a.wav") && resolveVoice(assets, "voices/b.wav", "en", "en").ends_with("ko/b.wav"));
+    CHECK(resolveVoice(assets, "voices/c.wav", "ko", "en").empty());
+    CHECK(writePlaceholders(assets, {{"en/a.wav", hashOf("one")}}));
+    CHECK(recordingOf(assets, readPlaceholders(assets), "en/a.wav") == Recording::Placeholder);
+    CHECK(writeWhole(assets / "voices" / "en" / "a.wav", "a real one")); // recorded over it
+    CHECK(recordingOf(assets, readPlaceholders(assets), "en/a.wav") == Recording::Recorded && recordingOf(assets, {}, "en/b.wav") == Recording::Missing);
+    std::filesystem::remove_all(assets, ec);
+}
+
+void testVoiceProgram() {
+    VoiceProgram p;
+    p.language = "en";
+    p.program = "/usr/bin/speak";
+    p.arguments = {"--text={text}", "{out}", "{other}", "{"};
+    const std::vector<std::string> command = commandOf(p, {{"text", "say {out}; rm"}, {"out", "a b.wav"}});
+    CHECK((command == std::vector<std::string>{"/usr/bin/speak", "--text=say {out}; rm", "a b.wav", "{other}", "{"}));
+    const std::vector<VoiceProgram> again = readPrograms(writePrograms({p}));
+    CHECK(again.size() == 1 && again[0].language == "en" && again[0].program == p.program && again[0].arguments == p.arguments);
 }
 
 } // namespace
@@ -534,4 +678,10 @@ void toolStateTests() {
     testCone();
     testDistanceCurves();
     testWalls();
+    testTimedText();
+    testStringsFile();
+    testDialogueTable();
+    testCandidates();
+    testVoices();
+    testVoiceProgram();
 }

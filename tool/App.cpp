@@ -1,6 +1,9 @@
 #include "App.h"
 #include "AppShared.h"
 #include "Strings.h"
+#ifdef MKAUDIO_TOOL_STEAM
+#include "mkaudio/SteamSpatializer.h"
+#endif
 
 #include <mkkit/Style.h>
 #include <mkkit/Controls.h>
@@ -26,6 +29,7 @@
 #include <cstdio>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <sstream>
 
 namespace mkaudio::tool {
@@ -39,7 +43,7 @@ constexpr const char* kLayoutMark = "###Layout2"; // a new number lays every sav
 constexpr uint32_t kWaveBins = 1024;
 constexpr struct {
     const char *panel, *mark; // closed at first. mark: in imgui.ini, this layout knows it
-} kClosed[] = {{"Soundboard", "###Closed1"}, {"Top view", "###Closed1"}, {"Materials", "###Closed2"}};
+} kClosed[] = {{"Soundboard", "###Closed1"}, {"Top view", "###Closed1"}, {"Materials", "###Closed2"}, {"Dialogue", "###Closed3"}, {"Recordings", "###Closed3"}};
 constexpr const char* kOldTable = "sounds.table";    // MealKit engine 0.5 format (loaded and migrated)
 
 // Checkbox and radio colors (engine docs/TOOL_DESIGN.md 3.1, 3.2): a gray 4 box on a gray 2 panel is about 1.25:1, so an unchecked
@@ -86,6 +90,15 @@ bool App::init(const std::string& projectDir, const std::string& userDir) {
     };
     mkkit::loadLanguage();
     if (!languageOverride.empty()) setLanguage(languageOverride);
+#ifdef MKAUDIO_TOOL_STEAM
+    // The measured ears: of the project, else beside the program. Without them there are no directions for headphones
+    const char* base = SDL_GetBasePath();
+    for (const std::filesystem::path& folder : {pathOf(projectDir) / "assets", pathOf(base ? base : "")}) {
+        std::ifstream in(folder / "hrtf" / "cipic_124.sofa", std::ios::binary);
+        if (!in || d.spatializer) continue;
+        d.spatializer = steamSpatializer(std::vector<uint8_t>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()));
+    }
+#endif
     m_audio = m_mixer.init(d);
     if (!m_audio) notify(tr("No audio output device: preview is off"), true);
     m_canHeadphones = m_audio && m_mixer.setHeadphones(true); // whether it can: it stays off until asked for
@@ -99,6 +112,7 @@ bool App::init(const std::string& projectDir, const std::string& userDir) {
         std::string error;
         if (!mkkit::launch(args, error)) notify(trf("Cannot start %s: %s", name.c_str(), error.c_str()), true);
     };
+    loadVoicePrograms();
     if (!projectDir.empty()) openProject(projectDir);
     return true;
 }
@@ -106,11 +120,12 @@ bool App::init(const std::string& projectDir, const std::string& userDir) {
 void App::shutdown() {
     m_livePreview.stop(); // the games go back to the saved file
     stopCallbacks();
+    stopVoices();
     m_mixer.shutdown();
     m_icons.clear();
 }
 
-bool App::dirty() const { return !m_project.empty() && writeEvents(m_file) != m_savedText; }
+bool App::dirty() const { return !m_project.empty() && (m_texts != m_savedTexts || writeEvents(m_file) != m_savedText); }
 
 bool App::broken(const EventDef& e) const {
     bool any = false, missing = false;
@@ -192,6 +207,16 @@ bool App::openProject(const std::string& dir) {
     m_checkedText.clear();
     m_samples.clear();
     m_callbacks.clear();
+    stopVoices();
+    m_texts.clear();
+    m_savedTexts.clear();
+    m_textBase.clear();
+    m_textsAsked.clear();
+    m_import.reset();
+    m_voiceLanguage.clear();
+    m_ifFor.clear();
+    m_sayGiven.clear();
+    refreshVoices();
     load();
     scanClips();
     refreshLive(true);
@@ -201,11 +226,7 @@ bool App::openProject(const std::string& dir) {
 std::string App::assetsDir() const { return utf8Of(pathOf(m_project) / "assets"); }
 std::string App::eventsPath() const { return utf8Of(pathOf(m_project) / "assets" / kEventsFile); }
 
-std::string App::resolveClip(const std::string& name) const {
-    std::error_code ec;
-    const std::filesystem::path p = pathOf(m_project) / "assets" / pathOf(name);
-    return std::filesystem::is_regular_file(p, ec) ? utf8Of(p) : std::string();
-}
+std::string App::resolveClip(const std::string& name) const { return resolveVoice(pathOf(m_project) / "assets", name, m_voiceLanguage, m_voiceFallback); }
 
 const App::Wave* App::wave(const std::string& clip) {
     const std::string path = resolveClip(clip);
@@ -259,9 +280,10 @@ void App::scanClips() {
         if (ext != ".wav" && ext != ".ogg") continue;
         std::string rel = utf8Of(std::filesystem::relative(it->path(), root, ec));
         std::replace(rel.begin(), rel.end(), '\\', '/');
-        m_clipFiles.push_back(rel);
+        m_clipFiles.push_back(withoutLanguage(rel)); // as events name it
     }
     std::sort(m_clipFiles.begin(), m_clipFiles.end());
+    m_clipFiles.erase(std::unique(m_clipFiles.begin(), m_clipFiles.end()), m_clipFiles.end());
 }
 
 bool App::load(bool say) {
@@ -281,7 +303,9 @@ bool App::load(bool say) {
         m_fileTime = std::filesystem::last_write_time(path, ec);
         if (say) notify(trf("Loaded assets/sounds.events: %d event(s)", static_cast<int>(m_file.events.size())));
     }
-    m_lastSnapshot = m_savedText;
+    m_texts = m_savedTexts;
+    foldTexts();
+    m_lastSnapshot = stateText();
     m_lastEvents = m_savedEvents = m_file.events;
     m_manyEdit.reset();
     m_livePreview.saved();
@@ -294,8 +318,8 @@ bool App::load(bool say) {
     return true;
 }
 
-bool App::save() {
-    if (m_project.empty()) return false;
+bool App::save(bool overTexts) {
+    if (m_project.empty() || (!overTexts && !saveTexts(false))) return false;
     if (!saveEventFile(eventsPath(), m_file)) {
         notify(trf("Cannot write %s", eventsPath().c_str()), true);
         return false;
@@ -305,7 +329,9 @@ bool App::save() {
     m_fileTime = std::filesystem::last_write_time(pathOf(eventsPath()), ec);
     m_externalChange = false;
     m_savedEvents = m_file.events;
-    notify(m_compare && m_compare->showA ? trf("Saved assets/sounds.events, with version B of %s", m_compare->event.c_str()) : std::string(tr("Saved assets/sounds.events")));
+    const std::vector<std::string> texts = textFiles();
+    if (!saveTexts(true)) return false;
+    notify(m_compare && m_compare->showA ? trf("Saved assets/sounds.events, with version B of %s", m_compare->event.c_str()) : texts.empty() ? std::string(tr("Saved assets/sounds.events")) : trf("Saved assets/sounds.events and %d file(s) in assets/strings", static_cast<int>(texts.size())));
     m_livePreview.saved();
     reloadInGames(); // running games/editors also reread by file time, but are notified so changes are heard right away
     m_livePreview.reloaded(); // mute and solo are still wanted there
@@ -339,7 +365,7 @@ void App::checkExternalChange() {
     std::error_code ec;
     const auto t = std::filesystem::last_write_time(pathOf(eventsPath()), ec);
     if (ec || t == m_fileTime) return;
-    if (writeEvents(m_file) == m_savedText) load(true); // if nothing was edited, just reread
+    if (!dirty()) load(true); // if nothing was edited, just reread
     else m_externalChange = true;
 }
 
@@ -379,7 +405,7 @@ void App::applyToMixer() {
 
 void App::snapshot() {
     if (ImGui::IsAnyItemActive()) return; // only once while dragging (on release)
-    const std::string text = writeEvents(m_file);
+    const std::string text = stateText();
     if (text == m_lastSnapshot) return;
     m_history.push(m_lastSnapshot);
     keepVersions(m_lastSnapshot, text);
@@ -409,6 +435,9 @@ void App::undo(bool redo) {
         if (shown.event == r.from) shown.event = r.to;
     }
     parseEvents(m_lastSnapshot, m_file);
+    m_texts = readNote(m_lastSnapshot);
+    foldTexts();
+    m_ifFor.clear();
     m_lastEvents = m_file.events;
     showAgain(shown);
     m_manyEdit.reset();
@@ -433,17 +462,20 @@ void App::frame(double dt) {
     m_time += dt;
     {
         std::string pending, exportTo, header;
+        std::vector<std::pair<FileAsk, std::string>> files;
         {
             std::lock_guard<std::mutex> lock(m_pendingMutex);
             pending.swap(m_pendingProject);
             exportTo.swap(m_pendingExport);
             header.swap(m_pendingHeader);
+            files.swap(m_pendingFiles);
             for (const std::string& text : m_audioLog) notify(trf("Audio: %s", text.c_str()), true);
             m_audioLog.clear();
         }
         if (!pending.empty()) requestProject(pending);
         if (!exportTo.empty()) exportWav(exportTo);
         if (!header.empty() && !m_project.empty()) writeNames(header);
+        for (const auto& [what, path] : files) tookFile(what, path);
     }
     if (m_audio) {
         updatePlaces();
@@ -462,6 +494,9 @@ void App::frame(double dt) {
         m_trialSeam = false;
     }
     updateFines();
+    if (std::exchange(m_voicesShown, false) && m_time - m_voicesRead > 2.0) refreshVoices();
+    updateRecordings();
+    if (!m_project.empty()) updateVoices();
     if (!m_project.empty()) watchClips();
     updateDrops();
     sampleProfile();
@@ -485,6 +520,8 @@ void App::frame(double dt) {
         if (const auto op = std::exchange(m_busOp, nullptr)) op();
         drawTopView();
         drawMaterials();
+        drawDialogue();
+        drawRecordings();
         drawSoundboard();
         keepBoards();
         m_spectrumShown = false;
@@ -504,8 +541,10 @@ void App::frame(double dt) {
         snapshot();
         updateLivePreview();
     }
+    drawTextsDialog();
     drawUnsavedDialog();
     drawDropDialog();
+    if (!m_project.empty()) drawImportDialog(), drawVoicePrograms();
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const float gap = 12.0f * ImGui::GetStyle().FontScaleDpi;
     std::erase_if(m_unreadable, [](auto& n) { return n.second.empty(); }); // closed
@@ -555,7 +594,7 @@ void App::layoutDocks(unsigned dockspace) {
     ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.32f, &bottom, &center);
     ImGui::DockBuilderDockWindow("###Events", left);
     ImGui::DockBuilderDockWindow("###Preview", leftBottom);
-    for (const char* name : {"###Event", "###Music", "###Mix", "###Top view", "###Materials"}) ImGui::DockBuilderDockWindow(name, center);
+    for (const char* name : {"###Event", "###Music", "###Mix", "###Top view", "###Materials", "###Dialogue", "###Recordings"}) ImGui::DockBuilderDockWindow(name, center);
     for (const char* name : {"###Buses", "###Timeline", "###Soundboard", "###Loudness", "###Profiler", "###Problems", "###Live"}) ImGui::DockBuilderDockWindow(name, bottom);
     // The first tab in front, not the last one docked
     if (ImGuiDockNode* node = ImGui::DockBuilderGetNode(center)) node->SelectedTabId = ImHashStr("#TAB", 0, ImHashStr("###Event"));
@@ -587,6 +626,9 @@ void App::buildCommands(const std::string& userDir) {
          .run = [this] { importTable(); }, .section = trn("File")},
         {.name = trn("Export Event to WAV..."), .enabled = event, .run = [this] { exportDialog(); }, .section = trn("File")},
         {.name = trn("Write name header..."), .enabled = project, .run = [this] { headerDialog(); }, .section = trn("File")},
+        {.name = trn("Import table..."), .enabled = project, .run = [this] { askFile(FileAsk::ImportTable); }, .section = trn("Dialogue")},
+        {.name = trn("Export table..."), .enabled = project, .run = [this] { askFile(FileAsk::ExportTable); }, .section = trn("Dialogue")},
+        {.name = trn("Voice program..."), .enabled = project, .run = [this] { m_programsAsked = true; }, .section = trn("Dialogue")},
         {.name = trn("Quit"), .run = [this] { requestQuit(); }, .section = trn("File")},
         {.name = trn("Undo"), .chord = kUndo, .enabled = [this] { return m_history.canStep(true); }, .run = [this] { undo(false); },
          .section = trn("Edit"), .flags = mkkit::kRepeat},
@@ -638,6 +680,8 @@ void App::buildCommands(const std::string& userDir) {
         window(trn("Soundboard")),
         window(trn("Top view")),
         window(trn("Materials")),
+        window(trn("Dialogue")),
+        window(trn("Recordings")),
         window(trn("Loudness")),
         window(trn("Profiler")),
         window(trn("Problems")),
@@ -748,11 +792,27 @@ void App::drawMenu() {
         c.menuItem("Play in game");
         ImGui::EndMenu();
     }
+    if (ImGui::BeginMenu(tr("Dialogue"), !m_project.empty())) {
+        c.menuItem("Import table...");
+        c.menuItem("Export table...");
+        ImGui::Separator();
+        c.menuItem("Recordings");
+        c.menuItem("Voice program...");
+        ImGui::Separator();
+        if (ImGui::BeginMenu(tr("Preview language"), !m_languages.empty())) {
+            std::string picked;
+            for (const std::string& l : m_languages)
+                if (ImGui::MenuItem(l.c_str(), nullptr, l == m_voiceLanguage)) picked = l;
+            if (!picked.empty()) setVoiceLanguage(picked);
+            ImGui::EndMenu();
+        }
+        ImGui::EndMenu();
+    }
     if (ImGui::BeginMenu(tr("View"))) {
         c.menuItem("Command Palette");
         c.menuItem("Keyboard Shortcuts");
         ImGui::Separator();
-        m_shell.panelItems({"Events", "Event", "Preview", "Timeline", "Buses", "Music", "Mix", "Soundboard", "Top view", "Materials", "Loudness", "Profiler", "Problems", "Live"});
+        m_shell.panelItems({"Events", "Event", "Preview", "Timeline", "Buses", "Music", "Mix", "Soundboard", "Top view", "Materials", "Dialogue", "Recordings", "Loudness", "Profiler", "Problems", "Live"});
         ImGui::Separator();
         c.menuItem("Maximize Panel", m_shell.dock.maximized());
         c.menuItem("Reset layout");
@@ -1060,22 +1120,7 @@ void App::drawEventRules(EventDef& e) {
         check(tr("Stream from disk (music)"), &EventDef::stream);
     }
 
-    // ---- Subtitles
-    if (fold(tr("Subtitle and dialogue"), e.subtitle.empty() ? tr("none") : e.subtitle.c_str(),
-             own(e, &EventDef::subtitle, &EventDef::subtitleSeconds, &EventDef::lineWait))) {
-        setting(e, tr("String key"), nullptr, &EventDef::subtitle);
-        char subtitle[96];
-        std::snprintf(subtitle, sizeof(subtitle), "%s", e.subtitle.c_str());
-        if (ImGui::InputTextWithHint("##subtitle", tr("e.g. sub.door"), subtitle, sizeof(subtitle))) e.subtitle = subtitle;
-        if (!e.subtitle.empty()) {
-            setting(e, tr("Shown for"), nullptr, &EventDef::subtitleSeconds);
-            ImGui::DragFloat("##shownFor", &e.subtitleSeconds, 0.05f, 0.2f, 30.0f, "%.1f s");
-            ImGui::SetItemTooltip("%s", tr("A line played with say() shows it for as long as the line lasts"));
-        }
-        setting(e, tr("Line waits up to"), tr("With say(\"name\") lines play one after another, the higher priority first. One that waits longer than this is dropped."),
-                &EventDef::lineWait);
-        ImGui::DragFloat("##lineWait", &e.lineWait, 0.05f, 0.0f, 120.0f, "%.1f s", ImGuiSliderFlags_AlwaysClamp);
-    }
+    drawLine(e);
     ImGui::EndDisabled();
 }
 
@@ -1570,7 +1615,7 @@ void App::drawLive() {
 
 // Before a quit or another project: nothing is saved or dropped without the answer
 void App::drawUnsavedDialog() {
-    if (!m_quitAsked && m_nextProject.empty()) return;
+    if ((!m_quitAsked && m_nextProject.empty()) || !m_textsAsked.empty()) return;
     const auto proceed = [this] {
         if (m_quitAsked) m_quitConfirmed = true;
         else openProject(std::exchange(m_nextProject, std::string()));
@@ -1579,7 +1624,10 @@ void App::drawUnsavedDialog() {
         proceed();
         return;
     }
-    switch (mkkit::unsavedDialog({std::string("assets/") + kEventsFile}, iconFont)) {
+    std::vector<std::string> unsaved;
+    if (writeEvents(m_file) != m_savedText) unsaved.push_back(std::string("assets/") + kEventsFile);
+    for (const std::string& language : textFiles()) unsaved.push_back("assets/strings/" + language + ".txt");
+    switch (mkkit::unsavedDialog(unsaved, iconFont)) {
     case mkkit::UnsavedAnswer::Save:
         if (save()) proceed(); // else the notice says why, and the question stays
         break;

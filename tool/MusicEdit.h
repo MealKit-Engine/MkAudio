@@ -127,7 +127,8 @@ inline void useSections(MusicDef& d) {
     j.from = j.to = main;
     d.jumps.push_back(std::move(j));
 }
-// Cuts the section at a time in two. Jumps out of it belong to the second half, where its end is now. Empty: there is nothing to cut
+// Cuts the section at a time in two. Its jumps at the end belong to the second half, where that is now; those at a bar, beat or marker go on working
+// in both. Empty: there is nothing to cut
 inline std::string splitSection(MusicDef& d, double seconds, double length) {
     const int at = sectionAt(d, seconds, length);
     SectionDef s;
@@ -138,8 +139,14 @@ inline std::string splitSection(MusicDef& d, double seconds, double length) {
         if (seconds - static_cast<double>(was.from) < 0.01) return {};
         s.to = was.to;
         if (was.to > 0.0f) was.to = s.from;
-        for (JumpDef& j : d.jumps)
-            if (j.from == was.name) j.from = s.name;
+        for (size_t i = 0; i < d.jumps.size(); ++i) {
+            if (d.jumps[i].from != was.name) continue;
+            if (d.jumps[i].at != "end") { // the copy goes behind it: their order counts
+                JumpDef copy = d.jumps[i];
+                d.jumps.insert(d.jumps.begin() + static_cast<std::ptrdiff_t>(i++), std::move(copy));
+            }
+            d.jumps[i].from = s.name;
+        }
     }
     d.sections.push_back(s);
     return s.name;
@@ -234,11 +241,10 @@ inline void removeSection(std::vector<MusicDef>& music, size_t track, const std:
     if (d.sections.empty()) d.jumps.clear(); // it is a plain track again
 }
 
-// to empty: it is gone, and its curves and conditions with it
+// to empty: it is gone, and its curves with it. Conditions stay: a jump that lost one would be taken where it wasn't before. The panel marks them
 inline void renameMusicParam(MusicDef& d, const std::string& from, const std::string& to) {
     if (to.empty()) {
         std::erase_if(d.curves, [&](const CurveDef& c) { return c.from == from; });
-        for (JumpDef& j : d.jumps) std::erase_if(j.conditions, [&](const ConditionDef& c) { return c.param == from; });
         return;
     }
     for (CurveDef& c : d.curves)

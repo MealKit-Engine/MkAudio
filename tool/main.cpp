@@ -7,10 +7,15 @@
 //     "LOUDNESS <event|music> <name>: loudest <LUFS>, integrated <LUFS>, peak <dBTP>", exit code 1 if one can't be played or peaks over --max-peak
 //   MkAudio --check --project <folder> [--max-memory <MB>] [--strict]   missing clips, undefined buses, settings that do nothing, unused files:
 //     "CHECK error|warning <event|music|...> <name>: ...", exit code 1 on an error (--strict: also on a warning)
+//   MkAudio --recordings --project <folder> [--language <code>]   lines without a voice: "RECORDINGS missing|placeholder <language> <file> <event>".
+//     Exit code 1 only when the project can't be read
+//   MkAudio --import-dialogue <file.csv> --project <folder>   a dialogue table into the events and assets/strings: "DIALOGUE new|changed|gone <event>"
+//   --language <code> also says which voices --golden, --render and --loudness use
 //   MkAudio --header <file> --project <folder>   the names of events, music and the rest as C++ constants (mkaudio/Names.h): "HEADER ok|written|FAIL <file>".
 //     With --check it isn't written: one that is missing or has other names is an error there
 //   MkAudio --render <out folder> --project <folder> [--event <name>]   every event (or one) as <out folder>/<event>.wav, as the game plays it
 #include "App.h"
+#include "Dialogue.h"
 #include "Markers.h"
 #include "Space.h"
 #include "mkaudio/Check.h"
@@ -29,6 +34,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -42,18 +49,17 @@ std::string utf8Of(const std::filesystem::path& p) {
     return std::string(s.begin(), s.end());
 }
 
+std::string voiceLanguage; // --language: which voices the renders use; empty: English, else the first
+
 bool loadProject(const std::string& project, mkaudio::EventFile& file) {
     const std::filesystem::path assets = pathOf(project) / "assets";
     if (!mkaudio::loadEventFile(utf8Of(assets / "sounds.events"), file)) return false;
-    mkaudio::resolveClips(file, [&](const std::string& name) {
-        std::error_code ec;
-        const std::filesystem::path p = assets / pathOf(name);
-        return std::filesystem::is_regular_file(p, ec) ? utf8Of(p) : std::string();
-    });
+    const std::string fallback = mkaudio::tool::fallbackOf(mkaudio::tool::voiceLanguages(assets));
+    mkaudio::resolveClips(file, [&](const std::string& name) { return mkaudio::tool::resolveVoice(assets, name, voiceLanguage, fallback); });
     return true;
 }
 
-// Audio files under assets/, by the names events use
+// Audio files under assets/, by the names events use: voices without their language
 std::vector<std::string> audioFiles(const std::string& project) {
     std::vector<std::string> out;
     const std::filesystem::path assets = pathOf(project) / "assets";
@@ -64,9 +70,10 @@ std::vector<std::string> audioFiles(const std::string& project) {
         if (ext != ".wav" && ext != ".ogg") continue;
         std::string name = utf8Of(std::filesystem::relative(it->path(), assets, ec));
         std::replace(name.begin(), name.end(), '\\', '/');
-        out.push_back(std::move(name));
+        out.push_back(mkaudio::tool::withoutLanguage(name));
     }
     std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
     return out;
 }
 
@@ -79,6 +86,7 @@ int runCheck(const std::string& project, float maxMemory, bool strict, const std
     mkaudio::CheckOptions options;
     options.audioFiles = audioFiles(project);
     options.surfaces = mkaudio::tool::sceneSurfaces(pathOf(project) / "assets");
+    mkaudio::tool::voiceOptions(pathOf(project) / "assets", mkaudio::tool::textsIn(pathOf(project) / "assets"), options);
     options.maxClipBytes = static_cast<uint64_t>(std::max(maxMemory, 0.0f) * 1048576.0f);
     int errors = 0, warnings = 0;
     std::vector<mkaudio::ParseMessage> messages; // lines the reader skipped
@@ -106,6 +114,86 @@ int runCheck(const std::string& project, float maxMemory, bool strict, const std
     std::printf("CHECK %s: %d error(s), %d warning(s)\n", failed ? "FAIL" : "PASS", errors, warnings);
     std::fflush(stdout);
     return failed ? 1 : 0;
+}
+
+// What isn't recorded. Lines to record are no failure: only a project that can't be read is
+int runRecordings(const std::string& project) {
+    namespace tool = mkaudio::tool;
+    const std::filesystem::path assets = pathOf(project) / "assets";
+    mkaudio::EventFile file;
+    if (!mkaudio::loadEventFile(utf8Of(assets / "sounds.events"), file)) {
+        std::printf("RECORDINGS FAIL cannot read %s/assets/sounds.events\n", project.c_str());
+        return 1;
+    }
+    std::vector<std::string> languages = tool::voiceLanguages(assets);
+    if (languages.empty())
+        for (const auto& [language, texts] : tool::textsIn(assets)) languages.push_back(language);
+    if (!voiceLanguage.empty()) languages = {voiceLanguage};
+    const tool::Placeholders made = tool::readPlaceholders(assets);
+    int missing = 0, placeholders = 0;
+    for (const std::string& language : languages)
+        for (const tool::VoiceClip& c : tool::voiceClips(file)) {
+            const std::string at = tool::voiceFile(c.clip, language);
+            const tool::Recording r = tool::recordingOf(assets, made, at);
+            if (r == tool::Recording::Recorded) continue;
+            ++(r == tool::Recording::Missing ? missing : placeholders);
+            std::printf("RECORDINGS %s %s voices/%s %s\n", r == tool::Recording::Missing ? "missing" : "placeholder", language.c_str(), at.c_str(), c.event.c_str());
+        }
+    std::printf("RECORDINGS PASS: %d missing, %d placeholder(s)\n", missing, placeholders);
+    std::fflush(stdout);
+    return 0;
+}
+
+// The same as Dialogue > Import table with every new and changed line ticked. Lines that are gone from the table are only listed
+int runImport(const std::string& project, const std::string& csv) {
+    namespace tool = mkaudio::tool;
+    const auto fail = [](const std::string& why) {
+        std::printf("DIALOGUE FAIL %s\n", why.c_str());
+        std::fflush(stdout);
+        return 1;
+    };
+    const std::filesystem::path assets = pathOf(project) / "assets";
+    const std::string events = utf8Of(assets / "sounds.events");
+    mkaudio::EventFile file;
+    if (!mkaudio::loadEventFile(events, file)) return fail("cannot read " + events);
+    const auto text = tool::fileText(pathOf(csv));
+    if (!text) return fail("cannot read " + csv);
+    tool::Table table;
+    std::vector<tool::TableNote> notes;
+    std::string error;
+    if (!tool::readTable(*text, table, notes, error)) return fail(error);
+    const tool::ImportPlan plan = tool::planImport(file, tool::textsIn(assets), table);
+    const auto note = [](const tool::TableNote& n) {
+        std::printf("DIALOGUE warning ");
+        std::printf(n.text, n.detail.c_str());
+        std::printf("\n");
+    };
+    for (const tool::TableNote& n : notes) note(n);
+    for (const tool::TableNote& n : plan.notes) note(n);
+    int counts[3] = {};
+    for (const tool::LineChange& c : plan.changes) {
+        ++counts[static_cast<int>(c.kind)];
+        std::printf("DIALOGUE %s %s\n", c.kind == tool::LineEdit::New ? "new" : c.kind == tool::LineEdit::Changed ? "changed" : "gone", c.event.c_str());
+        for (const tool::LineChange::Field& f : c.fields) std::printf("  %s: %s -> %s\n", f.name.c_str(), f.was.c_str(), f.is.c_str());
+        for (const tool::TableNote& n : c.notes) note(n);
+    }
+    if (counts[0] + counts[1] > 0) {
+        tool::Texts texts;
+        tool::applyImport(file, texts, plan);
+        for (const auto& [language, keys] : texts) {
+            const std::filesystem::path path = assets / "strings" / pathOf(language + ".txt");
+            const auto before = tool::fileText(path);
+            std::error_code ec;
+            if (!before && std::filesystem::exists(path, ec)) return fail("cannot read " + utf8Of(path));
+            std::map<std::string, std::optional<std::string>> changes;
+            for (const auto& [key, line] : keys) changes[key] = line;
+            if (!tool::writeWhole(path, tool::withTexts(before ? *before : std::string(), changes))) return fail("cannot write " + utf8Of(path));
+        }
+        if (!mkaudio::saveEventFile(events, file)) return fail("cannot write " + events);
+    }
+    std::printf("DIALOGUE PASS: %d new, %d changed, %d gone from the table\n", counts[0], counts[1], counts[2]);
+    std::fflush(stdout);
+    return 0;
 }
 
 int runHeader(const std::string& project, const std::string& header) {
@@ -266,8 +354,8 @@ int runGolden(const std::string& project, bool update, const std::string& only, 
 } // namespace
 
 int main(int argc, char** argv) {
-    std::string project, onlyEvent, renderTo, header;
-    bool golden = false, music = false, update = false, loudness = false, check = false, strict = false;
+    std::string project, onlyEvent, renderTo, header, dialogue;
+    bool recordings = false, golden = false, music = false, update = false, loudness = false, check = false, strict = false;
     float maxPeak = 1000.0f, maxMemory = 0.0f;
     mkkit::CommonArgs common; // --frames, --capture, --lang, --select (mkkit/AppFrame.h)
     for (int i = 1; i < argc; ++i) {
@@ -277,6 +365,9 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--music") == 0) music = true;
         else if (std::strcmp(argv[i], "--loudness") == 0) loudness = true;
         else if (std::strcmp(argv[i], "--check") == 0) check = true;
+        else if (std::strcmp(argv[i], "--recordings") == 0) recordings = true;
+        else if (std::strcmp(argv[i], "--import-dialogue") == 0 && i + 1 < argc) dialogue = argv[++i];
+        else if (std::strcmp(argv[i], "--language") == 0 && i + 1 < argc) voiceLanguage = argv[++i];
         else if (std::strcmp(argv[i], "--strict") == 0) strict = true;
         else if (std::strcmp(argv[i], "--max-memory") == 0 && i + 1 < argc) maxMemory = static_cast<float>(std::atof(argv[++i]));
         else if (std::strcmp(argv[i], "--render") == 0 && i + 1 < argc) renderTo = argv[++i];
@@ -290,6 +381,17 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (!voiceLanguage.empty() && !mkaudio::tool::languageName(voiceLanguage)) {
+        std::printf("--language needs a code like en, ko or pt-BR\n");
+        return 1;
+    }
+    if (recordings || !dialogue.empty()) {
+        if (project.empty()) {
+            std::printf("--%s needs --project <folder>\n", recordings ? "recordings" : "import-dialogue");
+            return 1;
+        }
+        return recordings ? runRecordings(project) : runImport(project, dialogue);
+    }
     if (golden || loudness || check || !renderTo.empty() || !header.empty()) {
         if (project.empty()) {
             std::printf("--%s needs --project <folder>\n", golden ? "golden" : loudness ? "loudness" : check ? "check" : !renderTo.empty() ? "render" : "header");

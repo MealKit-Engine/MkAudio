@@ -93,6 +93,10 @@ void App::drawClipEditor(EventDef& e, const std::string& key, const std::string&
     WaveMarks marked;
     if (span)
         for (const MarkerDef& m : e.markers) marked.items.push_back({m.name, span->inFile(static_cast<double>(m.at)), span->from, plays});
+    const size_t markerCount = marked.items.size();
+    std::vector<int> cues; // later subtitles count seconds of the clip
+    if (span && clipCount(e) == 1) cues = cuesOf(e, m_voiceLanguage);
+    for (size_t i = 0; i < cues.size(); ++i) marked.items.push_back({trf("Subtitle %d", static_cast<int>(i) + 2), static_cast<double>(e.cues[static_cast<size_t>(cues[i])].seconds), 0.0, plays});
     marked.snap = [&](double at, double near) {
         double best = at;
         const auto look = [&](double t) {
@@ -106,7 +110,8 @@ void App::drawClipEditor(EventDef& e, const std::string& key, const std::string&
         return best;
     };
     const WaveEdit edit = waveEditor(waveView(path), fine, w->peaks, length, shape, playhead, 96.0f, &marked);
-    if (edit.marker >= 0) e.markers[static_cast<size_t>(edit.marker)].at = rounded(span->inEvent(marked.items[static_cast<size_t>(edit.marker)].at));
+    if (edit.marker >= static_cast<int>(markerCount)) e.cues[static_cast<size_t>(cues[static_cast<size_t>(edit.marker) - markerCount])].seconds = rounded(marked.items[static_cast<size_t>(edit.marker)].at);
+    else if (edit.marker >= 0) e.markers[static_cast<size_t>(edit.marker)].at = rounded(span->inEvent(marked.items[static_cast<size_t>(edit.marker)].at));
     if (edit.changed) {
         n.from = rounded(shape.from), n.to = rounded(shape.to), n.fadeIn = rounded(shape.fadeIn), n.fadeOut = rounded(shape.fadeOut);
         n.loopFrom = rounded(shape.loopFrom), n.loopTo = rounded(shape.loopTo);
@@ -124,6 +129,7 @@ void App::drawClipEditor(EventDef& e, const std::string& key, const std::string&
             e.markers.push_back({name, rounded(span->inEvent(at))});
             showMarker(presetShown() ? "preset" : "event", e.name, name, false);
         }
+        if (clipCount(e) == 1 && !e.subtitle.empty() && ImGui::MenuItem(tr("Show another subtitle from here"))) addCue(e, static_cast<float>(waveView(path).menuAt));
         ImGui::Separator();
         if (ImGui::MenuItem(tr("Show all of it"))) waveView(path).begin = waveView(path).end = 0.0;
         ImGui::EndPopup();
@@ -225,6 +231,7 @@ App::DropPlace App::dropPlace() const {
         const ImGuiWindow* w = ImGui::FindWindowByName(name);
         return w && w->WasActive && !w->Hidden && (!w->DockIsActive || w->DockTabIsVisible) && w->Rect().Contains(ImGui::GetIO().MousePos);
     };
+    if (over("###Recordings")) return DropPlace::Voices;
     if (over("###Music")) return DropPlace::Music;
     if (over("###Event") && eventSelected() && !presetShown() && m_also.empty() && !showsA()) return DropPlace::Event;
     return DropPlace::List;
@@ -265,6 +272,11 @@ void App::updateDrops() {
     }
     if (othersCount) m_notices.warn(trf("Only .wav and .ogg files can be added: left out %s", (others + (othersCount > 4 ? ", ..." : "")).c_str()));
     if (drop.files.empty()) return;
+    if (drop.place == DropPlace::Voices) {
+        if (m_voiceCell.empty() || drop.files.size() > 1) m_notices.warn(tr("Drop one file on the cell of its line and language"));
+        else putRecording(m_voiceCell, drop.files.front());
+        return;
+    }
     if (drop.files.size() > kAskFiles || drop.bytes > kAskBytes) m_dropAsked = std::move(drop);
     else takeDrop(drop);
 }
@@ -377,7 +389,7 @@ void App::watchClips() {
     std::vector<std::string> again; // to tell the games about
     for (size_t looked = 0; m_watchAt < m_watched.size() && looked < 200; ++m_watchAt, ++looked) {
         const std::string& name = m_watched[m_watchAt];
-        const std::filesystem::path p = pathOf(m_project) / "assets" / pathOf(name);
+        const std::filesystem::path p = isVoice(name) ? pathOf(resolveClip(name)) : pathOf(m_project) / "assets" / pathOf(name);
         std::error_code ec, es;
         const auto time = std::filesystem::last_write_time(p, ec);
         const uintmax_t size = std::filesystem::file_size(p, es);

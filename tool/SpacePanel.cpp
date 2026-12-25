@@ -36,6 +36,70 @@ bool lowpassSlider(const char* id, float* hz) { return form::slider(id, hz, 0.0f
 
 float wrapped(float radians) { return std::remainder(radians, 2.0f * IM_PI); }
 
+// The rooms of a running game from above, as the Top view: +z is up, +x to the right. Sounds have no place in what the game tells, so they stand in
+// the list of their room
+void roomMap(const Json& spatial, const std::map<std::string, std::string>& inside) {
+    const auto num = [](const Json& j, const char* key) { return static_cast<float>(j[key].num()); };
+    const float d = form::dpi(), line = ImGui::GetTextLineHeight();
+    const ImVec2 min = ImGui::GetCursorScreenPos(), size(std::max(ImGui::GetContentRegionAvail().x, 1.0f), 260.0f * d), max(min.x + size.x, min.y + size.y);
+    ImGui::Dummy(size);
+    ImVec2 low(1e9f, 1e9f), high(-1e9f, -1e9f); // meters
+    const auto cover = [&](ImVec2 p) { low = ImVec2(std::min(low.x, p.x), std::min(low.y, p.y)), high = ImVec2(std::max(high.x, p.x), std::max(high.y, p.y)); };
+    // A point of something that is turned by its yaw: right is (cos, -sin) in x and z
+    const auto turned = [&](const Json& j, float right, float forward) {
+        const float c = std::cos(num(j, "yaw")), s = std::sin(num(j, "yaw"));
+        return ImVec2(num(j, "x") + c * right + s * forward, num(j, "z") - s * right + c * forward);
+    };
+    const std::vector<Json>&boxes = spatial["roomBoxes"].array, &portals = spatial["portals"].array, &ears = spatial["listeners"].array;
+    for (const Json& r : boxes)
+        for (const float x : {-1.0f, 1.0f})
+            for (const float z : {-1.0f, 1.0f}) cover(turned(r, x * num(r, "hx"), z * num(r, "hz")));
+    for (const Json& p : portals) cover(turned(p, 0.0f, 0.0f));
+    for (const Json& e : ears) cover(ImVec2(num(e, "x"), num(e, "z")));
+    const float margin = 14.0f * d, scale = std::min((size.x - margin * 2.0f) / std::max(high.x - low.x, 1.0f), (size.y - margin * 2.0f) / std::max(high.y - low.y, 1.0f));
+    const ImVec2 middle((low.x + high.x) * 0.5f, (low.y + high.y) * 0.5f);
+    const auto at = [&](ImVec2 p) { return ImVec2(min.x + size.x * 0.5f + (p.x - middle.x) * scale, min.y + size.y * 0.5f - (p.y - middle.y) * scale); };
+    ImDrawList& draw = *ImGui::GetWindowDrawList();
+    draw.AddRectFilled(min, max, ImGui::GetColorU32(mkkit::gray(2)), 4.0f * d);
+    draw.PushClipRect(min, max, true);
+    std::vector<std::string> named; // a room can be several boxes: the first has the text
+    for (const Json& r : boxes) {
+        const float x = num(r, "hx"), z = num(r, "hz");
+        const ImVec2 corners[4] = {at(turned(r, -x, -z)), at(turned(r, x, -z)), at(turned(r, x, z)), at(turned(r, -x, z))};
+        draw.AddConvexPolyFilled(corners, 4, faded(mkkit::gray(9), 0.35f));
+        draw.AddPolyline(corners, 4, ImGui::GetColorU32(mkkit::gray(9)), ImDrawFlags_Closed, d);
+    }
+    for (const Json& p : portals) {
+        const float open = std::clamp(num(p, "open"), 0.0f, 1.0f), half = std::max(num(p, "hw"), 0.1f);
+        const bool useless = p["a"].str() == p["b"].str();
+        const ImU32 color = useless ? ImGui::GetColorU32(mkkit::danger()) : open > 0.0f ? faded(mkkit::accent(), 0.4f + 0.6f * open) : ImGui::GetColorU32(mkkit::gray(7));
+        const ImVec2 a = at(turned(p, -half, 0.0f)), b = at(turned(p, half, 0.0f));
+        draw.AddLine(a, b, color, 4.0f * d);
+        if (ImGui::IsMouseHoveringRect(ImVec2(std::min(a.x, b.x) - 5.0f * d, std::min(a.y, b.y) - 5.0f * d), ImVec2(std::max(a.x, b.x) + 5.0f * d, std::max(a.y, b.y) + 5.0f * d)) && ImGui::IsWindowHovered())
+            ImGui::SetTooltip("%s", (useless ? trf("%s joins nothing: both sides are in the same room", p["name"].str().c_str()) : trf("%s, open %.0f %%", p["name"].str().c_str(), static_cast<double>(open) * 100.0)).c_str());
+    }
+    for (const Json& r : boxes) {
+        const std::string name = r["room"].str();
+        if (std::find(named.begin(), named.end(), name) != named.end()) continue;
+        named.push_back(name);
+        const auto sounds = inside.find(name);
+        const std::string text = sounds == inside.end() ? std::string() : sounds->second;
+        const ImVec2 wide = ImGui::CalcTextSize(name.c_str()), more = ImGui::CalcTextSize(text.c_str()), p = at(turned(r, 0.0f, 0.0f));
+        const float top = p.y - (text.empty() ? line : line + more.y) * 0.5f;
+        draw.AddText(ImVec2(p.x - wide.x * 0.5f, top), ImGui::GetColorU32(mkkit::textStrong()), name.c_str());
+        if (!text.empty()) draw.AddText(ImVec2(p.x - more.x * 0.5f, top + line), ImGui::GetColorU32(ImGuiCol_Text), text.c_str());
+    }
+    for (const Json& e : ears) {
+        const ImVec2 p = at(ImVec2(num(e, "x"), num(e, "z")));
+        const float yaw = num(e, "yaw");
+        const ImU32 color = ImGui::GetColorU32(mkkit::warning());
+        draw.AddCircleFilled(p, 5.0f * d, color);
+        draw.AddLine(p, ImVec2(p.x + std::sin(yaw) * 16.0f * d, p.y - std::cos(yaw) * 16.0f * d), color, 2.0f * d);
+        if (ears.size() > 1) draw.AddText(ImVec2(p.x + 7.0f * d, p.y - line * 0.5f), color, std::to_string(static_cast<int>(e["listener"].num()) + 1).c_str());
+    }
+    draw.PopClipRect();
+}
+
 } // namespace
 
 // ---------------------------------------------------------------- The Space section of the Event panel
@@ -179,7 +243,7 @@ void App::drawCone(EventDef& e) {
     const auto angle = [&](const char* name, const char* about, const char* id, bool isOuter) {
         float v = isOuter ? e.coneOuter : e.coneInner;
         setting(e, name, about, isOuter ? &EventDef::coneOuter : &EventDef::coneInner);
-        if (form::slider(id, &v, 0.0f, 360.0f, "%.0f\xC2\xB0", ImGuiSliderFlags_AlwaysClamp)) setConeAngle(e, isOuter, v);
+        if (form::slider(id, &v, 0.0f, isOuter ? 360.0f : kWidestCone, "%.0f\xC2\xB0", ImGuiSliderFlags_AlwaysClamp)) setConeAngle(e, isOuter, v);
     };
     angle(tr("Inner angle"), tr("All of it is heard in here"), "##coneInner", false);
     angle(tr("Outer angle"), tr("From here on it sounds as below"), "##coneOuter", true);
@@ -246,7 +310,7 @@ void App::drawSpacePreview(const EventDef& e, bool playing) {
     if (checkbox(tr("Headphones"), &m_headphones)) m_headphones = m_mixer.setHeadphones(m_headphones) && m_headphones;
     ImGui::EndDisabled();
     ImGui::SetItemTooltip("%s", m_canHeadphones ? tr("Directions as ears hear them (HRTF), also behind and above. The game has its own switch for the player.")
-                                                : tr("This build of MkAudio has no HRTF: it needs Steam Audio (MKAUDIO_STEAMAUDIO_DIR). Panning plays instead."));
+                                                : tr("Needs a build with Steam Audio and hrtf/cipic_124.sofa in the assets of the project or beside MkAudio. Panning plays instead."));
 }
 
 // ---------------------------------------------------------------- Materials
@@ -395,8 +459,14 @@ void App::drawProfilerSpace() {
         ImGui::EndTable();
     }
     if (!m_profileGame || !rooms) return;
+    std::map<std::string, std::string> inside; // up to four sounds of a room
+    for (const Row& r : rows) {
+        std::string& text = inside[r.room];
+        if (std::count(text.begin(), text.end(), '\n') < 3) text += (text.empty() ? "" : "\n") + r.event;
+    }
+    if (!spatial["roomBoxes"].array.empty()) return roomMap(spatial, inside);
 
-    // ---- The rooms and what joins them. The game tells names, not places: this is who is next to whom, not a map
+    // ---- An older game tells the names of rooms, not their places: this is who is next to whom, not a map
     std::vector<std::string> names;
     const auto placeOf = [&](const std::string& name) {
         const auto at = std::find(names.begin(), names.end(), name);
@@ -406,12 +476,7 @@ void App::drawProfilerSpace() {
     };
     for (const Json& r : spatial["rooms"].array) placeOf(r.str());
     for (const Json& p : spatial["portals"].array) placeOf(p["a"].str()), placeOf(p["b"].str());
-    std::map<std::string, std::string> inside;
-    for (const Row& r : rows) {
-        placeOf(r.room);
-        std::string& text = inside[r.room];
-        if (std::count(text.begin(), text.end(), '\n') < 3) text += (text.empty() ? "" : "\n") + r.event;
-    }
+    for (const Row& r : rows) placeOf(r.room);
     const float d = form::dpi(), line = ImGui::GetTextLineHeight();
     const ImVec2 min = ImGui::GetCursorScreenPos(), size(std::max(ImGui::GetContentRegionAvail().x, 1.0f), 220.0f * d), middle(min.x + size.x * 0.5f, min.y + size.y * 0.5f);
     ImGui::Dummy(size);

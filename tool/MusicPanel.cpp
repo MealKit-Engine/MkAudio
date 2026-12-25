@@ -430,7 +430,10 @@ void App::drawConditions(const MusicDef& d, JumpDef& j) {
         const auto param = std::find_if(d.params.begin(), d.params.end(), [&](const ParamDef& p) { return p.name == c.param; });
         if (param == d.params.end()) ImGui::PushStyleColor(ImGuiCol_Text, mkkit::danger());
         const bool open = ImGui::Button((conditionText(c) + "###chip").c_str());
-        if (param == d.params.end()) ImGui::PopStyleColor();
+        if (param == d.params.end()) {
+            ImGui::PopStyleColor();
+            ImGui::SetItemTooltip("%s", tr("The track has no such parameter. Add it, pick another one, or remove the condition"));
+        }
         if (open) ImGui::OpenPopup("##condition");
         ImGui::SameLine();
         if (ImGui::BeginPopup("##condition")) {

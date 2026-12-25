@@ -84,11 +84,13 @@ void App::updateProblems() {
     }
     if (m_project.empty() || !std::exchange(m_checkAsked, false)) return;
     scanClips();
+    refreshVoices();
     EventFile resolved = m_file;
     resolveClips(resolved, [this](const std::string& name) { return resolveClip(name); });
     CheckOptions options;
     options.audioFiles = m_clipFiles;
-    m_checkJob = std::async(std::launch::async, [text = writeEvents(m_file), file = std::move(resolved), options = std::move(options), assets = pathOf(assetsDir())]() mutable {
+    m_checkJob = std::async(std::launch::async, [text = writeEvents(m_file), file = std::move(resolved), options = std::move(options), assets = pathOf(assetsDir()), texts = m_allTexts]() mutable {
+        voiceOptions(assets, texts, options);
         options.surfaces = sceneSurfaces(assets);
         return CheckJob{text, checkEvents(file, options), options.surfaces};
     });
