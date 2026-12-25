@@ -27,6 +27,8 @@ namespace {
 
 constexpr double kPollSeconds = 1.0;
 constexpr int kRecordSeconds = 1800;
+constexpr int kSwitchTimeoutMs = 2000; // a game that loads answers late
+constexpr const char *kRecordRoute = "audio/record", *kProfileRoute = "audio/profile";
 
 std::string clockText(double seconds) {
     const int all = static_cast<int>(std::max(seconds, 0.0) * 10.0);
@@ -58,7 +60,8 @@ const Instance* App::watchedGame() const {
 }
 
 void App::startSession() {
-    if (m_sessionJob.valid()) m_sessionJob.get(); // of the one before
+    m_sessionJob = {}; // of the one before
+    m_sessionReplace = m_sessionEnds = m_sessionRefused = false;
     m_session.reset();
     m_sessionShown = false;
     m_sessionBytes.clear();
@@ -76,8 +79,11 @@ void App::startSession() {
     }
     const Instance* game = watchedGame();
     if (!game) return;
-    const HttpResult r = request(*game, "POST", "audio/record", "on=1&maxSeconds=" + std::to_string(kRecordSeconds) + (m_sessionSound ? "&audio=1" : ""));
+    if (m_switchJob.valid() && m_switchAsked.route == kRecordRoute) m_switches.answered(m_switchAsked, m_switchJob.get(), m_time); // an "off" on its way would come after this
+    m_switches.forget(game->pid, kRecordRoute);
+    const HttpResult r = request(*game, "POST", kRecordRoute, "on=1&maxSeconds=" + std::to_string(kRecordSeconds) + (m_sessionSound ? "&audio=1" : ""), kSwitchTimeoutMs);
     if (r.status != 200) {
+        if (r.status == 0) m_switches.want(game->pid, kRecordRoute, "on=0"); // it may have begun all the same
         Json answer;
         Json::parse(r.body, answer);
         notify(r.status == 0 ? std::string(tr("The game doesn't answer")) : answer["ok"].type == Json::Type::Null ? std::string(tr("This game's engine is older: it can't record its sound.")) : trf("The game says: %s", answer["error"].str().c_str()), true);
@@ -96,8 +102,7 @@ void App::stopSession() {
         m_recorder.reset();
         openSession();
     } else if (m_sessionState == SessionState::Game) {
-        for (const Instance& i : m_live)
-            if (i.pid == m_sessionPid) request(i, "POST", "audio/record", "on=0");
+        m_switches.want(m_sessionPid, kRecordRoute, "on=0");
         m_sessionState = SessionState::Fetching; // the rest of it
         m_sessionPoll = m_time;
     }
@@ -107,30 +112,38 @@ void App::stopSession() {
 void App::updateSession() {
     if (m_sessionState == SessionState::Preview) m_recorder->add(m_mixer, m_time);
     if (m_sessionState != SessionState::Game && m_sessionState != SessionState::Fetching) return;
+    const bool ends = m_sessionState == SessionState::Fetching && !m_switches.waits(m_sessionPid, kRecordRoute);
     if (m_sessionJob.valid()) {
         if (m_sessionJob.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
         const SessionPart part = m_sessionJob.get();
+        m_sessionRefused = part.refused;
+        if (part.status) m_sessionAnswer = m_time;
         if (part.ok) {
-            m_sessionAnswer = m_time;
             m_sessionLost = m_sessionLost || part.first > m_sessionChunk;
             m_sessionHead = part.head;
             m_sessionBytes += part.data;
             m_sessionChunk = part.next;
             m_sessionPoll = part.next > part.first ? m_time : m_time + kPollSeconds; // there can be more than one answer holds
-            if (m_sessionState == SessionState::Fetching && part.next <= part.first) return finishSession();
+            if (m_sessionEnds && part.next <= part.first) return finishSession();
+        } else if (part.status == 404 && (m_sessionEnds || !m_sessionHead.empty())) { // its audio started over
+            return finishSession();
         } else {
             m_sessionPoll = m_time + kPollSeconds;
         }
     }
     const auto game = std::find_if(m_live.begin(), m_live.end(), [&](const Instance& i) { return i.pid == m_sessionPid; });
-    if (m_time - m_sessionAnswer > 5.0 || (game == m_live.end() && m_time - m_sessionAnswer > 2.0)) { // closed, or stuck
+    if (gameGone({game != m_live.end(), processRuns(m_sessionPid), m_sessionRefused, m_time - m_sessionAnswer})) {
         notify(tr("The game is gone. This is what it recorded until then."));
         return finishSession();
     }
     if (game == m_live.end() || m_time < m_sessionPoll) return;
-    m_sessionJob = std::async(std::launch::async, [to = *game, chunk = m_sessionChunk] {
+    m_sessionEnds = ends;
+    m_sessionJob = inBackground([to = *game, chunk = m_sessionChunk] {
         SessionPart part;
-        const HttpResult r = request(to, "GET", "audio/record/data?chunk=" + std::to_string(chunk), {}, 3000);
+        const auto began = std::chrono::steady_clock::now();
+        const HttpResult r = request(to, "GET", "audio/record/data?chunk=" + std::to_string(chunk), {}, kDataTimeoutMs);
+        part.status = r.status;
+        part.refused = r.status == 0 && std::chrono::steady_clock::now() - began < std::chrono::milliseconds(kDataTimeoutMs * 4 / 5);
         Json j;
         if (r.status != 200 || !Json::parse(r.body, j)) return part;
         part.first = static_cast<uint64_t>(std::max(j["first"].num(), 0.0));
@@ -144,6 +157,67 @@ void App::finishSession() {
     m_sessionBytes.insert(0, m_sessionHead);
     m_sessionHead.clear();
     openSession();
+}
+
+bool App::sessionUnsaved() const { return m_sessionState != SessionState::None || (m_session && !m_sessionSaved); }
+
+bool App::drawSessionLeave(bool ask) {
+    const std::string title = std::string(tr("The recording isn't saved")) + "###sessionLeave";
+    ask = ask && sessionUnsaved() && !m_sessionLeave;
+    if (ask && !ImGui::IsPopupOpen("###sessionLeave")) ImGui::OpenPopup("###sessionLeave");
+    if (!ImGui::IsPopupOpen("###sessionLeave")) return false;
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (!ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return ask;
+    if (!ask) { // it was saved meanwhile
+        ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+        return false;
+    }
+    const bool running = m_sessionState != SessionState::None;
+    ImGui::TextUnformatted(m_sessionState == SessionState::Fetching ? tr("The game is still sending it.") : running ? tr("It is still being made.") : tr("It is gone when you go on without saving."));
+    if (running) {
+        ImGui::BeginDisabled(m_sessionState == SessionState::Fetching);
+        if (ImGui::Button(tr("Stop recording"))) stopSession();
+        ImGui::EndDisabled();
+    } else if (ImGui::Button(tr("Save recording..."))) {
+        askFile(FileAsk::SaveSession);
+    }
+    ImGui::SameLine();
+    const bool leave = ImGui::Button(tr("Don't save"));
+    ImGui::SameLine();
+    const bool cancel = ImGui::Button(tr("Cancel")) || mkkit::cancelPressed();
+    if (leave || cancel) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+    if (leave) m_sessionLeave = true;
+    if (cancel) {
+        m_quitAsked = false;
+        m_nextProject.clear();
+    }
+    return !leave;
+}
+
+// ---- What games have to be told, one at a time and again until they answer
+void App::updateSwitches() {
+    if (m_switchJob.valid()) {
+        if (m_switchJob.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+        m_switches.answered(m_switchAsked, m_switchJob.get(), m_time);
+    }
+    std::vector<uint32_t> running;
+    for (const Instance& i : m_live) running.push_back(i.pid);
+    const std::optional<GameSwitches::Ask> ask = m_switches.due(running, m_time);
+    if (!ask) return;
+    const auto game = std::find_if(m_live.begin(), m_live.end(), [&](const Instance& i) { return i.pid == ask->pid; });
+    m_switchAsked = *ask;
+    m_switchJob = inBackground([to = *game, route = ask->route, body = ask->body] { return request(to, "POST", route, body, kSwitchTimeoutMs).status; });
+}
+void App::flushSwitches() {
+    if (m_switchJob.valid()) {
+        if (m_switchJob.wait_for(std::chrono::milliseconds(500)) == std::future_status::ready) m_switches.answered(m_switchAsked, m_switchJob.get(), m_time);
+        m_switchJob = {};
+    }
+    for (const GameSwitches::Ask& a : m_switches.takeAll())
+        for (const Instance& i : m_live)
+            if (i.pid == a.pid) request(i, "POST", a.route, a.body, 500);
 }
 
 void App::dropSession() {
@@ -169,7 +243,7 @@ void App::openSession() {
     }
     m_session = std::move(reader);
     m_sessionShown = true;
-    m_sessionSaved = false;
+    m_sessionSaved = m_sessionReplace = false;
     m_sessionAt = m_session->from();
     // The picture above the time bar: how many sounds were mixed
     m_sessionVoices.assign(400, 0.0f);
@@ -180,7 +254,16 @@ void App::openSession() {
 }
 
 void App::tookSession(FileAsk what, const std::string& path) {
+    // The dialog doesn't stop the rest: something may have been recorded since it opened
+    if (m_sessionState != SessionState::None || (what == FileAsk::SaveSession && !m_session)) {
+        notify(what == FileAsk::OpenSession ? tr("The recording wasn't opened: another one is being made") : tr("Nothing was saved: another recording is being made"), true);
+        return;
+    }
     if (what == FileAsk::OpenSession) {
+        if (sessionUnsaved() && !m_sessionReplace) {
+            notify(tr("The recording wasn't opened: save the new one first"), true);
+            return;
+        }
         const std::optional<std::string> bytes = fileText(pathOf(path));
         if (!bytes) {
             notify(trf("Cannot read %s", path.c_str()), true);
@@ -208,13 +291,24 @@ void App::drawSessionButtons() {
     const bool recording = m_sessionState != SessionState::None;
     enum class Ask { None, Record, Open } asked = Ask::None;
     if (recording) {
-        ImGui::BeginDisabled(m_sessionState == SessionState::Fetching);
-        if (ImGui::Button(tr("Stop recording"))) stopSession();
-        ImGui::EndDisabled();
+        const bool fetching = m_sessionState == SessionState::Fetching, silent = m_sessionState != SessionState::Preview && m_time - m_sessionAnswer > kSilentSeconds;
+        if (fetching && silent) {
+            if (ImGui::Button(tr("Don't wait"))) {
+                finishSession(); // GameSwitches goes on telling the game to stop
+                return;
+            }
+            ImGui::SetItemTooltip("%s", tr("Shows what came until now. The game is told to stop as soon as it answers again"));
+        } else {
+            ImGui::BeginDisabled(fetching);
+            if (ImGui::Button(tr("Stop recording"))) stopSession();
+            ImGui::EndDisabled();
+        }
         ImGui::SameLine();
         ImGui::AlignTextToFramePadding();
+        if (m_sessionState == SessionState::None) return; // the preview's has just ended
         const size_t bytes = m_sessionState == SessionState::Preview ? m_recorder->bytes() : m_sessionBytes.size();
-        ImGui::TextColored(mkkit::danger(), "%s", trf("records, %.1f MB", static_cast<double>(bytes) / 1048576.0).c_str());
+        if (silent) ImGui::TextColored(mkkit::warning(), "%s", tr("waits for the game"));
+        else ImGui::TextColored(mkkit::danger(), "%s", trf("records, %.1f MB", static_cast<double>(bytes) / 1048576.0).c_str());
     } else {
         ImGui::BeginDisabled(m_profileGame ? !watchedGame() : !m_audio);
         if (ImGui::Button(tr("Record"))) asked = Ask::Record;
@@ -239,7 +333,7 @@ void App::drawSessionButtons() {
     }
     const auto go = [&](bool record) {
         if (record) playSession(false), startSession();
-        else askFile(FileAsk::OpenSession);
+        else m_sessionReplace = true, askFile(FileAsk::OpenSession);
     };
     if (asked != Ask::None && m_session && !m_sessionSaved) {
         m_sessionRecordNext = asked == Ask::Record;
@@ -312,7 +406,10 @@ void App::drawSession() {
         if (m_sessionPlays) playSession(true); // from there
     } else if (ImGui::IsItemHovered()) {
         ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
-        if (const float wheel = ImGui::GetIO().MouseWheel; wheel != 0.0f) m_sessionAt = std::clamp(m_sessionAt - static_cast<double>(wheel) / 30.0, from, s.to()); // a frame
+        if (const float wheel = ImGui::GetIO().MouseWheel; wheel != 0.0f) {
+            m_sessionAt = std::clamp(m_sessionAt - static_cast<double>(wheel) / 30.0, from, s.to()); // a frame
+            if (m_sessionPlays) playSession(true); // the sound too
+        }
         ImGui::SetTooltip("%s", trf("%s. Drag to look at a moment, the mouse wheel goes frame by frame", clockText(length * static_cast<double>((ImGui::GetIO().MousePos.x - min.x) / size.x)).c_str()).c_str());
     }
     ImDrawList& draw = *ImGui::GetWindowDrawList();
@@ -342,11 +439,12 @@ void App::drawSession() {
     if (!f.voices.empty() && smallTable("##voices", {tr("Event"), tr("Volume"), tr("Distance"), tr("Age")}, f.voices.size())) {
         for (size_t i = 0; i < f.voices.size(); ++i) {
             const VoiceInfo& v = f.voices[i];
+            const std::string event = eventBehind(v.event);
             ImGui::PushID(static_cast<int>(i));
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
             if (v.virtualVoice) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-            if (ImGui::Selectable((v.event + (v.virtualVoice ? tr(" (virtual)") : v.loop ? tr(" (loop)") : "")).c_str(), false, ImGuiSelectableFlags_SpanAllColumns)) select(v.event);
+            if (ImGui::Selectable(((event.empty() ? std::string(tr("clip alone")) : event) + (v.virtualVoice ? tr(" (virtual)") : v.loop ? tr(" (loop)") : "")).c_str(), false, ImGuiSelectableFlags_SpanAllColumns)) select(event);
             cell(mkkit::format("%.2f", static_cast<double>(v.audibility)));
             cell(mkkit::format("%.1f m", static_cast<double>(v.distance)));
             cell(mkkit::format("%.1f s", v.age));
@@ -360,7 +458,7 @@ void App::drawSession() {
         if (std::fabs(c.time - m_sessionAt) <= 0.5) around.push_back(&c);
     if (!around.empty()) {
         form::section(tr("Dropped around here"));
-        for (size_t i = 0; i < std::min<size_t>(around.size(), 12); ++i) ImGui::TextUnformatted((clockText(around[i]->time - from) + "  " + around[i]->event + ": " + tr(around[i]->reason.c_str())).c_str());
+        for (size_t i = 0; i < std::min<size_t>(around.size(), 12); ++i) ImGui::TextUnformatted((clockText(around[i]->time - from) + "  " + (eventBehind(around[i]->event).empty() ? std::string(tr("clip alone")) : eventBehind(around[i]->event)) + ": " + tr(around[i]->reason.c_str())).c_str());
         if (around.size() > 12) ImGui::TextDisabled("%s", trf("and %d more", static_cast<int>(around.size()) - 12).c_str());
     }
     if (!f.music.track.empty()) {
@@ -385,6 +483,20 @@ void App::drawSession() {
 
 // ---------------------------------------------------------------- CPU
 
+// A game measures while this is open here, and is told when it isn't: reading its state alone would keep it measuring
+void App::updateProfiling() {
+    const Instance* game = m_cpuShown && m_profileGame ? watchedGame() : nullptr;
+    const uint32_t pid = game ? game->pid : 0;
+    if (pid != m_cpuPid) {
+        if (m_cpuPid) m_switches.want(m_cpuPid, kProfileRoute, "on=0");
+        m_cpuPid = pid;
+        m_cpuAsk = 0.0;
+    }
+    if (!pid || m_time < m_cpuAsk || (m_cpuAsk > 0.0 && m_liveJson["cpu"].type == Json::Type::Object)) return;
+    m_switches.want(pid, kProfileRoute, "on=1"); // again when its audio started over
+    m_cpuAsk = m_time + 3.0;
+}
+
 // Measured only while this is open: the clock reads cost a little themselves
 void App::drawCpu() {
     if (!form::foldSection(tr("CPU"), nullptr, true)) return;
@@ -393,13 +505,8 @@ void App::drawCpu() {
     if (m_profileGame) {
         const Instance* game = watchedGame();
         const Json& j = m_liveJson["cpu"];
-        if (game && j.type != Json::Type::Object && (m_cpuPid != game->pid || m_time > m_cpuAsk)) {
-            m_cpuPid = game->pid;
-            m_cpuAsk = m_time + 3.0;
-            m_cpuOld = request(*game, "POST", "audio/profile", "on=1").status == 404;
-        }
         if (j.type != Json::Type::Object) {
-            ImGui::TextDisabled("%s", m_cpuOld ? tr("This game's engine is older: it doesn't measure the CPU.") : tr("Measuring..."));
+            ImGui::TextDisabled("%s", game && m_switches.old(game->pid, kProfileRoute) ? tr("This game's engine is older: it doesn't measure the CPU.") : tr("Measuring..."));
             return;
         }
         const auto num = [](const Json& of, const char* key) { return static_cast<float>(of[key].num()); };
@@ -549,7 +656,7 @@ void App::drawCompression(EventDef& e) {
 void App::encodeClip(const std::string& clip, const std::string& codec) {
     const Instance* game = watchedGame();
     if (!game || m_encodeJob.valid()) return;
-    m_encodeJob = std::async(std::launch::async, [to = *game, clip, codec] {
+    m_encodeJob = inBackground([to = *game, clip, codec] {
         Encoded out;
         out.clip = clip;
         out.codec = codec;
@@ -581,8 +688,7 @@ void App::updateEncoded() {
     }
 #endif
     // A new name each time: the mixer keeps the clips it has read
-    std::error_code ec;
-    if (!m_encodedFile.empty()) std::filesystem::remove(pathOf(m_encodedFile), ec);
+    discard(m_encodedFile);
     const char* kind = e.codec.starts_with("vorbis") ? ".ogg" : e.codec.starts_with("opus") ? ".opus" : ".wav";
     m_encodedFile = utf8Of(pathOf(m_userDir) / ("shipped-" + std::to_string(SDL_GetPerformanceCounter()) + kind));
     if (!writeWhole(pathOf(m_encodedFile), e.bytes)) {
@@ -596,9 +702,29 @@ void App::updateEncoded() {
 
 // ---------------------------------------------------------------- Problems
 
-// The code plays a name that isn't there: an event with it, ready for clips
-void App::createPlayed(const std::string& name) {
-    if (!validName(name) || indexOf(m_file.events, name) >= 0) return;
+// The code plays a name that isn't there: an event, track or snapshot with it, ready for the rest
+void App::createPlayed(const std::string& name, PlayedKind kind) {
+    if (!validName(name)) return;
+    if (kind == PlayedKind::Music) {
+        if (indexOf(m_file.music, name) >= 0) return;
+        MusicDef d;
+        d.name = name;
+        m_file.music.push_back(std::move(d));
+        m_musicSelected = static_cast<int>(m_file.music.size()) - 1;
+        m_shell.dock.show("Music");
+        notify(trf("Made the track %s. It needs a file.", name.c_str()));
+        return;
+    }
+    if (kind == PlayedKind::Snapshot) {
+        if (indexOf(m_file.snapshots, name) >= 0) return;
+        SnapshotDef s;
+        s.name = name;
+        m_file.snapshots.push_back(std::move(s));
+        m_shell.dock.show("Mix");
+        notify(trf("Made the snapshot %s. It changes nothing yet.", name.c_str()));
+        return;
+    }
+    if (indexOf(m_file.events, name) >= 0) return;
     EventDef e;
     e.name = name;
     m_file.events.push_back(std::move(e));

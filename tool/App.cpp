@@ -121,6 +121,7 @@ void App::startAudio(const std::string& projectDir) {
 
 bool App::init(const std::string& projectDir, const std::string& userDir) {
     m_userDir = userDir;
+    if (!m_userDir.empty()) clearHeard();
     buildCommands(userDir);
     mkkit::loadLanguage();
     if (!languageOverride.empty()) setLanguage(languageOverride);
@@ -144,10 +145,12 @@ void App::shutdown() {
     stopCallbacks();
     stopVoices();
     dropSession();
-    std::error_code ec;
-    if (!m_encodedFile.empty()) std::filesystem::remove(pathOf(m_encodedFile), ec);
-    if (!m_synthFile.empty()) std::filesystem::remove(pathOf(m_synthFile), ec);
+    m_cpuShown = false;
+    updateProfiling();
+    flushSwitches();
     m_mixer.shutdown();
+    discard(m_encodedFile); // now that nothing has them open
+    discard(m_synthFile);
     m_icons.clear();
 }
 
@@ -168,7 +171,7 @@ void App::takePick(mkkit::ProjectPick pick) {
 }
 
 void App::requestProject(const std::string& dir) {
-    if (dirty()) m_nextProject = dir; // drawUnsavedDialog
+    if (dirty() || sessionUnsaved()) m_nextProject = dir; // drawUnsavedDialog
     else openProject(std::string(dir));
 }
 
@@ -197,10 +200,14 @@ bool App::openProject(const std::string& dir) {
     m_mixer.stopAll();
     m_mixer.stopMusic(0.1f);
     dropSession();
+    m_cpuShown = false;
+    updateProfiling();
+    flushSwitches(); // the other project has other games
     m_banksOff.clear();
     m_encoded = {};
     m_synthShown.clear();
     m_synthAsk = m_pedalOn = false;
+    m_synthOut = {};
     m_pedalFor.clear();
     m_settingsRead = 0.0;
 #ifdef MKAUDIO_TOOL_STEAM
@@ -534,6 +541,7 @@ void App::frame(double dt) {
         m_mixer.update(dt);
         updateDecks();
     }
+    updateSwitches();
     updateSession();
     updateEncoded();
     updateSynths();
@@ -584,6 +592,7 @@ void App::frame(double dt) {
         m_cpuShown = false;
         drawProfiler();
         if (const bool on = m_audio && m_cpuShown && !m_profileGame; on != m_cpuOn) m_mixer.setProfiling(m_cpuOn = on);
+        updateProfiling();
         drawProblems();
         drawLive();
         drawPreview(); // last: a new window takes the focus, and in the strip at the bottom that would bring its tab to the front
@@ -1672,7 +1681,10 @@ void App::drawLive() {
 
 // Before a quit or another project: nothing is saved or dropped without the answer
 void App::drawUnsavedDialog() {
-    if ((!m_quitAsked && m_nextProject.empty()) || !m_textsAsked.empty()) return;
+    const bool asked = m_quitAsked || !m_nextProject.empty();
+    if (!asked) m_sessionLeave = false;
+    if (drawSessionLeave(asked && m_textsAsked.empty())) return;
+    if (!asked || !m_textsAsked.empty()) return;
     const auto proceed = [this] {
         if (m_quitAsked) m_quitConfirmed = true;
         else openProject(std::exchange(m_nextProject, std::string()));

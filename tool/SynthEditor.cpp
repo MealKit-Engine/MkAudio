@@ -17,7 +17,10 @@
 #include <cmath>
 #include <filesystem>
 #include <optional>
+#include <string>
+#include <system_error>
 #include <utility>
+#include <vector>
 
 namespace mkaudio::tool {
 namespace form = mktool::form;
@@ -25,7 +28,7 @@ namespace form = mktool::form;
 namespace {
 
 constexpr uint32_t kRate = 48000;
-constexpr float kFileSeconds = 8.0f, kSeam = 0.5f; // of an endless kind in a file
+constexpr size_t kFileFrames = 8 * kRate, kSeam = kRate / 2, kBegin = kRate / 10; // of an endless kind in a file. begin: it fades in there, left out
 
 // The names of SynthEdit.h, for the translation
 [[maybe_unused]] constexpr const char* kWords[] = {
@@ -115,6 +118,27 @@ const App::Wave* App::soundWave(const EventDef& e, const std::string& name) {
     return wave(name);
 }
 
+// ---- Files made only to be heard. On Windows one that is still open can't be deleted, and the mixer closes it a moment after the stop
+void App::discard(std::string& file) {
+    if (!file.empty()) m_discarded.push_back(std::exchange(file, std::string()));
+    std::erase_if(m_discarded, [](const std::string& f) {
+        std::error_code ec;
+        std::filesystem::remove(pathOf(f), ec);
+        return !ec;
+    });
+}
+void App::clearHeard() const { // what a crash left. Another MkAudio may play the new ones
+    std::error_code ec;
+    const auto old = std::filesystem::file_time_type::clock::now() - std::chrono::hours(24);
+    std::vector<std::filesystem::path> gone;
+    for (std::filesystem::directory_iterator it(pathOf(m_userDir), ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code error;
+        const auto written = it->last_write_time(error);
+        if (!error && written < old && heardFile(utf8Of(it->path().filename()))) gone.push_back(it->path());
+    }
+    for (const std::filesystem::path& p : gone) std::filesystem::remove(p, ec);
+}
+
 void App::updateSynths() {
     if (m_synthJob.valid()) {
         if (m_synthJob.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
@@ -139,9 +163,8 @@ void App::playSynth(const SynthDef& def, double from) {
     const uint32_t seed = def.seed ? def.seed : m_synthSeed;
     const std::string look = synthLook(def, seed);
     if (look != m_synthHeard || m_synthFile.empty()) {
-        if (!m_synthFile.empty() && m_sound.active && m_sound.kind == DeckKind::Clip && m_sound.name == m_synthFile) m_mixer.stop(m_sound.handle); // Windows deletes no file that plays
-        std::error_code ec;
-        if (!m_synthFile.empty()) std::filesystem::remove(pathOf(m_synthFile), ec);
+        if (!m_synthFile.empty() && m_sound.active && m_sound.kind == DeckKind::Clip && m_sound.name == m_synthFile) m_mixer.stop(m_sound.handle);
+        discard(m_synthFile);
         m_synthFile = utf8Of(pathOf(m_userDir) / ("synth-" + std::to_string(SDL_GetPerformanceCounter()) + ".wav")); // a new name: the mixer keeps what it has read
         Rendered sound;
         sound.sampleRate = kRate;
@@ -213,7 +236,10 @@ void App::drawSynth(const EventDef& e, NodeDef& n, const NodeDef* base) {
     form::label(tr("Kind"));
     if (ImGui::BeginCombo("##kind", synthText(n.synth).c_str())) {
         for (const SynthKind k : {SynthKind::Wind, SynthKind::Engine, SynthKind::Ui})
-            if (ImGui::Selectable(kindText(k), n.synth.other.empty() && k == n.synth.kind)) n.synth = withKind(n.synth, k);
+            if (ImGui::Selectable(kindText(k), n.synth.other.empty() && k == n.synth.kind)) {
+                n.synth = withKind(n.synth, k);
+                m_partOp = [id, k](EventDef& event) { dropDeadCurves(event, id, k); };
+            }
         ImGui::EndCombo();
     }
     if (!n.synth.other.empty()) {
@@ -300,7 +326,7 @@ void App::drawSynth(const EventDef& e, NodeDef& n, const NodeDef* base) {
         m_synthOut = {presetShown() ? std::string() : e.name, id, n.synth, id + ".wav"};
         askFile(FileAsk::RenderSynth);
     }
-    ImGui::SetItemTooltip("%s", endless ? tr("8 seconds of it without its curves, as a loop, to edit in another program") : tr("As a file, to edit in another program"));
+    ImGui::SetItemTooltip("%s", endless ? tr("About 8 seconds of it without its curves, as a loop, to edit in another program") : tr("As a file, to edit in another program"));
 }
 
 // Revs that rise while the button is held, through the parameters the game will set
@@ -308,6 +334,7 @@ void App::drawPedal(const EventDef& e, const NodeDef& n) {
     if (presetShown() || !eventSelected() || m_file.events[static_cast<size_t>(m_selected)].name != e.name) return;
     const CurveDef *revs = curveTo(e, n.id + ".rpm"), *load = curveTo(e, n.id + ".load");
     const ParamDef *rpm = revs ? findParam(e, revs->from) : nullptr, *gas = load ? findParam(e, load->from) : nullptr;
+    if (revs && !movedByParam(e, *revs)) return; // moves by itself
     form::label(tr("Try it"));
     if (!rpm || rpm->max <= rpm->min) {
         if (ImGui::Button(tr("Add a gas pedal"))) m_partOp = [id = n.id](EventDef& event) { connectPedal(event, id); };
@@ -349,6 +376,7 @@ void App::drawPedal(const EventDef& e, const NodeDef& n) {
 // ---------------------------------------------------------------- A file of it
 
 void App::tookSynth(const std::string& path) {
+    if (m_synthOut.file.empty()) return; // the dialog was opened for another project
     const SynthDef& def = m_synthOut.def;
     std::filesystem::path target = pathOf(path);
     if (!target.has_extension()) target += ".wav";
@@ -356,7 +384,13 @@ void App::tookSynth(const std::string& path) {
     sound.sampleRate = kRate;
     sound.channels = 1;
     const uint32_t seed = def.seed ? def.seed : m_synthSeed;
-    if (synthEndless(def.kind)) sound.samples = seamless(renderSynth(def, seed, kFileSeconds + kSeam, kRate), static_cast<size_t>(kSeam * static_cast<float>(kRate)));
+    if (synthEndless(def.kind)) {
+        const size_t frames = kBegin + loopFrames(def, kFileFrames, kRate) + kSeam;
+        std::vector<float> all = renderSynth(def, seed, static_cast<float>(frames + 1) / static_cast<float>(kRate), kRate);
+        all.resize(frames);
+        all.erase(all.begin(), all.begin() + static_cast<std::ptrdiff_t>(kBegin));
+        sound.samples = seamless(all, kSeam, def.kind == SynthKind::Engine);
+    }
     else sound.samples = renderSynth(def, seed, 0.0f, kRate);
     if (!writeWhole(target, writeWav(sound))) {
         notify(trf("Cannot write %s", utf8Of(target).c_str()), true);

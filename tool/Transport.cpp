@@ -404,8 +404,8 @@ void App::drawPreview() {
     if (voices.size() > 1) {
         form::section(tr("Voices"));
         for (const VoiceInfo& v : voices) {
-            const std::string name = v.event[0] == '\x01' ? std::string(tr("clip alone")) : v.event.substr(0, v.event.find(kCopyMark)); // the mixer's own event for playFile
-            form::fitText((name + (v.paused || v.waiting ? tr(" (pause)") : v.virtualVoice ? tr(" (virtual)") : v.loop ? tr(" (loop)") : "") +
+            const std::string name = eventBehind(v.event);
+            form::fitText(((name.empty() ? std::string(tr("clip alone")) : name) + (v.paused || v.waiting ? tr(" (pause)") : v.virtualVoice ? tr(" (virtual)") : v.loop ? tr(" (loop)") : "") +
                            mkkit::format("  %.2f  %.1f m", static_cast<double>(v.audibility), static_cast<double>(v.distance))).c_str(),
                           ImGui::GetContentRegionAvail().x);
         }

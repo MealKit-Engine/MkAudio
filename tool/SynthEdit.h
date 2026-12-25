@@ -2,6 +2,7 @@
 
 // Editing sounds without a file (mkaudio/Synth.h) without any drawing: ready ones to begin with, another kind, curves on their values, a waveform to look
 // at, and the clip that can take their place.
+#include "Shorthand.h"
 #include "Structure.h"
 #include "mkaudio/Synth.h"
 
@@ -9,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <iterator>
 #include <span>
 #include <string>
 #include <string_view>
@@ -18,6 +20,8 @@
 namespace mkaudio::tool {
 
 inline constexpr float kSynthShown = 4.0f; // seconds of an endless kind in a waveform
+
+inline constexpr SynthKind kEverySynth[] = {SynthKind::Wind, SynthKind::Engine, SynthKind::Ui};
 
 inline bool isSynth(const NodeDef* n) { return n && n->kind == NodeKind::Synth; }
 inline std::string synthClip(const std::string& id) { return "synth:" + id; } // PartInfo::clip and VoiceInfo::clip of it
@@ -74,6 +78,17 @@ inline SynthDef withKind(const SynthDef& def, SynthKind kind) {
     return out;
 }
 
+// Curves on values that the part has no longer as another kind. Those on its volume and pitch, and on values both have, stay
+inline void dropDeadCurves(EventDef& e, const std::string& id, SynthKind kind) {
+    std::erase_if(e.curves, [&](const CurveDef& c) {
+        if (c.target.compare(0, id.size() + 1, id + ".") != 0) return false;
+        const std::string_view name = std::string_view(c.target).substr(id.size() + 1);
+        const uint32_t i = synthKeyNamed(kind, name);
+        if (i < kSynthValues) return !synthKeys(kind)[i].curve;
+        return std::any_of(std::begin(kEverySynth), std::end(kEverySynth), [&](SynthKind k) { return synthKeyNamed(k, name) < kSynthValues; });
+    });
+}
+
 // One more in a holder. Wind and engines go on for ever, which takes a looping event: one that was empty loops from now on. Returns its id
 inline std::string addSynth(EventDef& e, const std::string& holder, const SynthDef& def, const std::string& wish) {
     if (synthEndless(def.kind) && e.clips.empty() && e.nodes.empty()) e.loop = true;
@@ -122,17 +137,52 @@ inline void connectKey(EventDef& e, const std::string& id, const std::string& na
     c.from = param;
     e.curves.push_back(std::move(c));
 }
+// What moves the curve is a parameter of the event, or can be declared as one: not a wave or envelope of it, nor a name with a dot
+inline bool movedByParam(const EventDef& e, const CurveDef& c) { return findParam(e, c.from) || (validId(c.from) && freeId(e, c.from) == c.from); }
+// The parameter of a curve gets a range where it has none: one the event only uses (a global one), or with nothing between its ends. lo, hi: for a
+// curve whose points don't say it
+inline void giveRange(EventDef& e, const CurveDef& c, float lo, float hi) {
+    const auto at = std::find_if(e.params.begin(), e.params.end(), [&](const ParamDef& p) { return p.name == c.from; });
+    if ((at != e.params.end() && at->max > at->min) || !movedByParam(e, c)) return;
+    if (!c.points.empty()) {
+        const auto [least, most] = std::minmax_element(c.points.begin(), c.points.end(), [](const CurvePoint& l, const CurvePoint& r) { return l.x < r.x; });
+        if (most->x > least->x) lo = least->x, hi = most->x;
+    }
+    if (at != e.params.end()) {
+        at->min = lo;
+        at->max = hi;
+        at->initial = std::clamp(at->initial, lo, hi);
+        return;
+    }
+    if (c.from == e.param && canDeclare(e)) { // its own one, in the short form: with all that hangs on it
+        if (e.paramMin == e.paramMax) e.paramMin = lo, e.paramMax = hi;
+        declareParam(e);
+        return;
+    }
+    ParamDef p;
+    p.name = c.from;
+    p.min = lo;
+    p.max = hi;
+    e.params.push_back(std::move(p));
+}
 // The parameters of a gas pedal: revs, and how hard the engine works. Those the event has already are used
 inline void connectPedal(EventDef& e, const std::string& id) {
-    if (const ParamDef* own = findParam(e, "rpm"); own && own->max > own->min && isSynth(findNode(e, id)) && !curveTo(e, id + ".rpm")) {
+    if (!isSynth(findNode(e, id))) return;
+    if (const CurveDef* revs = curveTo(e, id + ".rpm")) {
+        giveRange(e, CurveDef(*revs), 0.0f, 7000.0f);
+    } else if (const ParamDef* own = findParam(e, "rpm"); own && own->max > own->min) {
         CurveDef c;
         c.from = "rpm";
         c.target = id + ".rpm";
         c.points = {{own->min, own->min, CurveShape::Linear}, {own->max, own->max, CurveShape::Linear}};
         e.curves.push_back(std::move(c));
+    } else {
+        connectKey(e, id, "rpm");
     }
-    connectKey(e, id, "rpm");
-    if (!isSynth(findNode(e, id)) || curveTo(e, id + ".load")) return;
+    if (const CurveDef* load = curveTo(e, id + ".load")) {
+        giveRange(e, CurveDef(*load), 0.0f, 1.0f);
+        return;
+    }
     const ParamDef* own = findParam(e, "gas");
     ParamDef p = own && own->max > own->min ? *own : ParamDef{};
     if (!own || own->max <= own->min) {
@@ -169,14 +219,22 @@ inline std::vector<float> peaksOf(const std::vector<float>& samples, uint32_t bi
     }
     return out;
 }
-// The last `fade` samples go over the first ones and are gone: played round, the end meets the start
-inline std::vector<float> seamless(const std::vector<float>& samples, size_t fade) {
+// How long a loop of it is, near `wish` frames: whole cycles of an engine (two turns), so that the end meets the same place of a cycle
+inline size_t loopFrames(const SynthDef& def, size_t wish, uint32_t rate) {
+    const double rpm = def.kind == SynthKind::Engine ? static_cast<double>(synthValue(def, "rpm")) : 0.0;
+    if (rpm <= 0.0) return wish; // wind, or it stands still
+    const double cycle = 120.0 / rpm * static_cast<double>(rate), cycles = std::round(static_cast<double>(wish) / cycle);
+    return cycles < 1.0 ? wish : static_cast<size_t>(std::llround(cycles * cycle)); // below 1: hardly turns
+}
+// The last `fade` samples go over the first ones and are gone: played round, the end meets the start. alike: both are the same wave, whose sum
+// would swell in the middle with the curve that keeps the loudness of noise
+inline std::vector<float> seamless(const std::vector<float>& samples, size_t fade, bool alike) {
     if (fade == 0 || samples.size() < fade * 2) return samples;
     const size_t size = samples.size() - fade;
     std::vector<float> out(samples.begin(), samples.begin() + static_cast<std::ptrdiff_t>(size));
     for (size_t i = 0; i < fade; ++i) {
         const float t = static_cast<float>(i) / static_cast<float>(fade);
-        out[i] = samples[i] * std::sqrt(t) + samples[size + i] * std::sqrt(1.0f - t);
+        out[i] = alike ? samples[i] * t + samples[size + i] * (1.0f - t) : samples[i] * std::sqrt(t) + samples[size + i] * std::sqrt(1.0f - t);
     }
     return out;
 }

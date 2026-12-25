@@ -78,6 +78,7 @@ void App::updateProblems() {
             m_problems = std::move(done.problems);
             m_checkedText = std::move(done.text);
             m_surfaces = std::move(done.surfaces);
+            m_playedKinds = std::move(done.played);
         }
     }
     if (m_project.empty() || !std::exchange(m_checkAsked, false)) return;
@@ -88,10 +89,11 @@ void App::updateProblems() {
     CheckOptions options;
     options.audioFiles = m_clipFiles;
     m_checkJob = std::async(std::launch::async, [text = writeEvents(m_file), file = std::move(resolved), options = std::move(options), assets = pathOf(assetsDir()), texts = m_allTexts, project = pathOf(m_project)]() mutable {
-        codeOptions(project, codeFolders(project), file, options);
+        std::map<std::string, PlayedKind> played;
+        codeOptions(project, codeFolders(project), file, options, &played);
         voiceOptions(assets, texts, options);
         options.surfaces = sceneSurfaces(assets);
-        return CheckJob{text, checkEvents(file, options), options.surfaces};
+        return CheckJob{text, checkEvents(file, options), options.surfaces, std::move(played)};
     });
 }
 
@@ -135,6 +137,7 @@ void App::drawProblems() {
     const bool current = !m_checkedText.empty() && m_checkedText == writeEvents(m_file);
     if (!busy && !current && !ImGui::IsAnyItemActive()) checkProblems(); // checked again after every edit
     std::string create;
+    PlayedKind createAs = PlayedKind::Event;
     ImGui::AlignTextToFramePadding();
     const int errors = static_cast<int>(std::count_if(m_problems.begin(), m_problems.end(), [](const Problem& p) { return p.error; }));
     if (m_checkedText.empty()) ImGui::TextDisabled("%s", tr("Checking..."));
@@ -152,12 +155,13 @@ void App::drawProblems() {
             ImGui::TableNextColumn();
             if (ImGui::Selectable(p.name.empty() ? tr("whole project") : p.name.c_str(), false, ImGuiSelectableFlags_SpanAllColumns)) goTo(p);
             const std::string played = p.issue == Issue::UnknownPlayed ? playedIn(p.detail) : std::string();
-            if (!played.empty() && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) create = played;
+            const PlayedKind kind = playedKind(m_playedKinds, p.detail);
+            if (!played.empty() && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) create = played, createAs = kind;
             if (!played.empty() && ImGui::BeginPopupContextItem("##create")) {
-                if (ImGui::MenuItem(tr("Create this event"))) create = played;
+                if (ImGui::MenuItem(kind == PlayedKind::Music ? tr("Create this track") : kind == PlayedKind::Snapshot ? tr("Create this snapshot") : tr("Create this event"))) create = played, createAs = kind;
                 ImGui::EndPopup();
             }
-            ImGui::SetItemTooltip("%s", !played.empty() ? tr("Double-click to create this event") : p.kind == "clip" ? tr("Click to hear this clip alone") : p.name.empty() ? tr("The sum of all clips") : tr("Click to show it"));
+            ImGui::SetItemTooltip("%s", !played.empty() ? tr("Double-click to create it") : p.kind == "clip" ? tr("Click to hear this clip alone") : p.name.empty() ? tr("The sum of all clips") : tr("Click to show it"));
             ImGui::TableNextColumn();
             ImGui::PushStyleColor(ImGuiCol_Text, p.error ? mkkit::danger() : mkkit::warning());
             ImGui::TextWrapped("%s", trf(issueText(p.issue), p.detail.c_str()).c_str());
@@ -167,7 +171,7 @@ void App::drawProblems() {
         ImGui::EndTable();
     }
     ImGui::End();
-    if (!create.empty()) createPlayed(create);
+    if (!create.empty()) createPlayed(create, createAs);
 }
 
 // ---------------------------------------------------------------- Profiler
@@ -201,7 +205,10 @@ void App::sampleProfile() {
         std::vector<VoiceInfo> voices;
         m_mixer.voices(voices);
         for (const VoiceInfo& v : voices)
-            if (!v.waiting) add(v.event[0] == '\x01' ? std::string(tr("clip alone")) : v.event.substr(0, v.event.find(kCopyMark)), v.virtualVoice);
+            if (!v.waiting) {
+                const std::string name = eventBehind(v.event);
+                add(name.empty() ? std::string(tr("clip alone")) : name, v.virtualVoice);
+            }
         std::vector<BusInfo> buses;
         m_mixer.buses(buses);
         if (!buses.empty()) s.peak = buses[0].peak;
@@ -306,7 +313,7 @@ void App::drawProfiler() {
     if (m_profileGame) {
         for (const LiveDrop& d : m_liveDrops.drops) addDrop(d.event, d.time, d.reason.c_str());
     } else {
-        for (const CullInfo& c : m_mixer.culls()) addDrop(c.event.substr(0, c.event.find(kCopyMark)), c.time, c.reason); // the mixer's clock runs with m_time
+        for (const CullInfo& c : m_mixer.culls()) addDrop(eventBehind(c.event), c.time, c.reason); // the mixer's clock runs with m_time
     }
     std::vector<std::string> rows;
     for (size_t i = 0; i < peaks.size(); ++i)

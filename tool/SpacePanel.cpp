@@ -425,7 +425,7 @@ void App::drawProfilerSpace() {
         std::vector<VoiceInfo> voices;
         m_mixer.voices(voices);
         for (const VoiceInfo& v : voices)
-            if (!v.waiting && v.event[0] != '\x01' && (v.distance > 0.0f || v.blocked > 0.0f)) rows.push_back({v.event.substr(0, v.event.find(kCopyMark)), v.room, v.distance, v.blocked, v.listener, v.viaPortal, v.virtualVoice});
+            if (!v.waiting && !eventBehind(v.event).empty() && (v.distance > 0.0f || v.blocked > 0.0f)) rows.push_back({eventBehind(v.event), v.room, v.distance, v.blocked, v.listener, v.viaPortal, v.virtualVoice});
     }
     form::section(tr("In space"));
     if (m_profileGame) {

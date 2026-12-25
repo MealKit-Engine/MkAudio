@@ -4,6 +4,7 @@
 #include "AppShared.h"
 #include "CurveEditor.h"
 #include "Markers.h"
+#include "MusicEdit.h"
 #include "Strings.h"
 
 #include <mkkit/Controls.h>

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Dialogue.h"
+#include "GameSession.h"
 #include "LiveDrops.h"
 #include "LivePreview.h"
 #include "Mixing.h"
@@ -199,12 +200,12 @@ private:
     void auditionPicked(bool solo);
     void auditionLetters(const std::string& name, std::vector<std::string>& mute, std::vector<std::string>& solo);
     // Versions of an event (Versions.cpp): A against B, and what each one was in this run
-    struct Compare {
+    struct VersionPair { // not Compare: mkaudio has one of that name
         std::string event;
         EventDef a;
         bool showA = false;
     };
-    std::optional<Compare> m_compare;
+    std::optional<VersionPair> m_compare;
     std::optional<EventDef> m_trial; // played in place of the event with its name: a version from the list while it is open, or a clip's loop
     bool m_trialSeam = false;        // the latter: as long as it plays
     Versions m_versions;
@@ -553,7 +554,6 @@ private:
     void layoutDocks(unsigned dockspace);
 
     // Soundboard.cpp, and TopView.cpp: where the listener and the sounds are
-    static constexpr char kCopyMark = '\x02'; // in the name of a copy of an event only the preview has
     Board* board(); // null: there is none
     void loadBoards();
     void keepBoards();
@@ -805,6 +805,9 @@ private:
     std::future<SynthJob> m_synthJob;
     uint32_t m_synthSeed = 1; // of the example that is seen and heard when a synth has no seed
     std::string m_synthFile, m_synthHeard; // played alone, and its look
+    std::vector<std::string> m_discarded;  // files that are still to be deleted
+    void discard(std::string& file);
+    void clearHeard() const;
     struct {
         std::string event, id; // event empty: of a preset
         SynthDef def;
@@ -842,11 +845,13 @@ private:
         std::string text; // the events as they were checked
         std::vector<Problem> problems;
         std::vector<std::string> surfaces;
+        std::map<std::string, PlayedKind> played;
     };
     void checkProblems();
     void updateProblems();
     void goTo(const Problem& p);
     std::vector<Problem> m_problems;
+    std::map<std::string, PlayedKind> m_playedKinds; // names the code plays and nobody defined: what they would be
     std::string m_checkedText;
     bool m_checkAsked = false;
     std::future<CheckJob> m_checkJob;
@@ -868,7 +873,8 @@ private:
     // Recorded sessions, CPU, banks, how clips are shipped (SessionPanel.cpp)
     enum class SessionState : uint8_t { None, Preview, Game, Fetching }; // Fetching: stopped, the rest is still coming from the game
     struct SessionPart {
-        bool ok = false;
+        bool ok = false, refused = false; // refused: failed at once, GameSigns
+        int status = 0;
         uint64_t first = 0, next = 0;
         std::string head, data;
     };
@@ -893,7 +899,15 @@ private:
     void drawCompression(EventDef& e);
     void encodeClip(const std::string& clip, const std::string& codec);
     void updateEncoded();
-    void createPlayed(const std::string& name);
+    void createPlayed(const std::string& name, PlayedKind kind);
+    bool sessionUnsaved() const; // also one that is being made
+    bool drawSessionLeave(bool ask); // before the project goes: true while it asks
+    void updateSwitches();
+    void flushSwitches(); // the last chance to send them
+    void updateProfiling();
+    GameSwitches m_switches;
+    GameSwitches::Ask m_switchAsked; // that m_switchJob is about
+    std::future<int> m_switchJob;
     SessionState m_sessionState = SessionState::None;
     std::unique_ptr<SessionRecorder> m_recorder;
     std::unique_ptr<SessionReader> m_session; // that is looked at
@@ -905,8 +919,12 @@ private:
     std::vector<float> m_sessionVoices; // over the time bar
     std::future<SessionPart> m_sessionJob;
     bool m_sessionShown = false, m_sessionSaved = true, m_sessionSound = false, m_sessionPlays = false, m_sessionLost = false, m_sessionRecordNext = false, m_sessionFocused = false;
-    bool m_cpuShown = false, m_cpuOn = false, m_cpuOld = false;
-    uint32_t m_cpuPid = 0;
+    bool m_sessionEnds = false;    // the request that runs was sent after the game had stopped recording
+    bool m_sessionRefused = false; // the last one failed at once
+    bool m_sessionReplace = false; // the user agreed that "Open" takes the place of the one that isn't saved
+    bool m_sessionLeave = false;   // the project may go without saving it
+    bool m_cpuShown = false, m_cpuOn = false;
+    uint32_t m_cpuPid = 0; // the game that measures it for us
     double m_cpuAsk = 0.0;
     std::set<std::string> m_banksOff; // unloaded here
     std::string m_settingsText; // mealkit.project

@@ -117,7 +117,7 @@ bool App::showsA() const {
 void App::startCompare() {
     if (!eventSelected() || presetShown()) return;
     const EventDef& e = m_file.events[static_cast<size_t>(m_selected)];
-    m_compare = Compare{e.name, e, false};
+    m_compare = VersionPair{e.name, e, false};
 }
 
 void App::switchCompare() {

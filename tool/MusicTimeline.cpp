@@ -3,6 +3,7 @@
 #include "App.h"
 #include "AppShared.h"
 #include "Markers.h"
+#include "MusicEdit.h"
 #include "Strings.h"
 
 #include <mkkit/Controls.h>

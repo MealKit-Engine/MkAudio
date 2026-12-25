@@ -272,7 +272,7 @@ void App::drawFader(BusDef& b, const BusInfo& now, float height, const std::vect
         int heard = 0;
         for (const VoiceInfo& v : voices) {
             const EventDef* e = nullptr;
-            const std::string name = v.event.substr(0, v.event.find(kCopyMark));
+            const std::string name = eventBehind(v.event);
             for (const EventDef& o : m_file.events)
                 if (o.name == name) e = &o;
             if (!e || v.waiting || hdrBus(m_file, e->bus) != b.name) continue;

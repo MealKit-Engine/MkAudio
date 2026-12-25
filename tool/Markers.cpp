@@ -236,7 +236,7 @@ void App::drawCallbacks() {
         ImGui::TableNextColumn();
         ImGui::TextUnformatted(noticeText(n.kind));
         ImGui::TableNextColumn();
-        std::string text = n.name.empty() ? std::string(tr("clip alone")) : n.name.substr(0, n.name.find(kCopyMark)); // playFile has no name; a soundboard row may play a copy
+        std::string text = eventBehind(n.name).empty() ? std::string(tr("clip alone")) : eventBehind(n.name); // playFile has no name; a soundboard row may play a copy
         if (n.kind == NoticeKind::Marker || n.kind == NoticeKind::MusicMarker || n.kind == NoticeKind::MusicSection) text += ": " + n.marker;
         if (n.kind == NoticeKind::Ended || n.kind == NoticeKind::MusicEnded) text += ": " + std::string(reasonText(n.reason));
         if (n.kind == NoticeKind::MusicBar || n.kind == NoticeKind::MusicBeat) text += ": " + std::to_string(n.bar + 1) + (n.kind == NoticeKind::MusicBeat ? "." + std::to_string(n.beat + 1) : std::string());

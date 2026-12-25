@@ -18,7 +18,7 @@
 
 namespace mkaudio::tool {
 
-inline constexpr uint32_t kStemsMost = 8; // kMaxStems of the runtime: plain stems and those with settings together
+inline constexpr uint32_t kStemsMost = kMusicStems; // kMaxStems of the runtime: plain stems and those with settings together
 
 // ---------------------------------------------------------------- Names
 

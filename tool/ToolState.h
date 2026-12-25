@@ -27,6 +27,17 @@ int indexOf(const std::vector<Item>& items, std::string_view name) {
     return name.empty() || at == items.end() ? -1 : static_cast<int>(at - items.begin());
 }
 
+// The name of a playing sound, as the mixer has it: that of its event, also for a copy of it that only the preview has. Empty: a file alone
+inline constexpr char kCopyMark = '\x02', kFileMark = '\x01';
+inline std::string eventBehind(std::string_view name) { return name.empty() || name.front() == kFileMark ? std::string() : std::string(name.substr(0, name.find(kCopyMark))); }
+
+// "synth-123.wav", "shipped-123.ogg": files in the user's folder that were made only to be heard
+inline bool heardFile(std::string_view name) {
+    const size_t digits = name.starts_with("synth-") ? 6 : name.starts_with("shipped-") ? 8 : 0;
+    const size_t dot = name.find('.');
+    return digits > 0 && dot != std::string_view::npos && dot > digits && name.substr(digits, dot - digits).find_first_not_of("0123456789") == std::string_view::npos;
+}
+
 // The place of `name` in a list that was read again. Gone: what is at its place now (`was`), -1 when the list is empty or nothing was selected
 template <class Item>
 int carryIndex(const std::vector<Item>& items, const std::string& name, int was) {

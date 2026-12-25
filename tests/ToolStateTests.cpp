@@ -2,6 +2,7 @@
 #include "TestKit.h"
 
 #include "../tool/Dialogue.h"
+#include "../tool/GameSession.h"
 #include "../tool/Markers.h"
 #include "../tool/Mixing.h"
 #include "../tool/MusicEdit.h"
@@ -12,12 +13,17 @@
 #include "../tool/UserStore.h"
 #include "../tool/VoiceProgram.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <future>
+#include <map>
+#include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -815,15 +821,123 @@ void testSynths() {
     CHECK(revs > 0.95f && revs <= 1.0f && revsAfter(revs, false, 0.1f, 100.0f) < 0.11f);
     const std::vector<float> peaks = peaksOf({0.1f, -0.5f, 2.0f, 0.0f}, 2);
     CHECK(peaks.size() == 2 && peaks[0] == 0.5f && peaks[1] == 1.0f && peaksOf({}, 2).empty());
-    const std::vector<float> round = seamless({5.0f, 1.0f, 2.0f, 3.0f, 4.0f, 9.0f}, 2);
+    const std::vector<float> round = seamless({5.0f, 1.0f, 2.0f, 3.0f, 4.0f, 9.0f}, 2, false);
     CHECK(round.size() == 4 && round[0] == 4.0f && round[3] == 3.0f); // after 3 comes 4
-    CHECK(seamless({1.0f}, 2).size() == 1);
+    CHECK(seamless({1.0f}, 2, false).size() == 1);
+    const std::vector<float> flat = seamless(std::vector<float>(300, 0.5f), 100, true);
+    CHECK((flat.size() == 200 && std::all_of(flat.begin(), flat.end(), [](float v) { return std::fabs(v - 0.5f) < 1e-5f; }))); // no swell
+}
+
+void testEngineLoop() {
+    SynthDef def = defaultSynth(SynthKind::Engine);
+    setSynthKey(def, "rpm", 1100.0f);
+    const double cycle = 120.0 / 1100.0 * 48000.0;
+    const size_t frames = loopFrames(def, 384000, 48000);
+    const double cycles = static_cast<double>(frames) / cycle;
+    CHECK(std::fabs(cycles - std::round(cycles)) < 1e-3 && std::fabs(static_cast<double>(frames) - 384000.0) <= cycle * 0.5 + 1.0);
+    setSynthKey(def, "rpm", 0.0f);
+    CHECK(loopFrames(def, 384000, 48000) == 384000);
+    setSynthKey(def, "rpm", 1.0f); // a cycle takes two minutes
+    CHECK(loopFrames(def, 384000, 48000) == 384000);
+    CHECK(loopFrames(defaultSynth(SynthKind::Wind), 1000, 48000) == 1000);
+}
+
+void testPedal() {
+    // The curve is moved by a parameter the event doesn't declare
+    EventDef e;
+    e.name = "car";
+    const std::string id = addSynth(e, {}, defaultSynth(SynthKind::Engine), "motor");
+    e.curves.push_back({"revs", "motor.rpm", {{500.0f, 500.0f, CurveShape::Linear}, {6000.0f, 6000.0f, CurveShape::Linear}}});
+    connectPedal(e, id);
+    const ParamDef* revs = findParam(e, "revs");
+    CHECK(revs && revs->min == 500.0f && revs->max == 6000.0f && findParam(e, "gas") && e.params.size() == 2 && e.curves.size() == 2);
+    connectPedal(e, id);
+    CHECK(e.params.size() == 2 && e.curves.size() == 2);
+    e.params[0].max = e.params[0].min; // nothing between its ends
+    connectPedal(e, id);
+    CHECK(e.params.size() == 2 && e.params[0].max == 6000.0f);
+
+    // The event's own one, in the short form, and a curve that says no range
+    EventDef own;
+    addSynth(own, {}, defaultSynth(SynthKind::Engine), "motor");
+    own.param = "speed";
+    own.paramMin = 0.0f;
+    own.paramMax = 90.0f;
+    own.curves.push_back({"speed", "motor.rpm", {{0.0f, 900.0f, CurveShape::Linear}}});
+    connectPedal(own, "motor");
+    CHECK(findParam(own, "speed") && findParam(own, "speed")->max == 90.0f);
+
+    // Moved by a wave: no pedal can
+    EventDef wave;
+    addSynth(wave, {}, defaultSynth(SynthKind::Engine), "motor");
+    wave.modulators.push_back(ModulatorDef{});
+    wave.modulators[0].name = "wobble";
+    wave.curves.push_back({"wobble", "motor.rpm", {{0.0f, 900.0f, CurveShape::Linear}, {1.0f, 1000.0f, CurveShape::Linear}}});
+    CHECK(!movedByParam(wave, wave.curves[0]) && movedByParam(own, own.curves[0]));
+    connectPedal(wave, "motor");
+    CHECK(!findParam(wave, "wobble"));
+
+    // Another kind takes the curves that have nothing to move
+    e.curves.push_back({"revs", "motor.volume", {{0.0f, 1.0f, CurveShape::Linear}}});
+    dropDeadCurves(e, "motor", SynthKind::Wind);
+    CHECK(e.curves.size() == 1 && e.curves[0].target == "motor.volume");
+}
+
+void testSoundNames() {
+    CHECK(eventBehind("push") == "push" && eventBehind(std::string("push") + kCopyMark + "3") == "push");
+    CHECK(eventBehind(std::string(1, kFileMark) + "a.wav").empty() && eventBehind("").empty());
+    CHECK(heardFile("synth-123.wav") && heardFile("shipped-9.opus") && !heardFile("synth-wind.wav") && !heardFile("synth-.wav") && !heardFile("synth-12") && !heardFile("a.wav"));
+    CHECK(namesSounds(".fx") && namesSounds(".bindings") && namesSounds(".c") && !namesSounds(".events") && !namesSounds(".wav"));
+    std::map<std::string, PlayedKind> kinds = {{"calm", PlayedKind::Music}, {"calm (src/A.cpp:4)", PlayedKind::Music}, {"calm (src/B.cpp:9)", PlayedKind::Event}, {"night", PlayedKind::Snapshot}};
+    CHECK(playedKind(kinds, "calm (src/B.cpp:9)") == PlayedKind::Event && playedKind(kinds, "calm (elsewhere)") == PlayedKind::Music);
+    CHECK(playedKind(kinds, "night (src/A.cpp:1)") == PlayedKind::Snapshot && playedKind(kinds, "push (src/A.cpp:1)") == PlayedKind::Event);
+}
+
+void testGameSession() {
+    // Loading or at a breakpoint is not gone, for however long
+    CHECK((!gameGone({true, true, false, 600.0}) && !gameGone({true, true, true, 600.0}) && !gameGone({false, false, true, 1.0})));
+    CHECK((gameGone({false, true, false, 3.0}) && gameGone({true, false, true, 3.0}))); // left the list, crashed
+
+    GameSwitches s;
+    s.want(1, "record", "on=0");
+    std::optional<GameSwitches::Ask> ask = s.due({1}, 0.0);
+    CHECK(ask && ask->pid == 1 && ask->body == "on=0");
+    if (!ask) return;
+    s.answered(*ask, 0, 0.0); // no answer: again, a moment later
+    CHECK(s.waits(1, "record") && !s.due({1}, 0.5) && s.due({1}, 1.5));
+    s.answered(*ask, 200, 1.5);
+    CHECK(!s.waits(1, "record") && !s.due({1}, 9.0));
+
+    s.want(1, "profile", "on=1");
+    ask = s.due({1}, 0.0);
+    s.want(1, "profile", "on=0"); // changed while it was on its way
+    if (ask) s.answered(*ask, 200, 0.0);
+    ask = s.due({1}, 0.0);
+    CHECK(ask && ask->body == "on=0");
+    if (ask) s.answered(*ask, 404, 0.0); // an older engine: never again
+    s.want(1, "profile", "on=1");
+    CHECK(s.old(1, "profile") && !s.waits(1, "profile") && !s.old(2, "profile"));
+
+    s.want(2, "record", "on=0");
+    CHECK(!s.due({1}, 0.0) && !s.waits(2, "record")); // that game has ended
+    s.want(2, "record", "on=0");
+    CHECK(s.takeAll().size() == 1 && !s.waits(2, "record"));
+
+    // Letting go of an answer doesn't wait for it
+    std::promise<void> go;
+    CHECK(inBackground([] { return 7; }).get() == 7);
+    { const std::future<int> dropped = inBackground([may = go.get_future().share()] { return may.wait(), 1; }); }
+    go.set_value();
 }
 
 } // namespace
 
 // Called by main() of MixerTests.cpp
 void toolStateTests() {
+    testEngineLoop();
+    testPedal();
+    testSoundNames();
+    testGameSession();
     testSelection();
     testRenames();
     testRunningGames();
