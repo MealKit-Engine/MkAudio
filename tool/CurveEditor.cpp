@@ -16,8 +16,6 @@ namespace form = mktool::form;
 
 namespace {
 
-constexpr float kLowest = 20.0f; // Hz, the first one over "off"
-
 std::string number(float v) {
     char text[32];
     std::snprintf(text, sizeof(text), "%.4g", static_cast<double>(v));
@@ -66,21 +64,22 @@ bool curveEditor(const char* id, std::vector<CurvePoint>& points, const CurveVie
     }
     const auto xOf = [&](float x) { return p0.x + pad + (std::clamp(x, xMin, xMax) - xMin) / (xMax - xMin) * (size.x - 2 * pad); };
     const auto xAt = [&](float px) { return xMin + std::clamp((px - p0.x - pad) / (size.x - 2 * pad), 0.0f, 1.0f) * (xMax - xMin); };
-    const float octaves = view.hertz ? std::log(std::max(yMax, kLowest * 2.0f) / kLowest) : 1.0f;
+    const bool log = view.logFrom > 0.0f;
+    const float octaves = log ? std::log(std::max(yMax, view.logFrom * 2.0f) / view.logFrom) : 1.0f;
     const auto yOf = [&](float y) {
-        const float t = view.hertz ? (y <= kLowest ? 0.0f : std::log(y / kLowest) / octaves) : (y - yMin) / (yMax - yMin);
+        const float t = log ? (y <= view.logFrom ? 0.0f : std::log(y / view.logFrom) / octaves) : (y - yMin) / (yMax - yMin);
         return p1.y - pad - std::clamp(t, 0.0f, 1.0f) * (size.y - 2 * pad);
     };
     const auto yAt = [&](float py) {
         const float t = std::clamp((p1.y - pad - py) / (size.y - 2 * pad), 0.0f, 1.0f);
-        if (!view.hertz) return rounded(yMin + t * (yMax - yMin), yMax - yMin);
-        const float y = kLowest * std::exp(t * octaves);
-        return t <= 0.0f ? 0.0f : std::min(rounded(y, y), yMax);
+        if (!log) return rounded(yMin + t * (yMax - yMin), yMax - yMin);
+        const float y = view.logFrom * std::exp(t * octaves);
+        return t <= 0.0f ? yMin : std::min(rounded(y, y), yMax);
     };
     const auto valueText = [&](const CurvePoint& p) {
         char y[48];
         std::snprintf(y, sizeof(y), view.yFormat, static_cast<double>(p.y));
-        return number(p.x) + ": " + (view.hertz && p.y <= 0.0f ? tr("off") : y);
+        return number(p.x) + ": " + (view.offAtZero && p.y <= 0.0f ? tr("off") : y);
     };
 
     bool changed = false;
@@ -187,7 +186,7 @@ bool curveEditor(const char* id, std::vector<CurvePoint>& points, const CurveVie
             form::label(tr("Value"));
             ImGui::InputFloat("##y", &y, 0.0f, 0.0f, "%.6g");
             if (ImGui::IsItemDeactivatedAfterEdit() && std::isfinite(y) && y != p.y) {
-                p.y = std::max(y, 0.0f);
+                p.y = std::max(y, view.yLeast);
                 changed = true;
             }
             ImGui::Separator();

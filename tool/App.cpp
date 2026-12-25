@@ -492,6 +492,7 @@ void App::frame(double dt) {
         drawBuses();
         drawMusic();
         drawMix();
+        if (const auto op = std::exchange(m_busOp, nullptr)) op();
         drawTopView();
         drawSoundboard();
         keepBoards();
@@ -507,6 +508,7 @@ void App::frame(double dt) {
         settleMany();
         applyAudition();
         applyToMixer();
+        applyOutput();
         snapshot();
         updateLivePreview();
     }
@@ -944,6 +946,7 @@ void App::drawEventSound(EventDef& e) {
         form::label("");
         ImGui::TextColored(mkkit::warning(), "%s", tr("not defined (made under master)"));
     }
+    drawEventLoudness(e);
     setting(e, tr("Loop"), nullptr, &EventDef::loop);
     if (iconButton(kIconLoop, tr("Loop"), false, tr("Plays again from the start until the game stops it"), e.loop)) e.loop = !e.loop;
     ImGui::EndDisabled();
@@ -1018,6 +1021,8 @@ void App::drawEventRules(EventDef& e) {
     }
 
     drawEventParams(e);
+
+    drawEventEffects(e);
 
     // ---- When it starts, ends and comes again
     summary.clear();
@@ -1146,11 +1151,9 @@ std::string App::clipList() {
     return picked;
 }
 
-namespace {
-
 // Name field that only takes valid, unused names (renaming happens when editing ends)
 bool nameField(const char* label, std::string& name, char* buf, size_t size, int& editing, int index, const std::function<bool(const std::string&)>& taken,
-               std::string& status, const char* tooltip = nullptr) {
+               std::string& status, const char* tooltip) {
     if (editing != index) {
         std::snprintf(buf, size, "%s", name.c_str());
         editing = index;
@@ -1168,8 +1171,6 @@ bool nameField(const char* label, std::string& name, char* buf, size_t size, int
     std::snprintf(buf, size, "%s", name.c_str());
     return false;
 }
-
-} // namespace
 
 bool busCombo(const char* label, std::string& bus, const EventFile& file, bool allowNone, bool master) {
     bool changed = false;
@@ -1192,204 +1193,6 @@ bool busCombo(const char* label, std::string& bus, const EventFile& file, bool a
         ImGui::EndCombo();
     }
     return changed;
-}
-
-// ---------------------------------------------------------------- Buses
-
-void App::drawBuses() {
-    bool* open = m_shell.dock.panel("Buses"); // nullptr: closed
-    if (!open) return;
-    ImGui::Begin(panelTitle(kIconLayers, "Buses").c_str(), open);
-    std::vector<BusInfo> live;
-    if (m_audio) m_mixer.buses(live);
-    auto peakOf = [&](const std::string& name) {
-        for (const BusInfo& b : live)
-            if (b.name == name) return b.peak;
-        return 0.0f;
-    };
-    int removeAt = -1;
-    auto infoOf = [&](const std::string& name) {
-        for (const BusInfo& b : live)
-            if (b.name == name) return b;
-        return BusInfo{};
-    };
-    // As wide as its cell, clear until hovered; a longer text is cut at the end of the cell
-    const auto flatButton = [](const char* text) {
-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
-        ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.0f, 0.5f));
-        const bool pressed = ImGui::Button(text, ImVec2(-FLT_MIN, 0.0f));
-        ImGui::PopStyleVar();
-        ImGui::PopStyleColor();
-        return pressed;
-    };
-    if (ImGui::BeginTable("##buses", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
-        // Fixed shares: a long list of effects is cut (its tooltip has all of it) instead of squeezing the others
-        ImGui::TableSetupColumn(tr("Bus"), ImGuiTableColumnFlags_WidthStretch, 1.5f);
-        ImGui::TableSetupColumn(tr("Parent"), ImGuiTableColumnFlags_WidthStretch, 1.1f);
-        ImGui::TableSetupColumn(tr("Mix volume"), ImGuiTableColumnFlags_WidthStretch, 1.0f);
-        ImGui::TableSetupColumn(tr("Level"), ImGuiTableColumnFlags_WidthStretch, 0.8f);
-        ImGui::TableSetupColumn(tr("Effects"), ImGuiTableColumnFlags_WidthStretch, 1.4f);
-        ImGui::TableHeadersRow();
-        auto meter = [&](const std::string& name) {
-            const float p = peakOf(name);
-            char overlay[16];
-            std::snprintf(overlay, sizeof(overlay), "%.2f", p);
-            ImGui::ProgressBar(std::min(p, 1.0f), ImVec2(-FLT_MIN, 0), overlay);
-        };
-        const char* addBus = nullptr;
-        for (const char* b : kStandardBuses) {
-            if (std::any_of(m_file.buses.begin(), m_file.buses.end(), [&](const BusDef& d) { return d.name == b; })) continue;
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn();
-            auditionLetters(b, m_audition.muteBuses, m_audition.soloBuses);
-            ImGui::SameLine();
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextUnformatted(b);
-            ImGui::TableNextColumn();
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextDisabled(std::string(b) == "master" ? "-" : "master");
-            ImGui::TableNextColumn();
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextDisabled("1.00");
-            ImGui::TableNextColumn();
-            meter(b);
-            ImGui::TableNextColumn();
-            if (flatButton((std::string(tr("none...")) + "##" + b).c_str())) addBus = b;
-            ImGui::SetItemTooltip("%s", tr("Lists this bus below, to give it effects, a mix volume or a parent"));
-        }
-        if (addBus) {
-            BusDef b;
-            b.name = addBus;
-            m_file.buses.push_back(b);
-        }
-        for (size_t i = 0; i < m_file.buses.size(); ++i) {
-            BusDef& b = m_file.buses[i];
-            ImGui::PushID(static_cast<int>(i));
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn();
-            auditionLetters(b.name, m_audition.muteBuses, m_audition.soloBuses);
-            ImGui::SameLine();
-            form::fitText(b.name.c_str(), ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() - ImGui::GetStyle().ItemSpacing.x);
-            ImGui::SameLine();
-            if (iconButton(kIconRemove, tr("Remove"))) removeAt = static_cast<int>(i);
-            ImGui::TableNextColumn();
-            if (b.name != "master") {
-                ImGui::SetNextItemWidth(-FLT_MIN);
-                if (ImGui::BeginCombo("##parent", b.parent.c_str())) {
-                    for (const char* s : kStandardBuses)
-                        if (b.name != s && ImGui::Selectable(s, b.parent == s)) b.parent = s;
-                    for (const BusDef& o : m_file.buses)
-                        if (o.name != b.name && !std::any_of(std::begin(kStandardBuses), std::end(kStandardBuses), [&](const char* s) { return o.name == s; }) &&
-                            ImGui::Selectable(o.name.c_str(), b.parent == o.name))
-                            b.parent = o.name;
-                    ImGui::EndCombo();
-                }
-            } else {
-                ImGui::AlignTextToFramePadding();
-                ImGui::TextDisabled("-");
-            }
-            ImGui::TableNextColumn();
-            ImGui::SetNextItemWidth(-FLT_MIN);
-            form::slider("##mix", &b.volume, 0.0f, 1.5f, "%.2f");
-            ImGui::TableNextColumn();
-            meter(b.name);
-            ImGui::TableNextColumn();
-            std::string summary;
-            const auto part = [&](const std::string& text) { summary += (summary.empty() ? "" : ", ") + text; };
-            const BusInfo now = infoOf(b.name);
-            if (b.highpass > 0.0f || b.eqLow != 0.0f || b.eqMid != 0.0f || b.eqHigh != 0.0f) part(tr("EQ"));
-            if (b.compressor) part(b.sidechain.empty() ? std::string(tr("compressor")) : trf("compressed by %s", b.sidechain.c_str()));
-            if (now.compressor && now.compressorGain < 0.98f) summary += mkkit::format(" (%.1f dB)", static_cast<double>(20.0f * std::log10(std::max(now.compressorGain, 1e-4f))));
-            if (b.echoTime > 0.0f) part(tr("echo"));
-            if (b.reverb) part(tr("reverb"));
-            if (!b.duckBy.empty()) part(trf("ducked by %s", b.duckBy.c_str()));
-            if (now.duck < 0.999f) summary += trf(" (now %d%%)", static_cast<int>(now.duck * 100.0f + 0.5f));
-            if (b.limiter) part(tr("limiter"));
-            if (now.limiter && now.limiterGain < 0.999f) summary += mkkit::format(" (%.1f dB)", static_cast<double>(20.0f * std::log10(std::max(now.limiterGain, 1e-4f))));
-            if (flatButton(((summary.empty() ? std::string(tr("none...")) : summary + "...") + "###effects").c_str())) ImGui::OpenPopup("fx");
-            if (!summary.empty()) ImGui::SetItemTooltip("%s", summary.c_str());
-            if (ImGui::BeginPopup("fx")) {
-                ImGui::Dummy(ImVec2(320.0f * form::dpi(), 0.0f)); // a popup sizes to its content: room for the two columns
-                const auto band = [](const char* name, const char* id, float* db, const char* hzId, float* hz, float lo, float hi) {
-                    const float width = form::label(name);
-                    ImGui::SetNextItemWidth((width - ImGui::GetStyle().ItemSpacing.x) * 0.5f);
-                    form::slider(id, db, -18.0f, 18.0f, "%+.1f dB");
-                    ImGui::SameLine();
-                    ImGui::SetNextItemWidth((width - ImGui::GetStyle().ItemSpacing.x) * 0.5f);
-                    form::slider(hzId, hz, lo, hi, "%.0f Hz", ImGuiSliderFlags_Logarithmic);
-                };
-                form::label(tr("High-pass"), tr("Cuts everything lower than this: rumble under voices, for example"));
-                form::slider("##highpass", &b.highpass, 0.0f, 2000.0f, b.highpass > 0.0f ? tr("%.0f Hz") : tr("off"), ImGuiSliderFlags_Logarithmic);
-                band(tr("Lows"), "##eqLow", &b.eqLow, "##eqLowHz", &b.eqLowHz, 40.0f, 800.0f);
-                band(tr("Mids"), "##eqMid", &b.eqMid, "##eqMidHz", &b.eqMidHz, 200.0f, 8000.0f);
-                band(tr("Highs"), "##eqHigh", &b.eqHigh, "##eqHighHz", &b.eqHighHz, 1500.0f, 16000.0f);
-                checkbox(tr("Compressor"), &b.compressor);
-                ImGui::SetItemTooltip("%s", tr("Turns the bus down while it is over the threshold, so loud and quiet sounds come closer together"));
-                if (b.compressor) {
-                    form::label(tr("Listens to"), tr("Another bus here (a sidechain) turns this one down by how loud that one is: smoother than ducking"));
-                    busCombo("##sidechain", b.sidechain, m_file, true);
-                    if (b.sidechain == b.name) b.sidechain.clear();
-                    form::label(tr("Threshold"));
-                    form::slider("##compThreshold", &b.compThreshold, -60.0f, 0.0f, "%.1f dB");
-                    form::label(tr("Ratio"));
-                    form::slider("##compRatio", &b.compRatio, 1.0f, 20.0f, "%.1f : 1", ImGuiSliderFlags_Logarithmic);
-                    form::label(tr("Attack"));
-                    ImGui::DragFloat("##compAttack", &b.compAttack, 0.001f, 0.0f, 1.0f, "%.3f s", ImGuiSliderFlags_AlwaysClamp);
-                    form::label(tr("Release"));
-                    ImGui::DragFloat("##compRelease", &b.compRelease, 0.005f, 0.0f, 5.0f, "%.2f s", ImGuiSliderFlags_AlwaysClamp);
-                    form::label(tr("Makeup"), tr("Volume added after it"));
-                    form::slider("##compMakeup", &b.compMakeup, 0.0f, 24.0f, "%.1f dB");
-                }
-                bool echo = b.echoTime > 0.0f;
-                if (checkbox(tr("Echo"), &echo)) b.echoTime = echo ? 0.3f : 0.0f;
-                if (echo) {
-                    form::label(tr("Time"));
-                    form::slider("##echoTime", &b.echoTime, 0.01f, 2.0f, "%.2f s");
-                    form::label(tr("Repeats"), tr("How much of each repeat comes back"));
-                    form::slider("##echoFeedback", &b.echoFeedback, 0.0f, 0.95f, "%.2f");
-                    form::label(tr("Amount"));
-                    form::slider("##echoMix", &b.echoMix, 0.0f, 1.0f, "%.2f");
-                }
-                checkbox(tr("Reverb (amount from reverb zones)"), &b.reverb);
-                form::label(tr("Ducked by"));
-                busCombo("##duckBy", b.duckBy, m_file, true);
-                if (b.duckBy == b.name) b.duckBy.clear();
-                if (!b.duckBy.empty()) {
-                    form::label(tr("Down to"));
-                    form::slider("##duckVolume", &b.duckVolume, 0.0f, 1.0f, "%.2f");
-                    form::label(tr("Attack"));
-                    ImGui::DragFloat("##attack", &b.duckAttack, 0.005f, 0.0f, 5.0f, "%.2f s");
-                    form::label(tr("Release"));
-                    ImGui::DragFloat("##release", &b.duckRelease, 0.005f, 0.0f, 10.0f, "%.2f s");
-                }
-                checkbox(tr("Limiter"), &b.limiter);
-                ImGui::SetItemTooltip("%s", tr("Turns the bus down just before a peak would pass the ceiling, so many sounds at once don't distort. Best on master. Adds 5 ms."));
-                if (b.limiter) {
-                    form::label(tr("Ceiling"));
-                    form::slider("##ceiling", &b.ceiling, -12.0f, 0.0f, "%.1f dB");
-                }
-                ImGui::EndPopup();
-            }
-            ImGui::PopID();
-        }
-        ImGui::EndTable();
-    }
-    if (removeAt >= 0) m_file.buses.erase(m_file.buses.begin() + removeAt);
-    static char name[48] = {};
-    ImGui::SetNextItemWidth(160.0f * form::dpi());
-    ImGui::InputTextWithHint("##newbus", tr("bus name"), name, sizeof(name));
-    ImGui::SetItemTooltip("%s", tr("Standard buses can be added by name to change their mix volume or parent."));
-    ImGui::SameLine();
-    const bool exists = std::any_of(m_file.buses.begin(), m_file.buses.end(), [&](const BusDef& b) { return b.name == name; });
-    ImGui::BeginDisabled(!validName(name) || exists);
-    if (iconButton(kIconAdd, tr("Add bus"))) {
-        BusDef b;
-        b.name = name;
-        m_file.buses.push_back(b);
-        name[0] = 0;
-    }
-    ImGui::EndDisabled();
-    ImGui::End();
 }
 
 // ---------------------------------------------------------------- Music
@@ -1583,108 +1386,6 @@ void App::drawMusic() {
     ImGui::End();
 }
 
-// ---------------------------------------------------------------- Mix: snapshots, reverb preview
-
-void App::drawMix() {
-    bool* open = m_shell.dock.panel("Mix"); // nullptr: closed
-    if (!open) return;
-    dockWithEvent();
-    ImGui::Begin(panelTitle(kIconVolume, "Mix").c_str(), open);
-    form::section(tr("Snapshots"));
-    int removeAt = -1;
-    std::vector<SnapshotInfo> live;
-    if (m_audio) m_mixer.snapshots(live);
-    for (size_t i = 0; i < m_file.snapshots.size(); ++i) {
-        SnapshotDef& s = m_file.snapshots[i];
-        ImGui::PushID(static_cast<int>(i));
-        float weight = 0.0f;
-        for (const SnapshotInfo& l : live)
-            if (l.name == s.name) weight = l.weight;
-        const bool open = ImGui::TreeNodeEx("##snap", ImGuiTreeNodeFlags_DefaultOpen, "%s", s.name.c_str());
-        ImGui::SameLine();
-        {   // On or off, how far its fade is, and delete at the right end
-            const ImGuiStyle& style = ImGui::GetStyle();
-            const float bar = 80.0f * form::dpi(), square = ImGui::GetFrameHeight();
-            const float check = square + style.ItemInnerSpacing.x + ImGui::CalcTextSize(tr("preview")).x;
-            const float room = ImGui::GetContentRegionAvail().x, needed = square + (m_audio ? check + bar + style.ItemSpacing.x * 2.0f : 0.0f);
-            const bool showBar = m_audio && room >= needed;
-            const float width = needed - (m_audio && !showBar ? bar + style.ItemSpacing.x : 0.0f);
-            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(room - width, 0.0f));
-            if (m_audio) {
-                bool on = m_mixer.snapshot(s.name);
-                if (checkbox(tr("preview"), &on)) m_mixer.setSnapshot(s.name, on);
-                ImGui::SameLine();
-                if (showBar) {
-                    ImGui::ProgressBar(weight, ImVec2(bar, 0), "");
-                    ImGui::SameLine();
-                }
-            }
-            if (iconButton(kIconRemove, tr("Delete snapshot"))) removeAt = static_cast<int>(i);
-        }
-        if (open) {
-            const int index = static_cast<int>(i);
-            std::string error;
-            if (nameField((std::string(tr("Name")) + "##snap").c_str(), s.name, m_snapRename, sizeof(m_snapRename), m_snapRenaming, index,
-                          [&](const std::string& n) {
-                              return std::any_of(m_file.snapshots.begin(), m_file.snapshots.end(), [&](const SnapshotDef& o) { return &o != &s && o.name == n; });
-                          },
-                          error))
-                notify(error, true);
-            form::label(tr("Fade"));
-            ImGui::DragFloat("##fade", &s.fade, 0.01f, 0.0f, 10.0f, "%.2f s");
-            int removeBus = -1;
-            for (size_t k = 0; k < s.buses.size(); ++k) {
-                SnapshotBus& sb = s.buses[k];
-                ImGui::PushID(static_cast<int>(k));
-                // One bus value per row: the bus in the name column, its volume and low-pass side by side, remove at the end
-                const float column = form::labelWidth();
-                ImGui::SetNextItemWidth(column - ImGui::GetStyle().ItemSpacing.x);
-                busCombo("##bus", sb.bus, m_file, false);
-                ImGui::SameLine();
-                const float rest = std::min(ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() - ImGui::GetStyle().ItemSpacing.x * 2.0f, form::kValueWidth * 1.3f * form::dpi());
-                ImGui::SetNextItemWidth(rest * 0.5f);
-                form::slider("##volume", &sb.volume, 0.0f, 1.5f, tr("volume %.2f"));
-                ImGui::SameLine();
-                ImGui::SetNextItemWidth(rest * 0.5f);
-                form::slider("##lowpass", &sb.lowpass, 0.0f, 20000.0f, sb.lowpass > 0.0f ? tr("low-pass %.0f Hz") : tr("low-pass off"),
-                             ImGuiSliderFlags_Logarithmic);
-                ImGui::SameLine();
-                if (iconButton(kIconRemove, tr("Remove bus value"))) removeBus = static_cast<int>(k);
-                ImGui::PopID();
-            }
-            if (removeBus >= 0) s.buses.erase(s.buses.begin() + removeBus);
-            if (iconButton(kIconAdd, tr("Add bus value"))) s.buses.push_back({"music", 1.0f, 0.0f});
-            ImGui::TreePop();
-        }
-        ImGui::PopID();
-    }
-    if (removeAt >= 0) m_file.snapshots.erase(m_file.snapshots.begin() + removeAt);
-    if (iconButton(kIconAdd, tr("New snapshot"))) {
-        SnapshotDef s;
-        int n = 1;
-        do s.name = "snapshot" + std::to_string(n++);
-        while (std::any_of(m_file.snapshots.begin(), m_file.snapshots.end(), [&](const SnapshotDef& o) { return o.name == s.name; }));
-        m_file.snapshots.push_back(s);
-    }
-    ImGui::SetItemTooltip("%s\n%s", tr("New snapshot"), tr("Bus values applied while a snapshot is on (game code: ctx.audio.setSnapshot(\"pause\", true))."));
-
-    if (m_audio) {
-        form::section(tr("Reverb preview"));
-        bool changed = false;
-        form::label(tr("Room size"));
-        changed |= form::slider("##room", &m_reverb.roomSize, 0.0f, 1.0f, "%.2f");
-        ImGui::SetItemTooltip("%s", tr("Reverb values come from reverb zones in the scene. Try them here on buses with reverb on (Buses window)."));
-        form::label(tr("Damping"));
-        changed |= form::slider("##damping", &m_reverb.damping, 0.0f, 1.0f, "%.2f");
-        form::label(tr("Wet"));
-        changed |= form::slider("##wet", &m_reverb.wet, 0.0f, 1.0f, "%.2f");
-        form::label(tr("Width"));
-        changed |= form::slider("##width", &m_reverb.width, 0.0f, 1.0f, "%.2f");
-        if (changed) m_mixer.setReverb(m_reverb, 0.05f);
-    }
-    ImGui::End();
-}
-
 // ---------------------------------------------------------------- Loudness
 
 void App::measureAll() {
@@ -1752,6 +1453,7 @@ static void levelBar(float value, const char* unit, bool framed) {
 
 void App::drawLoudness() {
     bool* open = m_shell.dock.panel("Loudness"); // nullptr: closed
+    m_loudnessShown = false;
     if (m_audio) m_mixer.setLoudnessMeter(open != nullptr); // measured only while someone can look
     if (!open) return;
     dockWithEvent();
@@ -1762,8 +1464,14 @@ void App::drawLoudness() {
     const float room = ImGui::GetContentRegionAvail().x;
     const bool three = wide && room >= 960.0f * form::dpi(); // the spectrum between them, else below what plays now
     if (wide) ImGui::BeginChild("##now", ImVec2(std::min(room * (three ? 0.28f : 0.4f), 460.0f * form::dpi()), 0.0f));
+    m_loudnessShown = !ImGui::GetCurrentWindow()->SkipItems;
     if (m_audio) {
         form::section(tr("What plays now"));
+        if (!m_output.empty()) {
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextColored(mkkit::warning(), "%s", trf("The output preset %s is off while this shows, since the file is measured without it.", m_output.c_str()).c_str());
+            ImGui::PopTextWrapPos();
+        }
         const LoudnessInfo now = m_mixer.loudness();
         const auto row = [&](const char* name, const char* tooltip, float value, const char* unit) {
             form::label(name, tooltip);

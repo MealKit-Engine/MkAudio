@@ -1,6 +1,7 @@
-// What the tool keeps by the name of an event, through undo, redo and a reload (tool/ToolState.h), and its files in the user's folder (tool/UserStore.h)
+// What the tool keeps by the name of an event, through undo, redo and a reload (tool/ToolState.h), its edits of effects and snapshots (tool/Mixing.h), and its files in the user's folder (tool/UserStore.h)
 #include "TestKit.h"
 
+#include "../tool/Mixing.h"
 #include "../tool/ToolState.h"
 #include "../tool/UserStore.h"
 
@@ -120,6 +121,179 @@ void testUserStore() {
     fs::remove(file);
 }
 
+EventFile mixFile() {
+    EventFile file;
+    CHECK(parseEvents("@format audio-events 3\n\nmixbus weapons\nparent sfx\nvolume 0.5\nsend hall 0.25\neffect glue compressor\neffect grit distortion\ngrit.drive 6\n\n"
+                      "mixbus hall\neffect verb reverb\n\nmixbus ui.menu\nparent ui\nsend hall 0.1\n\n"
+                      "event gun\nbus weapons\nclips a.wav\n\n"
+                      "snapshot under\nset weapons grit.drive 0\nset weapons send.hall 0.8\n",
+                      file));
+    return file;
+}
+
+std::string setLine(const SnapshotDef& s, const char* bus, const char* what) {
+    for (const SnapshotSet& x : s.sets)
+        if (x.bus == bus && x.what == what) return std::to_string(x.value).substr(0, 4);
+    return "none";
+}
+
+void testStrips() {
+    EventFile file = mixFile();
+    std::string order;
+    for (const Strip& s : strips(file)) order += s.name + (s.back ? "* " : " ");
+    CHECK(order == "music sfx weapons ui ui.menu voice hall* master ");
+    CHECK(canSend(file, "sfx", "hall") && !canSend(file, "hall", "weapons") && !canSend(file, "master", "hall") && canSend(file, "weapons", "sfx"));
+    CHECK(!canSend(file, "sfx", "weapons") && !canSend(file, "hall", "ui.menu") && !canSend(file, "hall", "hall"));
+    file.events[0].bus = "hall"; // something plays on it: no return
+    CHECK(!isReturn(file, "hall"));
+    busIn(file, "weapons")->parent = "hall"; // a circle through the send ends all the same
+    busIn(file, "hall")->parent = "weapons";
+    CHECK(strips(file).size() == 8 && strips(file).back().name == "master");
+}
+
+void testMoveEffects() {
+    EventFile file = mixFile();
+    std::string id = "grit";
+    CHECK(moveEffect(file, "weapons", id, "weapons", 0, false) && id == "grit" && busIn(file, "weapons")->effects[0].id == "grit");
+    CHECK(moveEffect(file, "weapons", id, "weapons", 2, false) && busIn(file, "weapons")->effects[1].id == "grit"); // to the end of the same one
+    CHECK(moveEffect(file, "weapons", id, "weapons", 0, true) && id != "grit" && busIn(file, "weapons")->effects.size() == 3); // a copy has its own name
+    id = "grit";
+    CHECK(moveEffect(file, "weapons", id, "music", 0, false) && busIn(file, "music")->effects.size() == 1 && valueOf(busIn(file, "music")->effects[0], "drive") == 6.0f);
+    CHECK(setLine(file.snapshots[0], "music", "grit.drive") == "0.00" && setLine(file.snapshots[0], "weapons", "grit.drive") == "none"); // its set went along
+    renameEffect(file, "music", "grit", "dirt");
+    CHECK(setLine(file.snapshots[0], "music", "dirt.drive") == "0.00");
+    removeEffect(file, "music", "dirt");
+    CHECK(file.snapshots[0].sets.size() == 1 && busIn(file, "music")->effects.empty());
+    busIn(file, "hall")->effects.resize(kMaxBusEffects);
+    id = "glue";
+    CHECK(!moveEffect(file, "weapons", id, "hall", 0, false) && effectIn(busIn(file, "weapons")->effects, "glue")); // no room: it stays
+}
+
+void testFreeOrder() {
+    EventFile file = mixFile();
+    BusDef& b = *busIn(file, "weapons");
+    b.eqLow = 3.0f, b.compressor = true, b.compRatio = 8.0f, b.sidechain = "voice", b.echoTime = 0.2f, b.limiter = b.reverb = true;
+    file.snapshots[0].sets.push_back({"weapons", "compRatio", 2.0f});
+    CHECK(fixedToFree(b) == 3 && freeOrder(file, "weapons"));
+    std::string order;
+    for (const EffectDef& d : b.effects) order += d.id + " ";
+    CHECK(order == "eq comp echo glue grit " && fixedToFree(b) == 0 && b.limiter && b.reverb && b.sidechain.empty());
+    CHECK(valueOf(b.effects[0], "eqLow") == 3.0f && valueOf(b.effects[1], "ratio") == 8.0f && b.effects[1].sidechain == "voice" && valueOf(b.effects[2], "time") == 0.2f);
+    CHECK(setLine(file.snapshots[0], "weapons", "comp.ratio") == "2.00");
+    CHECK(!freeOrder(file, "weapons") && !freeOrder(file, "music")); // nothing more to do
+    const std::string text = writeEvents(file);
+    EventFile again;
+    CHECK(parseEvents(text, again) && writeEvents(again) == text);
+    // A snapshot that turns the echo off still does, and one with another time has that time
+    file = mixFile();
+    busIn(file, "hall")->echoTime = 0.2f;
+    file.snapshots[0].sets.push_back({"hall", "echoTime", 0.0f});
+    file.snapshots.push_back({});
+    file.snapshots[1].name = "slow";
+    file.snapshots[1].sets.push_back({"hall", "echoTime", 0.5f});
+    CHECK(freeOrder(file, "hall") && setLine(file.snapshots[0], "hall", "echo.on") == "0.00" && setLine(file.snapshots[0], "hall", "echo.time") == "none");
+    CHECK(setLine(file.snapshots[1], "hall", "echo.time") == "0.50" && setLine(file.snapshots[1], "hall", "echo.on") == "none");
+}
+
+// "Set from here": values go into the snapshot, all else into the bus, and what the bus had stays
+void testRecord() {
+    EventFile file = mixFile();
+    SnapshotDef& s = file.snapshots[0];
+    BusDef base = *busIn(file, "weapons");
+    const BusDef shown = withSnapshot(base, s);
+    CHECK(shown.volume == 0.5f && valueOf(shown.effects[1], "drive") == 0.0f && shown.sends[0].amount == 0.8f);
+    BusDef edited = shown;
+    edited.volume = 0.25f, edited.eqHigh = -12.0f, edited.sends[0].amount = 1.0f, edited.effects[0].on = false, edited.parent = "ui";
+    edited.effects.push_back(defaultEffect(EffectKind::Echo));
+    edited.effects.back().id = "echo";
+    std::swap(edited.effects[0], edited.effects[1]);
+    recordEdit(base, s, shown, edited);
+    CHECK(base.volume == 0.5f && base.eqHigh == 0.0f && base.sends[0].amount == 0.25f && base.parent == "ui" && base.effects.size() == 3);
+    CHECK(base.effects[0].id == "grit" && valueOf(base.effects[0], "drive") == 6.0f && base.effects[1].on);
+    CHECK(s.buses.size() == 1 && s.buses[0].volume == 0.5f && setLine(s, "weapons", "eqHigh") == "-12." && setLine(s, "weapons", "send.hall") == "1.00" &&
+          setLine(s, "weapons", "glue.on") == "0.00" && setLine(s, "weapons", "grit.drive") == "0.00" && setLine(s, "weapons", "echo.time") == "none");
+    // A new name keeps the values of the bus
+    const BusDef before = withSnapshot(base, s);
+    edited = before;
+    edited.effects[0].id = "dirt";
+    recordEdit(base, s, before, edited);
+    CHECK(base.effects[0].id == "dirt" && valueOf(base.effects[0], "drive") == 6.0f);
+    // Two rows for one bus multiply: the fader is where it was put all the same
+    s.buses = {{"weapons", 0.5f, 0.0f}, {"music", 0.7f, 0.0f}, {"weapons", 0.0f, 800.0f}};
+    const BusDef twice = withSnapshot(base, s);
+    edited = twice;
+    edited.volume = 0.25f;
+    recordEdit(base, s, twice, edited);
+    CHECK(twice.volume == 0.0f && withSnapshot(base, s).volume == 0.25f && s.buses.size() == 3 && s.buses[1].volume == 0.7f && s.buses[2].lowpass == 800.0f);
+    // The echo of a bus that has none stays off, as in the mixer
+    s.sets.push_back({"weapons", "echoTime", 0.3f});
+    CHECK(withSnapshot(base, s).echoTime == 0.0f);
+    base.echoTime = 0.1f;
+    CHECK(withSnapshot(base, s).echoTime == 0.3f);
+}
+
+void testDropBus() {
+    EventFile file = mixFile();
+    SnapshotDef& s = file.snapshots[0];
+    s.buses = {{"weapons", 0.5f, 0.0f}, {"music", 0.5f, 0.0f}};
+    s.sets.push_back({"weapons", "eqLow", 3.0f});
+    s.sets.push_back({"music", "eqLow", 3.0f});
+    dropBus(file, "weapons");
+    CHECK(!busIn(file, "weapons") && s.sets.size() == 1 && s.sets[0].bus == "music" && s.buses.size() == 1 && s.buses[0].bus == "music");
+    // A standard bus stays, and so do its own numbers
+    makeBus(file, "music").effects.push_back(defaultEffect(EffectKind::Echo));
+    busIn(file, "music")->effects[0].id = "echo";
+    s.sets.push_back({"music", "echo.mix", 0.5f});
+    dropBus(file, "music");
+    CHECK(s.sets.size() == 1 && s.sets[0].what == "eqLow" && s.buses.size() == 1);
+    // An output preset with nothing left goes, one that sets more stays. An empty snapshot of the user isn't touched
+    bool limiter = false;
+    addOutput(file, OutputTemplate::Night, limiter);
+    addOutput(file, OutputTemplate::Tv, limiter);
+    file.snapshots[2].sets.push_back({"master", "eqLow", -3.0f});
+    file.snapshots.push_back({});
+    file.snapshots.back().name = "empty";
+    file.snapshots.back().output = true;
+    dropBus(file, "master");
+    CHECK(file.snapshots.size() == 3 && file.snapshots[0].name == "under" && file.snapshots[1].name == "tv" && file.snapshots[1].sets.size() == 1 && file.snapshots[2].name == "empty");
+}
+
+void testDropOutput() {
+    EventFile file = mixFile();
+    bool limiter = false;
+    for (int i = 0; i < 6; ++i) { // the effects go with it, so there is always room
+        CHECK(addOutput(file, OutputTemplate::Night, limiter) == "night" && busIn(file, "master")->effects.size() == 2 && effectIn(busIn(file, "master")->effects, "night"));
+        dropSnapshot(file, "night");
+        CHECK(busIn(file, "master")->effects.empty() && file.snapshots.size() == 1);
+    }
+    // One that is on, or that another snapshot names, stays
+    addOutput(file, OutputTemplate::Night, limiter);
+    addOutput(file, OutputTemplate::Tv, limiter);
+    std::vector<EffectDef>& effects = busIn(file, "master")->effects;
+    effectIn(effects, "night")->on = true;
+    file.snapshots[0].sets.push_back({"master", "nighteq.eqLow", -8.0f});
+    dropSnapshot(file, "night");
+    CHECK(effects.size() == 4 && file.snapshots.size() == 2);
+    dropSnapshot(file, "tv");
+    CHECK(effects.size() == 2 && effects[0].id == "night" && effects[1].id == "nighteq");
+    dropSnapshot(file, "under"); // no output preset: the bus isn't touched
+    CHECK(effects.size() == 2 && file.snapshots.empty());
+}
+
+void testOutputs() {
+    EventFile file = mixFile();
+    bool limiter = false;
+    CHECK(addOutput(file, OutputTemplate::Night, limiter) == "night" && limiter && busIn(file, "master")->limiter);
+    CHECK(addOutput(file, OutputTemplate::Tv, limiter) == "tv" && !limiter && busIn(file, "master")->effects.size() == 4);
+    const BusDef heard = withSnapshot(*busIn(file, "master"), file.snapshots[1]);
+    CHECK(!busIn(file, "master")->effects[0].on && heard.effects[0].on && heard.effects[1].on && !heard.effects[2].on);
+    CHECK(addOutput(file, OutputTemplate::Night, limiter) == "night_2" && addOutput(file, OutputTemplate::Tv, limiter) == "tv_2" && addOutput(file, OutputTemplate::Night, limiter).empty());
+    CHECK(hdrBus(file, "weapons").empty());
+    makeBus(file, "sfx").hdrWindow = 30.0f;
+    CHECK(hdrBus(file, "weapons") == "sfx" && hdrBus(file, "voice").empty());
+    CHECK(faderGain(0.0f) == 1.0f && faderGain(-60.0f) == 0.0f && toDb(faderGain(12.0f)) > 11.9f);
+}
+
 } // namespace
 
 // Called by main() of MixerTests.cpp
@@ -128,4 +302,11 @@ void toolStateTests() {
     testRenames();
     testRunningGames();
     testUserStore();
+    testStrips();
+    testMoveEffects();
+    testFreeOrder();
+    testRecord();
+    testDropBus();
+    testDropOutput();
+    testOutputs();
 }

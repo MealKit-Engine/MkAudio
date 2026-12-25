@@ -27,7 +27,7 @@ set(MKKIT_IMGUI_TARGET mkaudio_imgui)
 set(MKKIT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/mkkit" CACHE PATH "MkKit sources (a checkout while working on both)")
 add_subdirectory(${MKKIT_DIR} ${CMAKE_CURRENT_BINARY_DIR}/mkkit)
 
-add_executable(MkAudio WIN32 main.cpp App.h AppShared.h LiveDrops.h LivePreview.h UserStore.h ToolState.h DropFiles.h Soundboard.h WaveEditor.h Shorthand.h Structure.h CurveEditor.h App.cpp ClipFiles.cpp CurveEditor.cpp EventList.cpp EventParams.cpp EventPresets.cpp EventStructure.cpp LivePreview.cpp Panels.cpp Soundboard.cpp Spectrum.cpp Timeline.cpp TopView.cpp Transport.cpp Versions.cpp WaveEditor.cpp Strings.h Strings.cpp)
+add_executable(MkAudio WIN32 main.cpp App.h AppShared.h LiveDrops.h LivePreview.h UserStore.h ToolState.h DropFiles.h Soundboard.h WaveEditor.h Shorthand.h Structure.h CurveEditor.h EffectEditor.h Mixing.h App.cpp ClipFiles.cpp CurveEditor.cpp EffectEditor.cpp EventList.cpp EventParams.cpp EventPresets.cpp EventStructure.cpp LivePreview.cpp MixPanel.cpp MixerView.cpp Panels.cpp Soundboard.cpp Spectrum.cpp Timeline.cpp TopView.cpp Transport.cpp Versions.cpp WaveEditor.cpp Strings.h Strings.cpp)
 target_link_libraries(MkAudio PRIVATE mkaudio mkaudio_imgui mkkit_sdl_app mkcontract_client SDL3::SDL3-static)
 if(MSVC)
     target_compile_options(MkAudio PRIVATE /W4 /permissive- /utf-8)

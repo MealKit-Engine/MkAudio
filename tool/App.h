@@ -2,6 +2,7 @@
 
 #include "LiveDrops.h"
 #include "LivePreview.h"
+#include "Mixing.h"
 #include "Soundboard.h"
 #include "ToolState.h"
 #include "WaveEditor.h"
@@ -366,7 +367,7 @@ private:
     void addCurve(EventDef& e, const std::string& from, const std::string& target);
     void drawModulatorList(EventDef& e, const std::vector<ModulatorDef>* baseModulators);
     void drawModulatorGraph(const ModulatorDef& m);
-    bool partHeader(const std::string& name, const std::string& detail, bool own, bool open, bool& remove, bool& back);
+    bool partHeader(const std::string& name, const std::string& detail, bool own, bool open, bool& remove, bool& back, const std::function<void()>& onName = nullptr);
     bool kindTitle(const char* title, bool own); // true: back to the preset
     int m_presetSelected = -1;
     bool m_presetsOpen = false;
@@ -404,9 +405,60 @@ private:
     }
     std::string clipCombo(const char* id, const char* preview);
     std::string clipList(); // the same in a popup that is open
-    void drawBuses();
     void drawMusic();
+    bool partName(std::string& id, const std::function<bool(const std::string&)>& free); // idField, off while several events are selected (EventParams.cpp)
+    // Effects and sends, of a bus or an event (EffectEditor.cpp)
+    void drawEffect(EffectDef& d, const EffectDef* base, const std::string& bus, float gain);
+    void drawEffectList(std::vector<EffectDef>& effects, const std::vector<EffectDef>* base, size_t most, const std::string& bus, const std::vector<EffectInfo>* now,
+                        const std::function<std::string(const std::string&)>& freeName, const std::function<void(const std::string&, const std::string&)>& renamed);
+    void drawSendList(std::vector<SendDef>& sends, const std::vector<SendDef>* base, size_t most, const std::function<bool(const std::string&)>& can,
+                      const std::function<void(const std::string&)>& removed);
+    bool sendMenu(const std::vector<SendDef>& sends, const std::function<bool(const std::string&)>& can, std::string& to);
+    void drawEventEffects(EventDef& e);
+    void drawEventLoudness(EventDef& e);
+    std::string m_effectOpen; // the newest one: its values show
+    // The Buses panel (MixerView.cpp): strips or a table
+    enum class BusView : uint8_t { Auto, Faders, Table };
+    static constexpr float kTallStrip = 108.0f, kLowStrip = 206.0f; // wide, at 100%. Low: the fader beside the effects
+    struct Held { // the peak of a meter
+        float db = -90.0f;
+        double since = 0.0;
+    };
+    struct BusPopup { // effect empty: the fixed ones
+        std::string bus, effect;
+        bool open = false; // asked for in this frame
+    };
+    void drawBuses();
+    void drawMixer(const std::vector<BusInfo>& live);
+    void drawBusTable(const std::vector<BusInfo>& live);
+    void drawStrip(const Strip& strip, BusDef& b, const BusInfo& now, ImVec2 size, bool low, const std::vector<HdrInfo>& hdr, const std::vector<VoiceInfo>& voices);
+    void drawFader(BusDef& b, const BusInfo& now, float height, const std::vector<HdrInfo>& hdr, const std::vector<VoiceInfo>& voices);
+    void drawSlots(BusDef& b, const BusInfo& now);
+    void drawBusPopup(const std::vector<BusInfo>& live);
+    void drawFixedEffects(BusDef& b);
+    void drawFreeOrder(const BusDef& b);
+    std::string busSummary(const BusDef& b, const BusInfo& now) const;
+    bool loopsBack(const BusDef& b, const std::string& to) const;
+    void removeSend(const std::string& bus, const std::string& to);
+    void removeBus(const std::string& name);
+    BusView m_busView = BusView::Auto;
+    BusPopup m_busPopup;
+    std::pair<std::string, std::string> m_effectDrag; // the bus and effect of a slot that is dragged
+    std::map<std::string, Held> m_heldPeaks;
+    std::function<void()> m_busOp; // a change of the buses that waits until everything is drawn
+    // The Mix panel (MixPanel.cpp): snapshots and output presets. "Set from here": what is moved in the mixer goes into m_recording
     void drawMix();
+    void drawSnapshot(size_t index, const SnapshotInfo* now);
+    void drawSets(SnapshotDef& s);
+    void renameSnapshot(const std::string& from, const std::string& to);
+    void drawOutput();
+    void applyOutput();
+    SnapshotDef* recording();
+    void record(const std::string& snapshot); // empty: ends it
+    BusDef busShown(const std::string& name);
+    void putBus(const BusDef& shown, const BusDef& edited);
+    std::string m_recording, m_output; // m_output: the preset that is listened through, while nothing measures
+    bool m_loudnessShown = false;      // this frame
     void drawPreview();
     void drawLoudness();
     void drawSpectrum(); // Spectrum.cpp

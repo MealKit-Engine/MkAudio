@@ -385,9 +385,7 @@ void App::watchClips() {
         m_watchAt = 0;
         m_watched.clear();
         const auto add = [&](const ClipRef& c) { m_watched.push_back(c.name); };
-        for (const EventDef& e : m_file.events) forEachClip(e, add);
-        for (const MusicDef& d : m_file.music)
-            for (const ClipRef& c : d.stems) add(c);
+        forEachFile(m_file, add);
         std::sort(m_watched.begin(), m_watched.end());
         m_watched.erase(std::unique(m_watched.begin(), m_watched.end()), m_watched.end());
         const auto unused = [this](const auto& s) { return !std::binary_search(m_watched.begin(), m_watched.end(), s.first); };

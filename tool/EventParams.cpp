@@ -3,6 +3,7 @@
 #include "App.h"
 #include "AppShared.h"
 #include "CurveEditor.h"
+#include "EffectEditor.h"
 #include "Shorthand.h"
 #include "Strings.h"
 
@@ -51,23 +52,78 @@ const char* waveText(LfoShape s) {
     return "";
 }
 
-// "engine.volume" → "engine: Volume"
-std::string targetText(const std::string& target) {
+// What the target of a curve is. A send is told by its beginning, since a bus name can have dots
+struct Target {
+    enum class Of : uint8_t { Sound, Send, Effect } of = Of::Sound;
+    std::string part, what; // "engine", "volume". Of a send, the bus
+    const EffectDef* effect = nullptr;
+    EffectKey key{};
+    bool on = false;
+    float start = 1.0f; // where a new curve lies: nothing is heard of it yet
+    bool hertz() const { return of == Of::Sound && what == "lowpass"; }
+};
+Target targetOf(const EventDef& e, const std::string& target) {
+    Target t;
+    if (target.rfind("send.", 0) == 0) {
+        t.of = Target::Of::Send;
+        t.what = target.substr(5);
+        return t;
+    }
     const size_t dot = target.rfind('.');
-    const std::string what = target.substr(dot == std::string::npos ? 0 : dot + 1);
-    const char* text = what == "volume" ? tr("Volume") : what == "pitch" ? tr("Pitch") : what == "lowpass" ? tr("Low-pass") : what.c_str();
-    return dot == std::string::npos ? text : target.substr(0, dot) + ": " + text;
+    t.what = target.substr(dot == std::string::npos ? 0 : dot + 1);
+    if (dot != std::string::npos) t.part = target.substr(0, dot);
+    if (t.what == "lowpass") t.start = 20000.0f;
+    if (const EffectDef* d = t.part.empty() ? nullptr : effectIn(e.effects, t.part)) {
+        t.of = Target::Of::Effect;
+        t.effect = d;
+        t.on = t.what == "on";
+        t.key = {"on", 0.0f, 1.0f, 1.0f, false, ""};
+        if (const int i = keyIndex(d->kind, t.what); i >= 0) t.key = effectKeys(d->kind)[static_cast<size_t>(i)], t.start = d->values[i];
+    }
+    return t;
 }
-std::string kindOfTarget(const std::string& target) { return target.substr(target.rfind('.') == std::string::npos ? 0 : target.rfind('.') + 1); }
 
-CurveView viewOf(const std::string& target, float xMin, float xMax, float at) {
+// All a curve can move, the whole sound first
+std::vector<std::string> curveTargets(const EventDef& e) {
+    std::vector<std::string> out;
+    for (const ShortCurve& t : kShortCurves) out.push_back(t.target);
+    for (const NodeDef& n : e.nodes)
+        for (const ShortCurve& t : kShortCurves) out.push_back(n.id + "." + t.target);
+    for (const SendDef& d : e.sends) out.push_back("send." + d.bus);
+    for (const EffectDef& d : e.effects) {
+        for (const EffectKey& k : effectKeys(d.kind)) out.push_back(d.id + "." + k.name);
+        out.push_back(d.id + ".on");
+    }
+    return out;
+}
+
+// "engine.volume" → "engine: Volume"
+std::string targetText(const EventDef& e, const std::string& target) {
+    const Target t = targetOf(e, target);
+    if (t.of == Target::Of::Send) return trf("send to %s", t.what.c_str());
+    const char* text = t.effect ? (t.on ? tr("on") : effectKeyText(t.effect->kind, t.what)) : t.what == "volume" ? tr("Volume") : t.what == "pitch" ? tr("Pitch") : t.what == "lowpass" ? tr("Low-pass") : "";
+    const std::string words = *text ? text : t.what;
+    return t.part.empty() ? words : t.part + ": " + words;
+}
+
+CurveView viewOf(const EventDef& e, const std::string& target, float xMin, float xMax, float at) {
     CurveView v{.xMin = xMin, .xMax = xMax, .at = at};
-    const std::string what = kindOfTarget(target);
+    const Target t = targetOf(e, target);
     v.yMax = 2.0f;
-    if (what == "pitch") v.yMin = 0.25f;
-    if (what == "lowpass") {
+    if (t.of == Target::Of::Effect) {
+        v.yMin = v.yLeast = t.key.min;
+        v.yMax = t.key.max;
+        if (t.key.log) v.logFrom = std::max(t.key.min, std::string_view(t.key.unit) == "Hz" && t.key.min <= 0.0f ? 20.0f : t.key.max * 1e-3f);
+        v.offAtZero = t.key.min <= 0.0f && std::string_view(t.key.unit) == "Hz";
+        v.yFormat = unitFormat(t.key);
+    } else if (t.of == Target::Of::Send) {
+        v.yFormat = "x %.2f";
+    } else if (t.what == "pitch") {
+        v.yMin = 0.25f;
+    } else if (t.hertz()) {
         v.yMax = 20000.0f;
-        v.hertz = true;
+        v.logFrom = 20.0f;
+        v.offAtZero = true;
         v.yFormat = "%.0f Hz";
     }
     return v;
@@ -99,7 +155,7 @@ void dragged(float& v, float range) {
 // ---------------------------------------------------------------- Pieces
 
 // The line of a parameter or modulator: opens it, its name and what it is, remove at the right end
-bool App::partHeader(const std::string& name, const std::string& detail, bool own, bool open, bool& remove, bool& back) {
+bool App::partHeader(const std::string& name, const std::string& detail, bool own, bool open, bool& remove, bool& back, const std::function<void()>& onName) {
     const float square = ImGui::GetFrameHeight(), gap = ImGui::GetStyle().ItemSpacing.x;
     bool shown = false;
     {
@@ -107,12 +163,26 @@ bool App::partHeader(const std::string& name, const std::string& detail, bool ow
         ImGui::AlignTextToFramePadding();
         shown = ImGui::TreeNodeEx("###part", (open ? ImGuiTreeNodeFlags_DefaultOpen : 0) | ImGuiTreeNodeFlags_NoTreePushOnOpen, "%s", name.c_str());
     }
+    if (onName) onName();
     back = backMenu("part", own);
     ImGui::SameLine();
     form::fitText(detail.c_str(), ImGui::GetContentRegionAvail().x - square - gap, ImGuiCol_TextDisabled);
     ImGui::SameLine();
     remove = iconButton(kIconRemove, tr("Remove"));
     return shown;
+}
+
+// With several events selected a new name would look like one part gone and another one added, and the others would lose their values: it is off then
+bool App::partName(std::string& id, const std::function<bool(const std::string&)>& free) {
+    const bool many = !m_others.empty();
+    std::string next = id, error;
+    ImGui::BeginDisabled(many);
+    const bool renamed = idField(next, free, error) && !many; // typing may end because more events were selected
+    ImGui::EndDisabled();
+    if (many) ImGui::SetItemTooltip("%s", tr("Select one event to rename its parts"));
+    else if (!error.empty()) notify(error, true);
+    if (renamed) id = next;
+    return renamed;
 }
 
 // A title inside the section; bold with a menu when the whole kind isn't the preset's
@@ -179,6 +249,10 @@ void App::drawEventParams(EventDef& e) {
         for (const std::string& s : sources)
             for (const ShortCurve& c : kShortCurves)
                 if (from.empty() && curveOf(e, s, c.target) < 0 && !(s == e.param && isSet(e, c))) from = s, target = c.target;
+        const std::vector<std::string> targets = curveTargets(e); // all sources have these three: then parts, sends and effects
+        for (const std::string& s : sources)
+            for (const std::string& t : targets)
+                if (from.empty() && curveOf(e, s, t) < 0 && std::none_of(std::begin(kShortCurves), std::end(kShortCurves), [&](const ShortCurve& c) { return t == c.target; })) from = s, target = t;
         ImGui::BeginDisabled(from.empty());
         if (ImGui::Button(tr("Add curve"))) {
             if (from == e.param) declareParam(e);
@@ -207,7 +281,7 @@ void App::drawEventParams(EventDef& e) {
 
 void App::addCurve(EventDef& e, const std::string& from, const std::string& target) {
     const ParamDef* p = findParam(e, from);
-    const float lo = p ? p->min : 0.0f, hi = p ? p->max : 1.0f, y = kindOfTarget(target) == "lowpass" ? 20000.0f : 1.0f; // nothing is heard of it yet
+    const float lo = p ? p->min : 0.0f, hi = p ? p->max : 1.0f, y = targetOf(e, target).start;
     CurveDef c{from, target, {{lo, y, CurveShape::Linear}}};
     if (hi > lo) c.points.push_back({hi, y, CurveShape::Linear});
     e.curves.push_back(std::move(c));
@@ -243,7 +317,7 @@ void App::drawShortParam(EventDef& e) {
         }
         settingMenu(e, c.target, c.atMin, c.atMax);
         std::vector<CurvePoint> points = shortPoints(e, c);
-        CurveView view = viewOf(c.target, lo, hi, previewParam(e, impliedParam(e, name)));
+        CurveView view = viewOf(e, c.target, lo, hi, previewParam(e, impliedParam(e, name)));
         view.endsOnly = true;
         if (!curveEditor(c.target, points, view)) continue;
         const bool ends = points.size() == (lo == hi ? 1u : 2u) && points.front().shape == CurveShape::Linear;
@@ -279,12 +353,10 @@ void App::drawParamList(EventDef& e, const std::vector<ParamDef>* baseParams) {
         if (shown) {
             form::label(tr("Name"), trf("game code: {{\"%s\", value}}", p.name.c_str()).c_str());
             const std::string was = p.name;
-            std::string error;
-            if (idField(p.name, [&](const std::string& n) { return freeId(e, n) == n; }, error)) {
+            if (partName(p.name, [&](const std::string& n) { return freeId(e, n) == n; })) {
                 renameSource(e, was, p.name, true);
                 if (const auto at = m_params.find(was); at != m_params.end()) m_params[p.name] = at->second;
             }
-            if (!error.empty()) notify(error, true);
             const float range = std::max(p.max - p.min, 0.001f), speed = range / 200.0f;
 
             settingIn(p, base, tr("Value from"), tr("The game passes a value, or it is measured while the sound plays. A value the game passes comes first."), &ParamDef::source);
@@ -339,14 +411,12 @@ void App::drawStates(EventDef& e, ParamDef& p, const ParamDef* base) {
         const float number = (width - square - gap * 2.0f) * 0.4f;
         ImGui::SetNextItemWidth(width - square - gap * 2.0f - number);
         const std::string was = s.name;
-        std::string error;
-        if (idField(s.name, [&](const std::string& n) {
+        if (partName(s.name, [&](const std::string& n) {
                 char* end = nullptr;
                 std::strtof(n.c_str(), &end); // a number would mean itself
                 return end && *end && std::none_of(p.states.begin(), p.states.end(), [&](const ParamState& o) { return o.name == n; });
-            }, error))
+            }))
             renameState(e, p.name, was, s.name);
-        if (!error.empty()) notify(error, true);
         ImGui::SameLine();
         ImGui::SetNextItemWidth(number);
         if (ImGui::DragFloat("##value", &s.value, 0.05f, 0.0f, 0.0f, "%.6g")) {
@@ -404,24 +474,22 @@ void App::drawCurveList(EventDef& e) {
         ImGui::TextDisabled("%s", "\xE2\x86\x92");
         ImGui::SameLine();
         ImGui::SetNextItemWidth(width);
-        if (ImGui::BeginCombo("##target", targetText(c.target).c_str(), ImGuiComboFlags_HeightLarge)) {
+        if (ImGui::BeginCombo("##target", targetText(e, c.target).c_str(), ImGuiComboFlags_HeightLarge)) {
             const auto item = [&](const std::string& target) {
                 const bool taken = target != c.target && curveOf(e, c.from, target) >= 0;
-                if (!ImGui::Selectable((targetText(target) + "##" + target).c_str(), target == c.target, taken ? ImGuiSelectableFlags_Disabled : 0) || target == c.target) return;
-                const bool hertz = kindOfTarget(target) == "lowpass";
-                if (hertz != (kindOfTarget(c.target) == "lowpass")) // hertz mean nothing as a volume
-                    for (CurvePoint& p : c.points) p.y = hertz ? 20000.0f : 1.0f;
+                if (!ImGui::Selectable((targetText(e, target) + "##" + target).c_str(), target == c.target, taken ? ImGuiSelectableFlags_Disabled : 0) || target == c.target) return;
+                const Target was = targetOf(e, c.target), is = targetOf(e, target);
+                if (was.effect || is.effect || was.hertz() != is.hertz()) // hertz mean nothing as a volume
+                    for (CurvePoint& p : c.points) p.y = is.start;
                 c.target = target;
             };
-            for (const ShortCurve& t : kShortCurves) item(t.target);
-            for (const NodeDef& n : e.nodes)
-                for (const ShortCurve& t : kShortCurves) item(n.id + "." + t.target);
+            for (const std::string& t : curveTargets(e)) item(t);
             ImGui::EndCombo();
         }
         ImGui::SameLine();
         if (iconButton(kIconRemove, tr("Remove"))) removeAt = static_cast<int>(i);
         const float at = param ? previewParam(e, *param) : modulator ? modulatorNow(*modulator) : NAN;
-        curveEditor("curve", c.points, viewOf(c.target, param ? param->min : 0.0f, param ? param->max : 1.0f, at));
+        curveEditor("curve", c.points, viewOf(e, c.target, param ? param->min : 0.0f, param ? param->max : 1.0f, at));
         ImGui::PopID();
     }
     if (removeAt >= 0) e.curves.erase(e.curves.begin() + removeAt);
@@ -443,9 +511,7 @@ void App::drawModulatorList(EventDef& e, const std::vector<ModulatorDef>* baseMo
         if (shown) {
             form::label(tr("Name"));
             const std::string was = m.name;
-            std::string error;
-            if (idField(m.name, [&](const std::string& n) { return freeId(e, n) == n; }, error)) renameSource(e, was, m.name, false);
-            if (!error.empty()) notify(error, true);
+            if (partName(m.name, [&](const std::string& n) { return freeId(e, n) == n; })) renameSource(e, was, m.name, false);
             form::label(tr("Kind"));
             if (ImGui::BeginCombo("##kind", kindName(m.kind))) {
                 for (const ModulatorKind k : {ModulatorKind::Lfo, ModulatorKind::Adsr, ModulatorKind::Follower})

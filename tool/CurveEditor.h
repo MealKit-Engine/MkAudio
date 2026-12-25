@@ -13,7 +13,9 @@ namespace mkaudio::tool {
 struct CurveView {
     float xMin = 0.0f, xMax = 1.0f; // of the parameter. Points outside are shown too
     float yMin = 0.0f, yMax = 1.0f;
-    bool hertz = false; // y on a logarithmic scale from 20 Hz, the bottom is 0 (off)
+    float logFrom = 0.0f; // over 0: y on a logarithmic scale from here, and the bottom is yMin
+    float yLeast = 0.0f;  // the lowest value that can be typed
+    bool offAtZero = false;
     const char* yFormat = "%.2f";
     float at = NAN; // the preview's value, a vertical line
     bool endsOnly = false; // the first and last point stay at their x (the short form of an event)

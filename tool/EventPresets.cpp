@@ -252,7 +252,8 @@ void App::makePreset() {
     p.length = from.length;
     p.loopStart = from.loopStart;
     p.subtitle = from.subtitle;
-    if (std::any_of(p.curves.begin(), p.curves.end(), [](const CurveDef& c) { return c.target.find('.') != std::string::npos; })) p.curves = from.curves; // of its parts
+    const auto ofPart = [&](const CurveDef& c) { return std::any_of(e.nodes.begin(), e.nodes.end(), [&](const NodeDef& n) { return isOf(c.target, n.id); }); };
+    if (std::any_of(p.curves.begin(), p.curves.end(), ofPart)) p.curves = from.curves;
     e.base = p.name;
     notify(trf("Made the preset %s. Other events can use it now.", p.name.c_str()));
     m_file.presets.push_back(std::move(p));

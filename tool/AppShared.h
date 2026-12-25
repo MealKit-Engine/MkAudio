@@ -1,6 +1,7 @@
 #pragma once
 
 // What App.cpp and the panels in their own files share: glyphs, paths, clips of an event, docking of a panel a saved layout doesn't know.
+#include "Mixing.h" // the buses
 #include "mkaudio/Mixer.h"
 
 #include <imgui.h>
@@ -94,11 +95,9 @@ const T* named(const std::vector<T>* items, const std::string& name) {
 bool idField(std::string& id, const std::function<bool(const std::string&)>& free, std::string& error);
 void dragged(float& v, float range);
 
-inline constexpr const char* kStandardBuses[] = {"master", "music", "sfx", "ui", "voice"}; // the runtime creates them from the start
-inline bool knownBus(const EventFile& f, const std::string& name) {
-    return std::any_of(std::begin(kStandardBuses), std::end(kStandardBuses), [&](const char* b) { return name == b; }) ||
-           std::any_of(f.buses.begin(), f.buses.end(), [&](const BusDef& b) { return b.name == name; });
-}
+// A name field that only takes valid, unused names; the renaming happens when editing ends. status: why not (App.cpp)
+bool nameField(const char* label, std::string& name, char* buf, size_t size, int& editing, int index, const std::function<bool(const std::string&)>& taken,
+               std::string& status, const char* tooltip = nullptr);
 
 // The buses to choose from, with `master` also that one (App.cpp)
 bool busCombo(const char* label, std::string& bus, const EventFile& file, bool allowNone, bool master = false);
