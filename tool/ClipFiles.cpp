@@ -2,6 +2,7 @@
 #include "App.h"
 #include "AppShared.h"
 #include "DropFiles.h"
+#include "Markers.h"
 #include "Strings.h"
 #include "Structure.h"
 
@@ -85,8 +86,27 @@ void App::drawClipEditor(EventDef& e, const std::string& key, const std::string&
     NodeDef n = before;
     WaveShape shape{n.from, n.to, n.fadeIn, n.fadeOut, n.loopFrom, n.loopTo, n.loop, true};
     const bool alone = m_sound.kind == DeckKind::Clip && m_sound.name == path;
-    const WaveEdit edit = waveEditor(waveView(path), fine, w->peaks, fine ? fine->seconds : w->seconds, shape,
-                                     alone && m_sound.active ? m_sound.at : now ? now->seconds : -1.0, 96.0f);
+    const double length = fine ? fine->seconds : w->seconds, playhead = alone && m_sound.active ? m_sound.at : now ? now->seconds : -1.0;
+    // The markers of the event, where they fall on this clip. They snap to the ends of what plays, to what is marked in the file and to the playhead
+    const std::optional<ClipSpan> span = spanOf(e, before);
+    const double plays = n.to > 0.0f ? std::min(static_cast<double>(n.to), length) : length;
+    WaveMarks marked;
+    if (span)
+        for (const MarkerDef& m : e.markers) marked.items.push_back({m.name, span->inFile(static_cast<double>(m.at)), span->from, plays});
+    marked.snap = [&](double at, double near) {
+        double best = at;
+        const auto look = [&](double t) {
+            if (std::fabs(t - at) < near) near = std::fabs(t - at), best = t;
+        };
+        look(static_cast<double>(n.from));
+        look(plays);
+        if (playhead >= 0.0) look(playhead);
+        if (fine)
+            for (const WavMarks::Mark& m : fine->marks.marks) look(m.at);
+        return best;
+    };
+    const WaveEdit edit = waveEditor(waveView(path), fine, w->peaks, length, shape, playhead, 96.0f, &marked);
+    if (edit.marker >= 0) e.markers[static_cast<size_t>(edit.marker)].at = rounded(span->inEvent(marked.items[static_cast<size_t>(edit.marker)].at));
     if (edit.changed) {
         n.from = rounded(shape.from), n.to = rounded(shape.to), n.fadeIn = rounded(shape.fadeIn), n.fadeOut = rounded(shape.fadeOut);
         n.loopFrom = rounded(shape.loopFrom), n.loopTo = rounded(shape.loopTo);
@@ -99,6 +119,11 @@ void App::drawClipEditor(EventDef& e, const std::string& key, const std::string&
         m_shell.commands.menuItem("Stop", false, kIconStop);
         if (ImGui::MenuItem(tr("Loop"), nullptr, n.loop)) n.loop = !n.loop;
         if (ImGui::MenuItem(tr("Plays all of the file"), nullptr, false, n.from > 0.0f || n.to > 0.0f)) n.from = n.to = 0.0f;
+        if (const double at = waveView(path).menuAt; ImGui::MenuItem(tr("Add a marker here"), nullptr, false, span && at >= span->from && at <= plays)) {
+            const std::string name = freeId(e, "marker");
+            e.markers.push_back({name, rounded(span->inEvent(at))});
+            showMarker(presetShown() ? "preset" : "event", e.name, name, false);
+        }
         ImGui::Separator();
         if (ImGui::MenuItem(tr("Show all of it"))) waveView(path).begin = waveView(path).end = 0.0;
         ImGui::EndPopup();
@@ -125,7 +150,7 @@ void App::drawClipEditor(EventDef& e, const std::string& key, const std::string&
     if (fine && !presetShown()) {
         const WavMarks& marks = fine->marks;
         const bool loop = marks.loop && !(n.loop && close(n.loopFrom, marks.loopFrom) && (close(n.loopTo, marks.loopTo) || (n.loopTo == 0.0f && close(marks.loopTo, fine->seconds))));
-        const bool markers = hasTimeline(e) && std::any_of(marks.marks.begin(), marks.marks.end(), [&](const WavMarks::Mark& m) {
+        const bool markers = span && std::any_of(marks.marks.begin(), marks.marks.end(), [&](const WavMarks::Mark& m) {
             return std::none_of(e.markers.begin(), e.markers.end(), [&](const MarkerDef& d) { return d.name == m.name; });
         });
         if (loop || markers) {
@@ -142,10 +167,9 @@ void App::drawClipEditor(EventDef& e, const std::string& key, const std::string&
                     n.loopTo = close(marks.loopTo, fine->seconds) ? 0.0f : rounded(marks.loopTo);
                 }
                 if (markers) {
-                    const double at = usesAt(e, n) ? n.at : 0.0, pitch = std::max(static_cast<double>(n.pitch), 0.01);
                     for (const WavMarks::Mark& m : marks.marks) {
                         if (m.at < n.from || (n.to > 0.0f && m.at > n.to) || std::any_of(e.markers.begin(), e.markers.end(), [&](const MarkerDef& d) { return d.name == m.name; })) continue;
-                        e.markers.push_back({freeId(e, m.name), rounded(at + (m.at - n.from) / pitch)});
+                        e.markers.push_back({freeId(e, m.name), rounded(span->inEvent(m.at))});
                     }
                 }
             }
@@ -188,7 +212,13 @@ void App::drawMusicEditor(MusicDef& d, bool onDeck) {
     shape.trims = false;
     shape.loop = d.loop;
     shape.loopFrom = d.loopStart, shape.loopTo = d.loopEnd;
-    const WaveEdit edit = waveEditor(waveView("music " + path), fine, w->peaks, fine ? fine->seconds : w->seconds, shape, onDeck && m_music.active && !m_music.waiting ? m_music.at : -1.0, 84.0f);
+    const double length = fine ? fine->seconds : w->seconds;
+    WaveMarks marked;
+    for (const MarkerDef& m : d.markers) marked.items.push_back({m.name, static_cast<double>(m.at), 0.0, length});
+    marked.snap = [&](double at, double) { return nearestBeat(d, at); };
+    WaveView& view = waveView("music " + path);
+    const WaveEdit edit = waveEditor(view, fine, w->peaks, length, shape, onDeck && m_music.active && !m_music.waiting ? m_music.at : -1.0, 84.0f, &marked);
+    if (edit.marker >= 0) d.markers[static_cast<size_t>(edit.marker)].at = rounded(marked.items[static_cast<size_t>(edit.marker)].at);
     if (edit.changed) d.loopStart = rounded(shape.loopFrom), d.loopEnd = rounded(shape.loopTo);
     if (edit.holding && m_music.active) m_holdApply = true;
     // Every move would open the files again: it goes there once, on release
@@ -196,7 +226,12 @@ void App::drawMusicEditor(MusicDef& d, bool onDeck) {
         if (onDeck && m_music.active) seekDeck(m_music, edit.at);
         else playMusic(std::string(d.name), edit.at);
     }
-    waveMenu([&] { playMusic(std::string(d.name), 0.0); }, false);
+    waveMenu([&] { playMusic(std::string(d.name), 0.0); }, false, [&] {
+        if (!ImGui::MenuItem(tr("Add a marker here"))) return;
+        const std::string name = freeMarker(d, "marker");
+        d.markers.push_back({name, rounded(nearestBeat(d, view.menuAt))});
+        showMarker("music", d.name, name, false);
+    });
     bool row = false;
     if (d.loop) {
         const double end = d.loopEnd > 0.0f ? static_cast<double>(d.loopEnd) : w->seconds;
@@ -206,17 +241,25 @@ void App::drawMusicEditor(MusicDef& d, bool onDeck) {
         ImGui::SetItemTooltip("%s", tr("From a second before the loop goes back"));
         row = true;
     }
-    if (!fine || !fine->marks.loop) return;
+    if (!fine) return;
     const WavMarks& marks = fine->marks;
-    if (d.loop && close(d.loopStart, marks.loopFrom) && (close(d.loopEnd, marks.loopTo) || (d.loopEnd == 0.0f && close(marks.loopTo, fine->seconds)))) return;
-    if (row) form::sameLineIfFits(ImGui::CalcTextSize(tr("Loop in the file")).x + ImGui::CalcTextSize(tr("Copy into the track")).x + ImGui::GetStyle().FramePadding.x * 2.0f);
+    const bool loop = marks.loop && !(d.loop && close(d.loopStart, marks.loopFrom) && (close(d.loopEnd, marks.loopTo) || (d.loopEnd == 0.0f && close(marks.loopTo, fine->seconds))));
+    const auto known = [&](const WavMarks::Mark& m) { return std::any_of(d.markers.begin(), d.markers.end(), [&](const MarkerDef& o) { return o.name == m.name; }); };
+    const bool markers = !std::all_of(marks.marks.begin(), marks.marks.end(), known);
+    if (!loop && !markers) return;
+    const char* text = loop && markers ? tr("Markers and loop in the file") : loop ? tr("Loop in the file") : tr("Markers in the file");
+    if (row) form::sameLineIfFits(ImGui::CalcTextSize(text).x + ImGui::CalcTextSize(tr("Copy into the track")).x + ImGui::GetStyle().FramePadding.x * 2.0f);
     ImGui::AlignTextToFramePadding();
-    ImGui::TextDisabled("%s", tr("Loop in the file"));
+    ImGui::TextDisabled("%s", text);
     ImGui::SameLine();
     if (ImGui::Button(tr("Copy into the track"))) {
-        d.loop = true;
-        d.loopStart = rounded(marks.loopFrom);
-        d.loopEnd = close(marks.loopTo, fine->seconds) ? 0.0f : rounded(marks.loopTo);
+        if (loop) {
+            d.loop = true;
+            d.loopStart = rounded(marks.loopFrom);
+            d.loopEnd = close(marks.loopTo, fine->seconds) ? 0.0f : rounded(marks.loopTo);
+        }
+        for (const WavMarks::Mark& m : marks.marks)
+            if (!known(m)) d.markers.push_back({freeMarker(d, m.name), rounded(m.at)});
     }
 }
 

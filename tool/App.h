@@ -34,6 +34,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 // MkAudio: authoring tool for sound designers. Edits the project's assets/sounds.events (read by the game as is),
@@ -355,6 +356,36 @@ private:
     double partSeconds(const EventDef& e, const NodeDef& n, double pitch, uint32_t depth = 0);
     std::vector<Lane> timelineLanes(const EventDef& e);
     double timelineLength(const EventDef& e);
+    // Markers, the Callbacks list and the header of names (Markers.cpp)
+    double playheadOf(const EventDef& e) const;
+    double playheadOf(const MusicDef& d) const;
+    bool canAddMarker() const;
+    void addMarkerAtPlayhead();
+    void showMarker(const std::string& kind, const std::string& owner, const std::string& name, bool scroll); // kind: "event", "preset", "music"
+    bool drawMarkerSection(std::vector<MarkerDef>& markers, const std::vector<MarkerDef>* base, bool mixed, const std::string& owner,
+                           const std::function<std::string(const std::string&)>& freeName);
+    void drawEventMarkers(EventDef& e);
+    void drawMusicMarkers(MusicDef& d);
+    struct MarkerRows { // as the list shows them
+        std::string owner; // "event/ui.click"
+        std::vector<int> order;
+    };
+    MarkerRows m_markerRows[2]; // of an event or preset, of a track
+    struct MarkerShown {
+        std::string owner, name;
+        double until = 0.0;
+        bool open = false, scroll = false;
+    };
+    MarkerShown m_markerShown;
+    void drawCallbacks();
+    void updateCallbacks();
+    void stopCallbacks();
+    std::deque<std::pair<double, Notice>> m_callbacks; // m_time, the newest first
+    uint32_t m_callbackListener = 0, m_callbackKinds = 0; // kinds 0: nothing listens
+    bool m_callbacksShown = false, m_callbackBeats = true;
+    void headerDialog();
+    void writeNames(const std::string& path);
+    std::string m_pendingHeader; // the path comes from another thread (m_pendingMutex)
     bool blockPlays(const EventDef& e, const Block& b) const;
     Line m_line;
     bool m_timelineShown = false;
@@ -600,7 +631,7 @@ private:
     void updateWaves();
     enum class WavePick : uint8_t { None, Pressed, Dragged, Released };
     WavePick waveStrip(const Wave* w, float height, double at, double start, double& seconds);
-    void waveMenu(const std::function<void()>& fromStart, bool loop = true);
+    void waveMenu(const std::function<void()>& fromStart, bool loop = true, const std::function<void()>& more = nullptr);
     WavePick timelineStrip(const EventDef& e, float height, double& seconds);
     // The waveform of a clip: a press plays it alone from there, a drag moves it. now: where it is in the playing event, or null
     void clipWave(const std::string& clip, float height, const PartInfo* now = nullptr);

@@ -125,6 +125,7 @@ bool App::init(const std::string& projectDir, const std::string& userDir) {
 
 void App::shutdown() {
     m_livePreview.stop(); // the games go back to the saved file
+    stopCallbacks();
     m_mixer.shutdown();
     m_icons.clear();
 }
@@ -204,6 +205,7 @@ bool App::openProject(const std::string& dir) {
     m_problems.clear();
     m_checkedText.clear();
     m_samples.clear();
+    m_callbacks.clear();
     load();
     scanClips();
     refreshLive(true);
@@ -444,16 +446,18 @@ bool App::iconButton(const char* glyph, const char* name, bool small, const char
 void App::frame(double dt) {
     m_time += dt;
     {
-        std::string pending, exportTo;
+        std::string pending, exportTo, header;
         {
             std::lock_guard<std::mutex> lock(m_pendingMutex);
             pending.swap(m_pendingProject);
             exportTo.swap(m_pendingExport);
+            header.swap(m_pendingHeader);
             for (const std::string& text : m_audioLog) notify(trf("Audio: %s", text.c_str()), true);
             m_audioLog.clear();
         }
         if (!pending.empty()) requestProject(pending);
         if (!exportTo.empty()) exportWav(exportTo);
+        if (!header.empty() && !m_project.empty()) writeNames(header);
     }
     if (m_audio) {
         updatePlaces();
@@ -503,6 +507,7 @@ void App::frame(double dt) {
         drawProblems();
         drawLive();
         drawPreview(); // last: a new window takes the focus, and in the strip at the bottom that would bring its tab to the front
+        updateCallbacks();
         if ((m_line.drag == LineDrag::From || m_line.drag == LineDrag::To) && m_sound.active && ImGui::IsMouseDown(ImGuiMouseButton_Left)) m_holdApply = true;
         settlePreset();
         settleMany();
@@ -594,6 +599,7 @@ void App::buildCommands(const std::string& userDir) {
          },
          .run = [this] { importTable(); }, .section = trn("File")},
         {.name = trn("Export Event to WAV..."), .enabled = event, .run = [this] { exportDialog(); }, .section = trn("File")},
+        {.name = trn("Write name header..."), .enabled = project, .run = [this] { headerDialog(); }, .section = trn("File")},
         {.name = trn("Quit"), .run = [this] { requestQuit(); }, .section = trn("File")},
         {.name = trn("Undo"), .chord = kUndo, .enabled = [this] { return m_history.canStep(true); }, .run = [this] { undo(false); },
          .section = trn("Edit"), .flags = mkkit::kRepeat},
@@ -608,6 +614,8 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Switch between A and B"), .chord = ImGuiKey_GraveAccent, .enabled = [this] { return m_compare.has_value(); }, .run = [this] { switchCompare(); },
          .section = trn("Play")},
         {.name = trn("Hear everything again"), .enabled = [this] { return !m_audition.empty(); }, .run = [this] { m_audition = {}; }, .section = trn("Play")},
+        {.name = trn("Add marker at the playhead"), .chord = ImGuiKey_M, .enabled = [this] { return canAddMarker(); }, .run = [this] { addMarkerAtPlayhead(); },
+         .section = trn("Edit"), .keysApply = noPopup},
         {.name = trn("Rescan Clips"), .enabled = project, .run = [this] { scanClips(); }, .section = trn("Edit")},
         {.name = trn("Search"), .chord = kFind, .enabled = project,
          .run = [this] {
@@ -723,6 +731,7 @@ void App::drawMenu() {
         c.menuItem("Reload from Disk");
         c.menuItem("Import assets/sounds.table");
         c.menuItem("Export Event to WAV...");
+        c.menuItem("Write name header...");
         ImGui::Separator();
         c.menuItem("Quit");
         ImGui::EndMenu();
@@ -736,6 +745,7 @@ void App::drawMenu() {
         c.menuItem("Delete event");
         c.menuItem("Select all events");
         ImGui::Separator();
+        c.menuItem("Add marker at the playhead");
         c.menuItem("Rescan Clips");
         ImGui::EndMenu();
     }
@@ -1024,6 +1034,8 @@ void App::drawEventRules(EventDef& e) {
 
     drawEventEffects(e);
 
+    drawEventMarkers(e);
+
     // ---- When it starts, ends and comes again
     summary.clear();
     if (e.chance != 1.0f) part(trf("%.0f%% of the time", static_cast<double>(e.chance) * 100.0));
@@ -1198,12 +1210,13 @@ bool busCombo(const char* label, std::string& bus, const EventFile& file, bool a
 // ---------------------------------------------------------------- Music
 
 void App::drawMusic() {
-    m_musicFocused = false;
+    const bool focused = std::exchange(m_musicFocused, false);
     bool* open = m_shell.dock.panel("Music"); // nullptr: closed
     if (!open) return;
     dockWithEvent();
     ImGui::Begin(panelTitle(kIconMusic, "Music").c_str(), open);
-    m_musicFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+    // An open menu has the focus itself: its commands are still about the panel that had it before
+    m_musicFocused = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup) ? focused : ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
     if (iconButton(kIconAdd, tr("New music track"))) {
         MusicDef d;
         int n = 1;
@@ -1380,6 +1393,7 @@ void App::drawMusic() {
             form::label(tr("Stem fade"));
             ImGui::DragFloat("##stemfade", &d.stemFade, 0.01f, 0.0f, 10.0f, "%.2f s");
         }
+        drawMusicMarkers(d);
         ImGui::EndTable();
     }
     ImGui::EndChild();

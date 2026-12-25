@@ -240,11 +240,12 @@ App::WavePick App::waveStrip(const Wave* w, float height, double at, double star
     return WavePick::None;
 }
 
-void App::waveMenu(const std::function<void()>& fromStart, bool loop) {
+void App::waveMenu(const std::function<void()>& fromStart, bool loop, const std::function<void()>& more) {
     if (!ImGui::BeginPopupContextItem("##waveMenu")) return;
     if (ImGui::MenuItem(iconFont ? (std::string(kIconPlay) + "  " + tr("Play from the start")).c_str() : tr("Play from the start"))) fromStart();
     m_shell.commands.menuItem("Stop", false, kIconStop);
     if (loop) m_shell.commands.menuItem("Loop the preview", m_loop, kIconLoop);
+    if (more) more();
     ImGui::EndPopup();
 }
 
@@ -411,6 +412,7 @@ void App::drawPreview() {
     std::vector<LineInfo> lines;
     m_mixer.lines(lines);
     drawLines(lines);
+    drawCallbacks();
     ImGui::End();
 }
 

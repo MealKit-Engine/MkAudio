@@ -1,14 +1,18 @@
-// What the tool keeps by the name of an event, through undo, redo and a reload (tool/ToolState.h), its edits of effects and snapshots (tool/Mixing.h), and its files in the user's folder (tool/UserStore.h)
+// What the tool keeps by the name of an event, through undo, redo and a reload (tool/ToolState.h), its edits of effects and snapshots (tool/Mixing.h), markers (tool/Markers.h), and its files in the user's folder (tool/UserStore.h)
 #include "TestKit.h"
 
+#include "../tool/Markers.h"
 #include "../tool/Mixing.h"
 #include "../tool/ToolState.h"
 #include "../tool/UserStore.h"
 
+#include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <system_error>
 #include <vector>
 
 using namespace mkaudio;
@@ -294,6 +298,58 @@ void testOutputs() {
     CHECK(faderGain(0.0f) == 1.0f && faderGain(-60.0f) == 0.0f && toDb(faderGain(12.0f)) > 11.9f);
 }
 
+void testMarkers() {
+    const auto near = [](double a, double b) { return std::fabs(a - b) < 1e-6; };
+    MusicDef d;
+    d.bpm = 120.0f;
+    d.offset = 0.25f;
+    CHECK(near(nearestBeat(d, 1.3), 1.25) && near(nearestBeat(d, 1.6), 1.75) && near(nearestBeat(d, 0.3), 0.25));
+    CHECK(near(nearestBeat(d, 0.2), 0.25) && near(nearestBeat(d, 0.05), 0.0)); // in the pickup: the first beat, or the start
+    d.markers = {{"b", 2.0f}, {"a", 1.0f}, {"marker", 2.0f}};
+    CHECK(byTime(d.markers) == std::vector<int>({1, 0, 2}));
+    CHECK(freeMarker(d, "marker") == "marker_2" && freeMarker(d, "drop") == "drop");
+
+    // Without a timeline a marker counts what plays of the clip
+    EventDef e;
+    e.name = "x";
+    NodeDef clip;
+    clip.id = "hit";
+    clip.clip.name = "hit.wav";
+    clip.from = 0.5f, clip.pitch = 2.0f;
+    e.nodes = {clip};
+    const auto plain = spanOf(e, e.nodes[0]);
+    CHECK(plain && near(plain->inFile(1.0), 1.5) && near(plain->inEvent(1.5), 1.0));
+    // On a track it counts the timeline: the clip starts at 2 and plays twice as fast
+    NodeDef track;
+    track.id = "steps";
+    track.kind = NodeKind::Track;
+    e.nodes = {track, clip};
+    e.nodes[1].in = "steps", e.nodes[1].at = 2.0f;
+    const auto timed = spanOf(e, e.nodes[1]);
+    CHECK(timed && near(timed->inFile(2.5), 1.5) && near(timed->inEvent(1.5), 2.5));
+    // The end part plays beside it
+    e.nodes[1].in.clear(), e.nodes[1].part = Part::End;
+    CHECK(!spanOf(e, e.nodes[1]));
+
+    CHECK(markerIn("hit at 3.20 s") == "hit" && markerIn("step_1") == "step_1" && markerIn("").empty());
+}
+
+void testNameHeader() {
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "mkaudio_header_test", file = dir / "generated" / "sounds.h";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    CHECK(headerState(file, "a\nb\n") == HeaderState::Missing);
+    CHECK(writeHeader(file, "a\nb\n") && headerState(file, "a\nb\n") == HeaderState::Same);
+    CHECK(headerState(file, "a\r\nb\r\n") == HeaderState::Same && headerState(file, "a\n") == HeaderState::Differs); // line ends don't count
+    const auto before = std::filesystem::file_time_type::clock::now() - std::chrono::hours(1);
+    std::filesystem::last_write_time(file, before, ec);
+    const auto written = std::filesystem::last_write_time(file, ec);
+    CHECK(writeHeader(file, "a\nb\n") && std::filesystem::last_write_time(file, ec) == written); // the same: it isn't touched
+    CHECK(writeHeader(file, "c\n") && headerState(file, "c\n") == HeaderState::Same);
+    CHECK(!writeHeader(dir, "c\n")); // a folder
+    std::filesystem::remove_all(dir, ec);
+}
+
 } // namespace
 
 // Called by main() of MixerTests.cpp
@@ -309,4 +365,6 @@ void toolStateTests() {
     testDropBus();
     testDropOutput();
     testOutputs();
+    testMarkers();
+    testNameHeader();
 }

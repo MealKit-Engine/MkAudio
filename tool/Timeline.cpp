@@ -290,7 +290,7 @@ void App::drawTimelineOf(EventDef& e) {
         if (ImGui::IsItemHovered() && ImGui::IsMouseDragging(ImGuiMouseButton_Middle)) m_line.from = std::max(m_line.from - static_cast<double>(io.MouseDelta.x) / scale, 0.0);
     };
 
-    // ---- Snapping: ends of the other parts, markers, the loop, the playhead. Alt lets go of it
+    // ---- Snapping: ends of the other parts, markers, the loop, the playhead. Alt lets go of it, for a marker Shift too
     std::vector<double> marks{0.0, length};
     if (e.loop) marks.push_back(static_cast<double>(e.loopStart));
     if (m_sound.start > 0.0) marks.push_back(m_sound.start);
@@ -305,7 +305,7 @@ void App::drawTimelineOf(EventDef& e) {
     if (m_line.drag == LineDrag::Length && e.length > 0.0f) std::erase(marks, length);
     const auto snap = [&](double t) {
         double best = t, near = 6.0 * static_cast<double>(d) / scale;
-        if (!io.KeyAlt)
+        if (!io.KeyAlt && !(io.KeyShift && m_line.drag == LineDrag::Marker))
             for (const double m : marks)
                 if (std::abs(m - t) < near) near = std::abs(m - t), best = m;
         return std::max(best, 0.0);

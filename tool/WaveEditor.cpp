@@ -77,7 +77,7 @@ ImU32 faded(ImVec4 color, float alpha) {
 
 } // namespace
 
-WaveEdit waveEditor(WaveView& view, const FineWave* fine, const std::vector<float>& coarse, double seconds, WaveShape& shape, double playhead, float height) {
+WaveEdit waveEditor(WaveView& view, const FineWave* fine, const std::vector<float>& coarse, double seconds, WaveShape& shape, double playhead, float height, WaveMarks* marks) {
     using Drag = WaveView::Drag;
     WaveEdit out;
     const float d = form::dpi();
@@ -117,22 +117,48 @@ WaveEdit waveEditor(WaveView& view, const FineWave* fine, const std::vector<floa
     const double to = shape.to > 0.0 ? std::min(shape.to, seconds) : seconds, from = std::min(shape.from, to);
     const double loopTo = shape.loopTo > 0.0 ? std::min(shape.loopTo, to) : to, loopFrom = shape.loopFrom > 0.0 ? shape.loopFrom : from;
     const float band = shape.loop ? 12.0f * d : 0.0f, grip = 5.0f * d; // the loop has a band at the bottom
+    const float top = min.y + 4.0f * d, bottom = max.y - band - 4.0f * d, lineHeight = ImGui::GetTextLineHeight();
     const auto near = [&](double t) { return std::fabs(io.MousePos.x - xOf(t)) <= grip; };
-    const auto under = [&]() -> Drag {
-        if (shape.loop && io.MousePos.y >= max.y - band - 2.0f * d) return near(loopTo) ? Drag::LoopTo : near(loopFrom) ? Drag::LoopFrom : Drag::Seek;
-        if (!shape.trims) return Drag::Seek;
-        if (io.MousePos.y <= min.y + 14.0f * d) {
-            if (near(to - shape.fadeOut)) return Drag::FadeOut;
-            if (near(from + shape.fadeIn)) return Drag::FadeIn;
-        }
-        return near(to) ? Drag::To : near(from) ? Drag::From : Drag::Seek;
+    // Markers: by their name first, which is beside the edges of the clip and its fades, then by their line
+    const auto seen = [](const WaveMark& m) { return m.at >= m.least - 0.001 && m.at <= m.most + 0.001; }; // the timeline writes whole milliseconds
+    const auto markUnder = [&](bool byName) {
+        if (marks && io.MousePos.y < max.y - band)
+            for (size_t i = marks->items.size(); i-- > 0;) {
+                const WaveMark& m = marks->items[i];
+                if (!seen(m)) continue;
+                const float x = xOf(m.at);
+                if (byName ? io.MousePos.y >= bottom - lineHeight && io.MousePos.x >= x - 2.0f * d && io.MousePos.x <= x + 5.0f * d + ImGui::CalcTextSize(m.name.c_str()).x : near(m.at)) return static_cast<int>(i);
+            }
+        return -1;
     };
+    int mark = -1;
+    const auto under = [&]() -> Drag {
+        const Drag handle = [&] {
+            if (shape.loop && io.MousePos.y >= max.y - band - 2.0f * d) return near(loopTo) ? Drag::LoopTo : near(loopFrom) ? Drag::LoopFrom : Drag::Seek;
+            if (mark = markUnder(true); mark >= 0) return Drag::Marker;
+            if (!shape.trims) return Drag::Seek;
+            if (io.MousePos.y <= min.y + 14.0f * d) {
+                if (near(to - shape.fadeOut)) return Drag::FadeOut;
+                if (near(from + shape.fadeIn)) return Drag::FadeIn;
+            }
+            return near(to) ? Drag::To : near(from) ? Drag::From : Drag::Seek;
+        }();
+        if (handle == Drag::Seek && (mark = markUnder(false)) >= 0) return Drag::Marker;
+        return handle;
+    };
+    if (view.drag == Drag::Marker && (!marks || view.marker < 0 || view.marker >= static_cast<int>(marks->items.size()))) view.drag = Drag::None; // it was removed meanwhile
     const Drag hot = view.drag != Drag::None ? view.drag : hovered ? under() : Drag::None;
+    const int hotMark = hot != Drag::Marker ? -1 : view.drag == Drag::Marker ? view.marker : mark;
     if (hot != Drag::None && hot != Drag::Seek) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-    if (ImGui::IsItemActivated() && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) view.drag = under();
+    if (ImGui::IsItemActivated() && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        view.drag = under();
+        view.marker = mark;
+        if (view.drag == Drag::Marker) view.grab = timeAt(io.MousePos.x) - marks->items[static_cast<size_t>(mark)].at;
+    }
     const bool held = ImGui::IsItemActive() && ImGui::IsMouseDown(ImGuiMouseButton_Left);
     const double mouse = std::clamp(timeAt(io.MousePos.x), 0.0, seconds);
     out.at = mouse;
+    if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) view.menuAt = mouse;
     if (view.drag == Drag::Seek) {
         out.pressed = ImGui::IsItemActivated();
         out.released = !held && !ImGui::IsItemActive();
@@ -158,6 +184,14 @@ WaveEdit waveEditor(WaveView& view, const FineWave* fine, const std::vector<floa
                 shape.loopTo = t >= to - 1e-6 ? 0.0 : t;
                 break;
             }
+            case Drag::Marker: {
+                WaveMark& m = marks->items[static_cast<size_t>(view.marker)];
+                double t = timeAt(io.MousePos.x) - view.grab;
+                if (marks->snap && !io.KeyAlt && !io.KeyShift) t = marks->snap(t, 6.0 * static_cast<double>(d / (right - left)) * (view.end - view.begin));
+                m.at = std::clamp(t, m.least, std::max(m.least, m.most));
+                out.marker = view.marker;
+                break;
+            }
             default: break;
             }
             out.changed = !(shape == before);
@@ -167,7 +201,7 @@ WaveEdit waveEditor(WaveView& view, const FineWave* fine, const std::vector<floa
 
     // ---- Picture
     draw.PushClipRect(ImVec2(left - 6.0f * d, min.y), ImVec2(right + 6.0f * d, max.y), true);
-    const float top = min.y + 4.0f * d, bottom = max.y - band - 4.0f * d, middle = (top + bottom) * 0.5f, half = (bottom - top) * 0.5f;
+    const float middle = (top + bottom) * 0.5f, half = (bottom - top) * 0.5f;
     const float step = std::max(1.0f, std::floor(d));
     const bool close = fine && fine->ready();
     const ImU32 wave = ImGui::GetColorU32(mkkit::gray(11)), played = ImGui::GetColorU32(mkkit::accent());
@@ -211,9 +245,21 @@ WaveEdit waveEditor(WaveView& view, const FineWave* fine, const std::vector<floa
         for (const WavMarks::Mark& m : fine->marks.marks) {
             const float x = xOf(m.at);
             if (x < min.x || x > max.x) continue;
+            if (marks && std::any_of(marks->items.begin(), marks->items.end(), [&](const WaveMark& o) { return o.name == m.name; })) continue; // copied: that one is shown
             const ImU32 color = ImGui::GetColorU32(mkkit::warning());
             draw.AddLine(ImVec2(x, min.y), ImVec2(x, bottom), color, d);
-            draw.AddText(ImVec2(x + 3.0f * d, bottom - ImGui::GetTextLineHeight()), color, m.name.c_str());
+            draw.AddText(ImVec2(x + 3.0f * d, bottom - lineHeight), color, m.name.c_str());
+        }
+    if (marks)
+        for (size_t i = 0; i < marks->items.size(); ++i) {
+            const WaveMark& m = marks->items[i];
+            const float x = xOf(m.at);
+            if (!seen(m) || x < min.x || x > max.x) continue;
+            const bool on = static_cast<int>(i) == hotMark;
+            const ImU32 color = ImGui::GetColorU32(on ? mkkit::textStrong() : mkkit::accentHover());
+            draw.AddLine(ImVec2(x, min.y), ImVec2(x, bottom), color, (on ? 2.0f : 1.0f) * d);
+            draw.AddRectFilled(ImVec2(x, bottom - lineHeight), ImVec2(x + 6.0f * d + ImGui::CalcTextSize(m.name.c_str()).x, bottom), faded(ImVec4(0, 0, 0, 1), 0.55f), 2.0f * d);
+            draw.AddText(ImVec2(x + 3.0f * d, bottom - lineHeight), color, m.name.c_str());
         }
     if (playhead >= 0.0) draw.AddRectFilled(ImVec2(xOf(playhead) - 0.5f * d, min.y), ImVec2(xOf(playhead) + 0.5f * d, max.y), ImGui::GetColorU32(mkkit::textStrong()));
     draw.PopClipRect();
@@ -228,6 +274,9 @@ WaveEdit waveEditor(WaveView& view, const FineWave* fine, const std::vector<floa
         case Drag::FadeOut: tip(tr("Fade out"), shape.fadeOut); break;
         case Drag::LoopFrom: tip(tr("Loop from"), shape.loopFrom > 0.0 ? shape.loopFrom : from); break;
         case Drag::LoopTo: tip(tr("Loop to"), shape.loopTo > 0.0 ? shape.loopTo : to); break;
+        case Drag::Marker:
+            if (hotMark >= 0) tip(marks->items[static_cast<size_t>(hotMark)].name.c_str(), marks->items[static_cast<size_t>(hotMark)].at);
+            break;
         case Drag::None: break;
         }
     }

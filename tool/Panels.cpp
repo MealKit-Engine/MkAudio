@@ -1,6 +1,7 @@
 // The Profiler and Problems panels and the WAV export of App (App.h).
 #include "App.h"
 #include "AppShared.h"
+#include "Markers.h"
 #include "Strings.h"
 
 #include <mkkit/Controls.h>
@@ -92,6 +93,7 @@ void App::updateProblems() {
 
 // Shows what a problem is about
 void App::goTo(const Problem& p) {
+    if (p.issue == Issue::MarkerOutside) showMarker(p.kind, p.name, markerIn(p.detail), true);
     if (p.kind == "event") {
         select(p.name);
         m_shell.dock.show("Event");
