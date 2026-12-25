@@ -61,6 +61,18 @@ enum class Issue : uint8_t {
     HdrUnused,       // loudness without HDR above the event, or a window too small to hear anything in
     MarkerOutside,   // a marker below 0 or past the end of the event or track: never reached
     NameClash,       // names that make the same constant, so the header of names has none of them (Names.h)
+    SectionRange,    // a section that ends before it starts, or starts outside the track
+    SectionOverlap,  // two sections cover the same time: the later start wins while it plays through
+    SectionBars,     // a section something goes to isn't whole bars
+    UnknownSection,  // jump, enter or land names a section or marker that isn't there
+    UnknownTrack,    // enter or tracks names a track that isn't there
+    UnknownFill,     // the fill isn't an event
+    FillLength,      // the fill is shorter than its beats
+    JumpHidden,      // a line after one that always fits at the same place, or a second row of the same track
+    NeverReached,    // no way leads to a section
+    TempoOrder,      // tempos that go back in time, or say 0
+    PlaylistLoop,    // a playlist in a playlist
+    NeverEnds,       // a track of a playlist whose sections go round for ever
     Memory,          // all clips together are over the budget (stays the last one)
 };
 inline constexpr uint32_t kMaxNesting = 8; // groups and tracks inside each other

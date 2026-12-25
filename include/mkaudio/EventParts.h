@@ -118,6 +118,66 @@ struct MarkerDef {
     float at = 0.0f; // seconds
 };
 
+// ---------------------------------------------------------------- Music with sections ("music" blocks, mkaudio/Events.h)
+// These words stand for themselves in `jump` and `enter` lines: no section or marker of a track can be called so
+//   end bar beat immediate stop start same none
+struct TempoDef { // from `at` on; a new bar starts there. MusicDef::bpm, beatsPerBar and offset are the first part
+    float at = 0.0f; // seconds of the file
+    float bpm = 120.0f;
+    uint32_t beats = 0; // per bar, 0 = as before
+};
+struct SectionDef { // a named part of the file
+    std::string name;
+    float from = 0.0f, to = 0.0f; // seconds. to 0: up to the next section by time, or the end of the file
+};
+enum class Compare : uint8_t { Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual }; // = != < <= > >=
+struct ConditionDef {
+    std::string param;
+    Compare op = Compare::Equal;
+    std::string value; // a number, or a state of the parameter
+};
+struct FillDef { // an event that plays over a change: the old part stops, and the new one starts this many beats later
+    std::string event; // empty = none
+    float beats = 0.0f;
+};
+// Where a track goes on. Of the lines that fit at the earliest point, the first in the file wins
+struct JumpDef {
+    std::string from = "*"; // a section, or "*" (every one)
+    std::string to;   // a section, or "stop": the track is over there
+    std::string at = "end"; // the end of the section, "bar", "beat", "immediate" or a marker
+    std::vector<ConditionDef> conditions; // all of them
+    float chance = 1.0f; // asked at each point: at every beat with "beat"
+    bool keep = false;   // lands on the same bar and beat of the section, not on its start
+    float fade = 0.005f; // seconds from the old place to the new one
+    FillDef fill;
+};
+enum class LandKind : uint8_t { Start, Same, Section, Marker }; // Same: the bar and beat the other track is at
+// How another track goes over to this one: a row of the table. The most exact `from` counts, not the order
+struct EnterDef {
+    std::string from = "*"; // "track", "track.section", "*" (any track) or "none" (silence)
+    std::string at;   // as in JumpDef, of the track that is left. Empty = MusicDef::transition
+    LandKind land = LandKind::Start;
+    std::string landName; // of the section or marker
+    float out = -1.0f, in = -1.0f; // seconds the fades take, below 0 = MusicDef::crossfade
+    FillDef fill;
+};
+struct StemDef { // a stem with settings of its own
+    std::string name;
+    ClipRef clip;
+    float volume = 1.0f, weight = 1.0f, chance = 1.0f;
+    std::string in;     // the group that picks it, empty = it always plays
+    float fade = -1.0f; // seconds to follow its curves, below 0 = MusicDef::stemFade
+};
+struct StemGroupDef { // picks which of its stems and groups play together
+    std::string name;
+    Container order = Container::Random; // Random, Shuffle, Sequence
+    uint32_t count = 1;     // that many together
+    bool everyPlay = false; // once when the track starts, not at each section ("every play" in the file)
+    uint32_t avoid = 1;     // Random: this many last picks aren't picked again
+    std::string in;         // another group
+    float weight = 1.0f, chance = 1.0f;
+};
+
 // ---------------------------------------------------------------- Effects and sends, of a bus or an event
 // Appended only
 enum class EffectKind : uint8_t {

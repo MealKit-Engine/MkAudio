@@ -3,11 +3,13 @@
 #include "EffectDefs.h"
 #include "EventItems.h"
 #include "EventText.h"
+#include "MusicItems.h"
 
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
@@ -431,6 +433,7 @@ bool parseEvents(std::string_view text, EventFile& out, std::vector<ParseMessage
         EventLine line;
     };
     std::vector<BusLine> busLines; // "<effect>.<key>"
+    std::map<size_t, std::vector<EventLine>> musicLines; // by track
     std::unordered_set<std::string> names; // "<header> <name>" of every block so far
     bool ours = true; // not a file of another kind
     uint32_t lineNo = 0;
@@ -496,16 +499,8 @@ bool parseEvents(std::string_view text, EventFile& out, std::vector<ParseMessage
             continue;
         }
         const std::string key(parts.key), value(parts.value);
-        if (block == Block::Music && key == "marker") { // "marker ID SECONDS", as in an event
-            const size_t space = value.find(' ');
-            MarkerDef marker{value.substr(0, space), 0.0f};
-            std::vector<MarkerDef>& markers = out.music.back().markers;
-            if (!validId(marker.name) || space == std::string::npos || !parseFinite(std::string(trim(std::string_view(value).substr(space + 1))), marker.at))
-                note(lineNo, true, "bad value for marker: '" + value + "'");
-            else if (std::any_of(markers.begin(), markers.end(), [&](const MarkerDef& m) { return m.name == marker.name; }))
-                note(lineNo, true, "duplicate marker '" + marker.name + "' skipped: the name is taken in this track");
-            else if (markers.size() < kMaxItems) markers.push_back(std::move(marker));
-            else if (markers.size() == kMaxItems) note(lineNo, true, "too many markers in this track, the first " + std::to_string(kMaxItems) + " count");
+        if (block == Block::Music && isMusicItem(parts.key)) { // read when all of the block is known
+            musicLines[out.music.size() - 1].push_back(parts);
             continue;
         }
         if (block == Block::None) {
@@ -535,8 +530,10 @@ bool parseEvents(std::string_view text, EventFile& out, std::vector<ParseMessage
         else if (r == 0) note(l.line.number, true, "bad value for " + key + ": '" + value + "'");
     }
 
-    // Presets first, each after the one it is made from
     const EventNote noted = note;
+    for (const auto& [track, lines] : musicLines) readMusicItems(out.music[track], lines, noted);
+
+    // Presets first, each after the one it is made from
     std::vector<size_t> presetLines(out.presets.size());
     for (size_t i = 0; i < blocks.size(); ++i) {
         const Lines& b = blocks[i];
@@ -565,7 +562,7 @@ uint32_t eventsFormatOf(const EventFile& file) {
     for (const SnapshotDef& s : file.snapshots)
         if (s.priority != 0 || s.output || !s.sets.empty()) return 3;
     for (const MusicDef& m : file.music)
-        if (!m.markers.empty()) return 3;
+        if (!m.markers.empty() || hasMusicItems(m)) return 3;
     const Key* const added = findKey("chance"); // the first key of format 3
     for (const EventDef& e : file.events) {
         if (!e.base.empty() || hasItems(e) || e.container == Container::Shuffle || e.container == Container::Layer) return 3;
@@ -643,7 +640,7 @@ std::string writeEvents(const EventFile& file) {
         if (mu.loop != d.loop) out += std::string("loop ") + (mu.loop ? "true" : "false") + "\n";
         num("loopStart", mu.loopStart, d.loopStart);
         num("loopEnd", mu.loopEnd, d.loopEnd);
-        for (const MarkerDef& m : mu.markers) out += "marker " + m.name + " " + exactNumber(m.at) + "\n";
+        writeMusicItems(out, mu);
     }
     for (const EventDef& e : file.events) out += "\nevent " + e.name + "\n" + eventLines(e, graph.baseOf(e));
     return out;

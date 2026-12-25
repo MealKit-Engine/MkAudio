@@ -1,10 +1,12 @@
 #include "mkaudio/Check.h"
 #include "mkaudio/Names.h"
 
+#include "CheckMusic.h"
 #include "EffectDefs.h"
 #include "EventItems.h"
 #include "EventText.h"
 #include "MiniaudioConfig.h"
+#include "MusicGraph.h"
 #include "Program.h"
 
 #include <algorithm>
@@ -98,6 +100,18 @@ const char* issueText(Issue issue) {
     case Issue::HdrUnused: return "HDR does nothing useful here, no bus above the event has it or its window is under 6 dB: %s";
     case Issue::MarkerOutside: return "the marker is outside of the sound, so it is never reached: %s";
     case Issue::NameClash: return "another name makes the same constant, so both are left out of the header: %s";
+    case Issue::SectionRange: return "the section doesn't end after its start, or starts outside of the music: %s";
+    case Issue::SectionOverlap: return "two sections cover the same time, the one that starts later wins: %s";
+    case Issue::SectionBars: return "the section is jumped to or repeated, but isn't whole bars: %s";
+    case Issue::UnknownSection: return "there is no such section or marker: %s";
+    case Issue::UnknownTrack: return "there is no such music track: %s";
+    case Issue::UnknownFill: return "the fill isn't an event: %s";
+    case Issue::FillLength: return "the fill is shorter than its beats, so there is a hole: %s";
+    case Issue::JumpHidden: return "a line before it always wins, so it is never used: %s";
+    case Issue::NeverReached: return "no way leads to this section: %s";
+    case Issue::TempoOrder: return "tempo changes go back in time, or have no tempo or beats: %s";
+    case Issue::PlaylistLoop: return "a playlist can't play a playlist, it is skipped: %s";
+    case Issue::NeverEnds: return "its sections never end, so the playlist stays on it: %s";
     case Issue::Memory: return "clips in memory are over the budget: %s";
     }
     return "%s";
@@ -221,21 +235,30 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
     }
 
     for (const MusicDef& m : file.music) {
-        clips("music", m.name, m.stems);
+        std::vector<ClipRef> stems = m.stems;
+        for (const StemDef& s : m.stemItems) stems.push_back(s.clip);
+        if (!stems.empty() || m.tracks.empty()) clips("music", m.name, stems);
         bus("music", m.name, m.bus);
-        if (m.stems.size() > 8) add(Issue::TooManyClips, false, "music", m.name, "8");
+        if (stems.size() > kMusicStems) add(Issue::TooManyClips, false, "music", m.name, std::to_string(kMusicStems));
         double shortest = 0.0, longest = 0.0;
-        for (const ClipRef& c : m.stems) {
+        for (const ClipRef& c : stems) {
             const double seconds = c.file.empty() ? 0.0 : info(c.file).seconds;
             if (seconds <= 0.0) continue;
             shortest = shortest > 0.0 ? std::min(shortest, seconds) : seconds;
             longest = std::max(longest, seconds);
         }
         if (m.loop && longest - shortest > 0.005) add(Issue::StemLength, false, "music", m.name, text("%.2f s, %.2f s", shortest, longest));
-        if (!m.loop || shortest <= 0.0 || (m.loopStart == 0.0f && m.loopEnd == 0.0f)) continue;
+        if (!m.loop || !m.sections.empty() || shortest <= 0.0 || (m.loopStart == 0.0f && m.loopEnd == 0.0f)) continue;
         const double from = static_cast<double>(m.loopStart), to = m.loopEnd > 0.0f ? static_cast<double>(m.loopEnd) : shortest;
         if (from < 0.0 || from >= to || to > shortest + 0.005) {
             add(Issue::LoopRegion, false, "music", m.name, text("%.2f s to %.2f s", from, to));
+            continue;
+        }
+        if (!m.tempos.empty()) {
+            const TempoMap tempo(m, 48000.0);
+            const TempoMap::Place first = tempo.place(std::llround(from * 48000.0)), last = tempo.place(std::llround(to * 48000.0));
+            const double off = std::fabs(first.beat * first.frames - last.beat * last.frames);
+            if (std::min(off, std::fabs(last.frames * last.beats - off)) > 480.0) add(Issue::LoopBars, false, "music", m.name, text("%.2f", last.bar - first.bar + (last.beat - first.beat) / last.beats));
             continue;
         }
         const double bars = (to - from) * static_cast<double>(m.bpm) / 60.0 / std::max(m.beatsPerBar, 1u);
@@ -251,8 +274,14 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
         double longest = 0.0;
         for (const ClipRef& c : m.stems)
             if (!c.file.empty()) longest = std::max(longest, info(c.file).seconds);
+        for (const StemDef& s : m.stemItems)
+            if (!s.clip.file.empty()) longest = std::max(longest, info(s.clip.file).seconds);
+        const double loopEnd = static_cast<double>(m.loopEnd);
+        if (m.loop && m.sections.empty() && m.loopEnd > std::max(m.loopStart, 0.0f)) longest = longest > 0.0 ? std::min(longest, loopEnd) : loopEnd; // what is after it never plays
         markers("music", m.name, m.markers, longest);
     }
+    checkMusic(file, [&](const std::string& clip) { return info(clip).seconds; },
+               [&](Issue issue, bool error, const std::string& track, const std::string& detail) { add(issue, error, "music", track, detail); });
 
     const PresetGraph presets(file.presets);
     const auto base = [&](const char* kind, const EventDef& e) {
@@ -434,7 +463,7 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
                 name = e.name;
             }
             for (const MusicDef& m : file.music) {
-                if (!kind.empty() || !(param ? m.stemParam == c.names.back() : has(m.markers))) continue;
+                if (!kind.empty() || !(param ? m.stemParam == c.names.back() || has(m.params) : has(m.markers))) continue;
                 kind = "music";
                 name = m.name;
             }

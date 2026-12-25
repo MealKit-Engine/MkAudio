@@ -19,8 +19,9 @@ constexpr uint8_t kOrder[] = {
     6, // Started
     7, // Marker
     8, // Ended
+    2, // MusicSection
 };
-static_assert(std::size(kOrder) == static_cast<size_t>(NoticeKind::Ended) + 1);
+static_assert(std::size(kOrder) == static_cast<size_t>(NoticeKind::MusicSection) + 1);
 
 constexpr double kLoose = 0.02, kAstray = 0.1; // seconds a MarkClock may be off before it is pulled to where the sound is, or put there
 
@@ -74,13 +75,17 @@ void Mixer::Impl::hear() {
         Voice& v = voices[i];
         if (!v.used || v.pending || v.waiting || v.startAt > frame || (v.paused && !v.real)) continue;
         if ((was & kVoiceNotices) == 0) v.begun = true;
-        if ((added & noticeBit(NoticeKind::Marker)) != 0) v.marks.state = MarkClock::State::Lost;
+        if ((added & noticeBit(NoticeKind::Marker)) != 0) v.marks = {MarkClock::State::Lost};
     }
     if ((was & kMusicNotices) != 0 || (added & kMusicNotices) == 0) return;
     for (auto& t : tracks) {
         t->told = t->told || t->start <= frame;
         t->over = t->over || std::min(t->until, trackEnd(*t)) <= frame;
         t->noticed = frame;
+    }
+    for (MusicList& l : lists) {
+        l.told = l.told || l.start <= frame;
+        l.over = l.over || l.until <= frame;
     }
 }
 
@@ -207,10 +212,11 @@ void Mixer::Impl::watch(Voice& v, uint64_t now) {
         if (v.begun) c.state = MarkClock::State::Lost;
         return;
     }
+    const bool recent = c.seen > 0 && c.seen + 1 >= updates; // lost since then, by a redefinition or another file: what came in between is told
     if (c.state == MarkClock::State::Runs && c.seen + 1 < updates) c.state = MarkClock::State::Lost;
     c.seen = updates;
-    if (v.live && v.live->timeline) watchTimeline(v, now);
-    else watchClip(v, now);
+    if (v.live && v.live->timeline) watchTimeline(v, now, recent);
+    else watchClip(v, now, recent);
 }
 
 void Mixer::Impl::begun(Voice& v, uint64_t now) {
@@ -226,11 +232,12 @@ void Mixer::Impl::tellMarker(const Voice& v, const MarkerDef& marker, uint64_t f
 }
 
 // By its clock: exact
-void Mixer::Impl::watchTimeline(Voice& v, uint64_t now) {
+void Mixer::Impl::watchTimeline(Voice& v, uint64_t now, bool recent) {
     begun(v, now);
     const Timeline& t = *v.live->timeline;
     MarkClock& c = v.marks;
     if (!t.placed) return;
+    if (c.state == MarkClock::State::Lost && recent) c.state = MarkClock::State::Runs;
     if (c.state != MarkClock::State::Runs) c.frame = c.state == MarkClock::State::Fresh ? static_cast<uint64_t>(std::max<int64_t>(t.begin, 0)) : now;
     c.state = MarkClock::State::Runs;
     const uint64_t to = t.ending ? std::min(now, static_cast<uint64_t>(std::max<int64_t>(t.endAt, 0))) : now; // beside the end part nothing counts on
@@ -253,7 +260,7 @@ void Mixer::Impl::watchTimeline(Voice& v, uint64_t now) {
 }
 
 // By the first clip that plays: exact while its pitch stays
-void Mixer::Impl::watchClip(Voice& v, uint64_t now) {
+void Mixer::Impl::watchClip(Voice& v, uint64_t now, bool recent) {
     const EventInfo& e = events[v.event];
     MarkClock& c = v.marks;
     const double rate = ma_engine_get_sample_rate(&engine);
@@ -296,12 +303,19 @@ void Mixer::Impl::watchClip(Voice& v, uint64_t now) {
     if (ma_uint64 cursor = 0; sound && ma_sound_get_cursor_in_pcm_frames(sound, &cursor) == MA_SUCCESS) truth = static_cast<double>(cursor) / rate;
     truth = lap.wrapped(truth);
 
-    if (c.state != MarkClock::State::Runs) {
+    if (c.state == MarkClock::State::Lost && recent) { // it goes on from there, unless something else plays now
         const double was = lap.wrapped(c.at);
-        // Watched just before the change that lost it: it goes on from there to the frame
-        const bool same = c.state == MarkClock::State::Lost && c.frame == now && std::fabs(truth - was) <= kLoose;
+        const double due = lap.wrapped(was + (now > c.frame ? static_cast<double>(now - c.frame) / rate * c.speed : 0.0));
+        double away = std::fabs(truth - due);
+        if (lap.turns()) away = std::min(away, std::fabs(lap.span() - away));
+        if (away <= kAstray) {
+            c.at = c.early = was;
+            c.state = MarkClock::State::Runs;
+        }
+    }
+    if (c.state != MarkClock::State::Runs) {
         c.frame = std::max(now, v.startAt);
-        c.at = c.early = same ? was : truth;
+        c.at = c.early = truth;
         if (c.state == MarkClock::State::Fresh) c.early = std::min(lap.wrapped(v.from), truth); // the first update moves a loop on
         c.speed = speed;
         c.state = MarkClock::State::Runs;
@@ -336,7 +350,7 @@ void Mixer::Impl::watchClip(Voice& v, uint64_t now) {
 // After seek(): what was jumped over isn't told, what is right there is
 void Mixer::Impl::moveMarks(Voice& v) {
     MarkClock& c = v.marks;
-    if (v.pending || v.waiting || c.state != MarkClock::State::Runs) return; // one that hasn't begun begins there
+    if (v.pending || v.waiting || c.state == MarkClock::State::Fresh) return; // one that hasn't begun begins there
     c.frame = std::max(v.paused ? v.pausedAt : engineFrame(), v.startAt);
     c.at = c.early = v.from;
 }
@@ -347,6 +361,7 @@ void Mixer::Impl::tellSkipped(const char* kind, const std::string& name) {
 
 // ---------------------------------------------------------------- Music
 uint64_t Mixer::Impl::trackEnd(const MusicTrack& t) const {
+    if (t.graph) return t.finish;
     const MusicDef* d = findMusic(t.name);
     if (!d || d->loop) return UINT64_MAX;
     ma_uint64 longest = 0;
@@ -361,6 +376,18 @@ uint64_t Mixer::Impl::trackEnd(const MusicTrack& t) const {
 void Mixer::Impl::watchMusic() {
     if ((noticeMask & kMusicNotices) == 0) return;
     const uint64_t now = engineFrame();
+    const auto ofList = [&](const MusicList& l, NoticeKind kind, uint64_t frame) {
+        Notice n;
+        n.kind = kind;
+        n.name = l.name;
+        n.frame = frame;
+        n.reason = l.reason;
+        notify(std::move(n));
+    };
+    for (MusicList& l : lists) {
+        if (!l.told && l.until <= l.start) l.over = true; // it never began
+        if (!l.over && l.start <= now && !std::exchange(l.told, true)) ofList(l, NoticeKind::MusicStarted, l.start);
+    }
     for (const auto& track : tracks) {
         MusicTrack& t = *track;
         if (t.over || t.start > now) continue;
@@ -379,7 +406,9 @@ void Mixer::Impl::watchMusic() {
             return n;
         };
         if (!std::exchange(t.told, true)) notify(notice(NoticeKind::MusicStarted, t.start));
-        if (const MusicDef* d = findMusic(t.name); d && from < to) {
+        if (const MusicDef* d = findMusic(t.name); d && from < to && t.graph) {
+            tellRuns(t, *d, from, to);
+        } else if (d && from < to) {
             if (wants(NoticeKind::MusicBar) || wants(NoticeKind::MusicBeat)) tellBeats(t, *d, from, to);
             if (wants(NoticeKind::MusicMarker) && !d->markers.empty()) tellMusicMarkers(t, *d, from, to);
         }
@@ -389,6 +418,57 @@ void Mixer::Impl::watchMusic() {
         Notice n = notice(NoticeKind::MusicEnded, last);
         n.reason = finish <= t.until ? EndReason::Finished : EndReason::Stopped;
         notify(std::move(n));
+    }
+    for (MusicList& l : lists)
+        if (l.until <= now && !std::exchange(l.over, true)) ofList(l, NoticeKind::MusicEnded, l.until);
+}
+
+void Mixer::Impl::tellRuns(MusicTrack& t, const MusicDef& d, uint64_t from, uint64_t to) {
+    const TempoMap& tempo = t.graph->program.tempo;
+    const double rate = ma_engine_get_sample_rate(&engine);
+    for (MusicRun& r : t.graph->runs) {
+        if (r.start >= to) break;
+        const auto notice = [&](NoticeKind kind, int64_t pos) {
+            Notice n;
+            n.kind = kind;
+            n.name = t.name;
+            n.frame = r.start + static_cast<uint64_t>(pos - r.from);
+            return n;
+        };
+        if (!std::exchange(r.told, true) && !r.name.empty() && r.start >= from) {
+            Notice n = notice(NoticeKind::MusicSection, r.from);
+            n.marker = r.name;
+            notify(std::move(n));
+        }
+        const uint64_t begin = std::max(from, r.start), end = std::min(to, r.end);
+        if (begin >= end) continue;
+        const int64_t first = posIn(r, begin), last = posIn(r, end);
+        if (wants(NoticeKind::MusicBar) || wants(NoticeKind::MusicBeat)) {
+            int64_t at = first;
+            if (const auto most = static_cast<int64_t>(tempo.partAt(last).beat * static_cast<double>(kMostBeats)); last - at > most) {
+                at = last - most;
+                tell("music " + t.name + ": a long time between two updates, only its last " + std::to_string(kMostBeats) + " beats are told");
+            }
+            for (at = tempo.line(at, false); at < last; at = tempo.line(at + 1, false)) {
+                Notice b = notice(NoticeKind::MusicBeat, at);
+                b.bar = barsAt(*t.graph, r, at);
+                b.beat = static_cast<uint32_t>(tempo.place(at).beat);
+                if (b.beat == 0 && wants(NoticeKind::MusicBar)) {
+                    Notice bar = b;
+                    bar.kind = NoticeKind::MusicBar;
+                    notify(std::move(bar));
+                }
+                notify(std::move(b));
+            }
+        }
+        if (!wants(NoticeKind::MusicMarker)) continue;
+        for (const MarkerDef& marker : d.markers) {
+            const int64_t at = std::llround(static_cast<double>(marker.at) * rate);
+            if (at < first || at >= last) continue;
+            Notice n = notice(NoticeKind::MusicMarker, at);
+            n.marker = marker.name;
+            notify(std::move(n));
+        }
     }
 }
 

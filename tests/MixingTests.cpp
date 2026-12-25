@@ -503,6 +503,16 @@ void testRecording() {
 }
 
 // ---------------------------------------------------------------- HDR
+SnapshotDef snapshot(const char* name, int priority, std::vector<SnapshotBus> buses, std::vector<SnapshotSet> sets = {}) {
+    SnapshotDef s;
+    s.name = name;
+    s.fade = 0.0f;
+    s.priority = priority;
+    s.buses = std::move(buses);
+    s.sets = std::move(sets);
+    return s;
+}
+
 void testHdr() {
     Quiet q;
     BusDef field = busDef("field");
@@ -629,16 +639,6 @@ void testHdr() {
 }
 
 // ---------------------------------------------------------------- Snapshots
-SnapshotDef snapshot(const char* name, int priority, std::vector<SnapshotBus> buses, std::vector<SnapshotSet> sets = {}) {
-    SnapshotDef s;
-    s.name = name;
-    s.fade = 0.0f;
-    s.priority = priority;
-    s.buses = std::move(buses);
-    s.sets = std::move(sets);
-    return s;
-}
-
 void testSnapshots() {
     Quiet q;
     const auto volume = [&] {

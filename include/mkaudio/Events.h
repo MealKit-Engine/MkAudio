@@ -5,6 +5,7 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 // Event file (assets/sounds.events in MealKit projects). Edited by the authoring tool MkAudio and read by the game as is (no export).
@@ -31,6 +32,31 @@
 //   bpm 96
 //   stemParam tension
 //   marker drop 32.5              seconds from the start of the file (format 3)
+// Music with sections (format 3). Every line is a fact of its own, and one with a word that isn't known is left out whole:
+//   music battle
+//   stems sounds/b_bass.wav sounds/b_drums.wav
+//   tempo 48 140 3                from second 48 on: 140 bpm, 3 beats a bar
+//   section intro 0               ID START [END], seconds
+//   section a 8
+//   section b 24 48
+//   section outro 48 56
+//   parameter threat              as in an event; its value is that of the global parameter
+//   threat.state calm 0
+//   threat.state boss 1
+//   stem choir sounds/b_choir.wav keys: volume weight chance in fade
+//   choir.volume 0.8
+//   group mood random             random|shuffle|sequence. Keys: count every(section|play) avoid in weight chance
+//   curve threat choir.volume 0:0 1:1:smooth
+//   jump a b at bar if threat = boss      FROM TO [at P] [if C and C] [chance N] [keep] [fade S] [fill EVENT BEATS]
+//   jump a a                              FROM "*": every section. TO "stop": the end. P: end (default) bar beat immediate, or a marker
+//   jump b outro at end if threat = calm fill drum_roll 2
+//   enter explore at bar land same out 1 in 1     FROM [at P] [land start|same|section ID|marker ID] [out S] [in S] [fill EVENT BEATS]
+//   enter explore.cave land section a     FROM: track, track.section, * or none (silence)
+//   stingerDuck 0.5               also stingerAttack, stingerRelease
+//
+//   music radio                   a playlist
+//   tracks song_a song_b
+//   order shuffle                 sequence|shuffle|random. Also: gap 2, repeats 3
 // "event <name>"/"mixbus <name>"/"snapshot <name>"/"music <name>" open a block ("bus" is the key setting an event's output bus, so bus definitions are mixbus), followed by "key value" lines. Keys not written are defaults (initial values of EventDef/BusDef).
 // Event keys are EventDef field names as is, clips are space-separated paths (relative to the user; assets-relative in MealKit), container is random/switch/blend/sequence/shuffle/layer,
 // weights are space-separated numbers next to the clips, falloff is linear/inverse/squared,
@@ -155,6 +181,12 @@ bool validName(std::string_view name);
 bool validId(std::string_view id);
 // An id no part of the event has yet, made from wish (a file name, a word)
 std::string freeId(const EventDef& event, std::string_view wish);
+
+// The same of a section or marker of music: also not one of the words of `jump` and `enter` lines (EventParts.h)
+bool validMusicId(std::string_view id);
+// The track an EnterDef::from names, and the section of it (empty: none given). The longest name of a track that is there wins, so a track may be
+// called "boss.phase2". "*" and "none" stay as they are
+std::pair<std::string, std::string> enterSource(const std::vector<MusicDef>& music, std::string_view from);
 
 // The parameter a switch or blend goes by: the group's own, else the event's. group null: the event itself
 const std::string& paramOf(const EventDef& event, const NodeDef* group);

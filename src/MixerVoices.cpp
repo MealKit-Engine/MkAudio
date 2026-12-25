@@ -495,6 +495,7 @@ Handle Mixer::Impl::request(std::string_view name, bool spatial, Vec3 position, 
         v.virtualCursor = 0.0;
         v.occlusion = v.occlusionTarget = 0.0f;
         v.startAt = 0;
+        v.stinger = false;
         v.waiting = false;
         v.paused = false;
         v.from = 0.0;

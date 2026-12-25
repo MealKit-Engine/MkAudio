@@ -19,7 +19,7 @@ constexpr std::string_view kTaken[] = {
     "return", "short", "signed", "sizeof", "static", "static_assert", "static_cast", "struct", "switch", "template", "this", "thread_local", "throw", "true", "try",
     "typedef", "typeid", "typename", "union", "unsigned", "using", "virtual", "void", "volatile", "wchar_t", "while", "xor", "xor_eq",
     // windows.h
-    "min", "max", "near", "far", "small", "interface", "ERROR", "DELETE", "IN", "OUT", "OPTIONAL", "TRUE", "FALSE", "CONST", "VOID", "NO_ERROR", "IGNORE",
+    "min", "max", "near", "far", "small", "interface", "hyper", "cdecl", "pascal", "ERROR", "DELETE", "IN", "OUT", "OPTIONAL", "TRUE", "FALSE", "CONST", "VOID", "NO_ERROR", "IGNORE",
     // The C library and Unix compilers
     "NULL", "EOF", "assert", "errno", "stdin", "stdout", "stderr", "linux", "unix"};
 
@@ -42,6 +42,7 @@ std::vector<Space> spacesOf(const EventFile& file) {
     for (const MusicDef& m : file.music) {
         music.insert(m.name);
         params.insert(m.stemParam);
+        for (const ParamDef& p : m.params) params.insert(p.name);
         for (const MarkerDef& marker : m.markers) markers.insert(marker.name);
     }
     for (const SnapshotDef& s : file.snapshots) snapshots.insert(s.name);

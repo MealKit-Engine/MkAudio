@@ -854,6 +854,83 @@ void testMusicMarkers() {
     std::remove(file.c_str());
 }
 
+const char* const kBattle = "music battle\nstems a.ogg b.ogg\nbpm 96\ntempo 48 140 3\ntempo 60 97.3\nmarker drop 32.5\nsection intro 0\nsection a 8\nsection b 24 48\n"
+                            "parameter threat\nthreat.state calm 0\nthreat.state boss 1\nstem choir sounds/my choir.wav\nchoir.volume 0.8\nchoir.in voices\nchoir.fade 0\n"
+                            "stem solo solo.wav\nsolo.weight 2\nsolo.chance 0.5\ngroup voices random\nvoices.count 2\nvoices.every play\nvoices.avoid 0\n"
+                            "curve threat choir.volume 0:0 1:1:smooth\njump a b at bar if threat = boss and threat >= 0.5 chance 0.25 keep fade 0.1 fill drum_roll 2\njump * stop at drop\njump b b\n"
+                            "enter explore at bar land same out 1 in 0\nenter boss.phase2 land section a\nenter * land marker drop fill drum_roll 1.5\nstingerDuck 0.5\nstingerAttack 0.1\nstingerRelease 1\n";
+
+void testMusicLines() {
+    const std::string head = "@format audio-events 3\n\n";
+    const EventFile f = clean(head + kBattle + "\nmusic night\ntracks battle battle\norder shuffle\ngap 0.5\nrepeats 3\n");
+    const MusicDef& m = f.music[0];
+    CHECK(m.stems.size() == 2 && m.tempos.size() == 2 && m.tempos[0].beats == 3 && m.tempos[1].beats == 0 && m.sections.size() == 3 && m.sections[1].to == 0.0f && m.sections[2].to == 48.0f);
+    CHECK(m.params.size() == 1 && m.params[0].states.size() == 2 && m.curves.size() == 1 && m.curves[0].target == "choir.volume");
+    CHECK(m.stemItems.size() == 2 && m.stemItems[0].clip.name == "sounds/my choir.wav" && m.stemItems[0].fade == 0.0f && m.stemItems[1].fade == -1.0f && m.stemItems[1].chance == 0.5f);
+    CHECK(m.groups.size() == 1 && m.groups[0].count == 2 && m.groups[0].everyPlay && m.groups[0].avoid == 0);
+    CHECK(m.jumps.size() == 3 && m.jumps[0].at == "bar" && m.jumps[0].conditions.size() == 2 && m.jumps[0].conditions[1].op == Compare::GreaterEqual && m.jumps[0].keep);
+    CHECK(m.jumps[0].fill.event == "drum_roll" && m.jumps[0].fill.beats == 2.0f && m.jumps[1].to == "stop" && m.jumps[1].at == "drop" && m.jumps[2].at == "end" && m.jumps[2].fade == 0.005f);
+    CHECK(m.enters.size() == 3 && m.enters[0].land == LandKind::Same && m.enters[0].out == 1.0f && m.enters[0].in == 0.0f && m.enters[1].at.empty() && m.enters[1].out < 0.0f && m.enters[2].landName == "drop");
+    CHECK(m.stingerDuck == 0.5f && f.music[1].tracks.size() == 2 && f.music[1].order == Container::Shuffle && f.music[1].gap == 0.5f && f.music[1].repeats == 3);
+    const std::string text = writeEvents(f);
+    CHECK(eventsFormatOf(f) == 3 && blockOf(text, "music battle") == kBattle); // in the order it is documented in
+    CHECK(writeEvents(clean(text)) == text);
+    // A line may name what is declared further down
+    const EventFile turned = clean(head + "music x\nstems a\njump b b if p = high\ns.volume 0.5\np.state high 1\ncurve p s.volume 0:0 1:1\nsection b 1\nstem s c.wav\nparameter p\n");
+    CHECK(turned.music[0].stemItems[0].volume == 0.5f && turned.music[0].params[0].states.size() == 1 && turned.music[0].jumps.size() == 1);
+    // Without them a file stays what older readers know
+    CHECK(eventsFormatOf(clean("music x\nstems a\nbpm 90\nloopStart 1\n")) == 2);
+
+    // A line with a word that is wrong isn't there at all
+    std::vector<ParseMessage> messages;
+    const std::vector<std::string> wrong = {"jump a b at", "jump a b if threat boss", "jump a b if threat = boss or x = 1", "jump a b soon", "jump end b", "jump a start", "enter * land", "enter * land same same",
+                                            "enter * out -1", "section bar 1", "section a", "marker end 1", "tempo 4", "tempo x 120", "stem x.y a.wav", "group g blend", "group g", "order blend", "gap soon", "parameter p 1"};
+    std::string lines = "music bad\nstems a\n";
+    for (const std::string& l : wrong) lines += l + "\n";
+    const EventFile bad = parsed(lines + "section a 1\nsection a 2\nstem p a.wav\ngroup p random\np.every bar\np.volume 2\nq.volume 1\np.speed 1\n", &messages);
+    size_t errors = 0;
+    for (const ParseMessage& p : messages) errors += p.error ? 1 : 0;
+    CHECK(errors == wrong.size() + 2 && messages.size() == errors + 3); // the names used twice; keys nothing has are only warnings
+    const MusicDef& b = bad.music[0];
+    CHECK(b.jumps.empty() && b.enters.empty() && b.tempos.empty() && b.markers.empty() && b.groups.empty() && b.params.empty() && b.sections.size() == 1 && b.stemItems.size() == 1 && b.stemItems[0].volume == 2.0f);
+}
+
+void testMusicChecks() {
+    const std::string second = "mkaudio_f_one.wav", bar = "mkaudio_f_bar.wav";
+    CHECK(writeWav(second, 1.0, 440.0) && writeWav(bar, 8.0, 440.0));
+    const auto found = [&](const std::string& text) {
+        EventFile f = clean(text + "\nevent roll\nclips one\n");
+        resolveClips(f, [&](const std::string& name) { return name == "one" ? second : name == "bar" ? bar : std::string(); });
+        std::vector<std::string> out;
+        for (const Problem& p : checkEvents(f))
+            if (p.kind == "music") out.push_back(std::string(p.error ? "! " : "") + p.name + ": " + p.detail + " #" + std::to_string(static_cast<int>(p.issue)));
+        return out;
+    };
+    const auto has = [&](const std::vector<std::string>& all, Issue issue, const std::string& what) {
+        const bool there = std::find(all.begin(), all.end(), what + " #" + std::to_string(static_cast<int>(issue))) != all.end();
+        if (!there)
+            for (const std::string& s : all) std::printf("  %s\n", s.c_str());
+        return there;
+    };
+    // 120 beats a minute: a bar is 2 s
+    CHECK(found("music song\nstems bar\nsection a 0\nsection b 2\nsection c 6\nmarker m 1\nparameter p\np.state on 1\njump a c at m if p = on fill roll 2\njump b b\nenter * land section b\n\nmusic list\ntracks song\n").empty()); // it can end by c
+    std::vector<std::string> all = found("music song\nstems bar\nsection a 0 1.5\nsection b 1 4\nsection c 5 4\nsection d 6 8\njump a a\njump a d\njump x b\njump a y at z\njump b b at end if p = 1 fill gone 1\njump b a at bar fill roll 4\n"
+                                         "enter * at beat\nenter *\nenter gone\nenter other.x\nenter other at nowhere land marker q\ntempo 3 0\n\nmusic other\nstems bar\n");
+    CHECK(has(all, Issue::SectionOverlap, "song: a, b") && has(all, Issue::SectionRange, "! song: c") && has(all, Issue::SectionBars, "song: a") && has(all, Issue::JumpHidden, "song: a -> d"));
+    CHECK(has(all, Issue::UnknownSection, "! song: x") && has(all, Issue::UnknownSection, "! song: y") && has(all, Issue::UnknownSection, "! song: z") && has(all, Issue::UnknownSection, "! song: q"));
+    CHECK(has(all, Issue::UnknownSection, "! song: other.x") && has(all, Issue::UnknownSection, "! song: nowhere") && has(all, Issue::UnknownTrack, "! song: gone") && has(all, Issue::JumpHidden, "song: *"));
+    CHECK(has(all, Issue::UnknownSource, "song: p") && has(all, Issue::UnknownFill, "! song: b -> b: gone") && has(all, Issue::FillLength, "song: b -> a: roll") && has(all, Issue::TempoOrder, "! song: 3"));
+    all = found("music song\nsection a 0 4\nsection b 4 6\nsection c 6\njump a a\nstem s bar\nstem t bar\nt.in nobody\ngroup g random\nparameter p\np.min 0\np.max 1\np.initial 2\ncurve p u.volume 1:0 0:1\ncurve q s.volume 0:0 1:1\n\n"
+                "music list\ntracks song list nothing\n\nmusic none\nbpm 100\n");
+    CHECK(has(all, Issue::NeverReached, "song: b") && has(all, Issue::NeverReached, "song: c") && has(all, Issue::UnknownParent, "! song: t") && has(all, Issue::EmptyGroup, "song: g"));
+    CHECK(has(all, Issue::ParamRange, "song: p") && has(all, Issue::UnknownTarget, "song: u.volume") && has(all, Issue::CurveOrder, "song: p -> u.volume") && has(all, Issue::UnknownSource, "song: q"));
+    CHECK(has(all, Issue::PlaylistLoop, "! list: list") && has(all, Issue::UnknownTrack, "! list: nothing") && has(all, Issue::NeverEnds, "list: song") && has(all, Issue::NoClips, "! none: "));
+    // What comes after the end of a loop is never reached
+    all = found("music song\nstems bar\nloopStart 2\nloopEnd 6\nmarker in 5\nmarker out 7\n");
+    CHECK(all.size() == 1 && has(all, Issue::MarkerOutside, "song: out at 7.00 s"));
+    for (const std::string& file : {second, bar}) std::remove(file.c_str());
+}
+
 } // namespace
 
 void formatTests() {
@@ -873,6 +950,8 @@ void formatTests() {
     testMixingChecks();
     testApplyMixing();
     testMusicMarkers();
+    testMusicLines();
+    testMusicChecks();
     testDamagedFiles();
     testBigFile();
 }

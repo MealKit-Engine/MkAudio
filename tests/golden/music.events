@@ -1,0 +1,54 @@
+# Music with sections, a fill, a table, a group of stems, ducking and a playlist (MusicTests.cpp). What music.script makes of it is in music.golden
+@format audio-events 3
+
+event roll
+clips mid.wav
+volume 0.6
+spatial false
+
+event hit
+clips high.wav
+bus ui
+spatial false
+
+music battle
+stems long.wav
+volume 0.6
+bpm 400
+beatsPerBar 3
+crossfade 0.1
+stemFade 0.05
+parameter threat
+threat.state calm 0
+threat.state boss 1
+section a 0 0.45
+section b 0.45 0.9
+stem lead long.wav
+lead.volume 0.5
+stem x low.wav
+x.in pads
+stem y mid.wav
+y.in pads
+group pads shuffle
+curve threat lead.volume 0:0 1:1
+jump a b at bar if threat = boss fill roll 1
+jump a a
+jump b a if threat = calm
+jump b b
+enter calm at beat land same out 0.2 in 0.05
+stingerDuck 0.3
+
+music calm
+stems long.wav
+volume 0.3
+bpm 200
+beatsPerBar 3
+crossfade 0.2
+section all 0
+enter * at end
+
+music night
+tracks calm battle
+order sequence
+gap 0.1
+repeats 2

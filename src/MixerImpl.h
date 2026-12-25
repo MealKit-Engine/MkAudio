@@ -1,7 +1,7 @@
 #pragma once
 
 // The mixer's insides, shared by Mixer.cpp (public functions, clips, banks, dialogue lines), MixerVoices.cpp, MixerParts.cpp, MixerBuses.cpp
-// MixerMusic.cpp, MixerNotices.cpp, MixerTools.cpp, MixerSends.cpp, MixerSnapshots.cpp, Hdr.cpp and Timeline.cpp
+// MixerMusic.cpp, MixerSections.cpp, MixerNotices.cpp, MixerTools.cpp, MixerSends.cpp, MixerSnapshots.cpp, Hdr.cpp and Timeline.cpp
 #include "mkaudio/Mixer.h"
 
 #include "BusEffects.h"
@@ -9,7 +9,9 @@
 #include "Lowpass.h"
 #include "MiniaudioConfig.h"
 #include "Notices.h"
+#include "MusicGraph.h"
 #include "Program.h"
+#include "Random.h"
 #include "Slice.h"
 #include "Tap.h"
 
@@ -38,6 +40,8 @@ constexpr uint32_t kMaxPicks = 1024;     // clips one round of a timeline has in
 constexpr int64_t kForever = INT64_MAX;  // engine frame that never comes
 constexpr size_t kMaxTails = 32;         // sounds that ended and whose effects still ring
 constexpr double kTailSeconds = 10.0;    // the longest of them
+constexpr double kMusicAhead = 0.2;      // seconds before its time a jump of the music is decided, and its files opened
+constexpr size_t kMusicSounds = 32;      // stems of one track that are open together, with those that fade out
 constexpr double kLookahead = 0.05;      // seconds ahead music/stinger times are scheduled (the audio thread mixes in chunks)
 
 using FileBytes = std::shared_ptr<const std::vector<uint8_t>>;
@@ -72,27 +76,6 @@ struct StreamedFile {
 struct KnownFile {
     FileStamp stamp;
     bool good = false; // a decoder can open it
-};
-
-// Cosmetic randomness (PCG32, unrelated to determinism)
-struct Random {
-    uint64_t state = 0x853c49e6748fea9bull;
-    explicit Random(uint64_t seed = 1) { reseed(seed); }
-    void reseed(uint64_t seed) {
-        state = 0;
-        next();
-        state += seed;
-        next();
-    }
-    uint32_t next() {
-        const uint64_t old = state;
-        state = old * 6364136223846793005ull + 1442695040888963407ull;
-        const uint32_t shifted = static_cast<uint32_t>(((old >> 18u) ^ old) >> 27u);
-        const uint32_t rot = static_cast<uint32_t>(old >> 59u);
-        return (shifted >> rot) | (shifted << ((~rot + 1u) & 31u));
-    }
-    uint32_t below(uint32_t n) { return n ? next() % n : 0; }
-    float range(float a, float b) { return a + (b - a) * (static_cast<float>(next() >> 8) / 16777216.0f); }
 };
 
 // The last samples of a bus, for Mixer::spectrum. The audio thread writes, the main thread reads
@@ -215,6 +198,44 @@ struct Wire {
     bool cut = false;    // a tail that goes silent now
 };
 
+// A track that needs a MusicProgram (MixerSections.cpp). A stem is opened anew for a jump, and when a group picks it
+struct MusicStem {
+    ma_sound sound;
+    uint32_t index = 0;         // MusicDef::stems, then stemItems
+    uint64_t start = 0;         // engine frame
+    uint64_t stop = UINT64_MAX; // its fade out begins
+    uint64_t end = UINT64_MAX;  // and is over
+    float gain = 1.0f;          // eased, without the volume of the track
+};
+struct MusicRun { // one time through a section, or a part of it
+    uint64_t start = 0, end = UINT64_MAX; // engine frames. After a jump with a fill the next one begins later than this ends
+    int64_t from = 0;   // of the file, at `start`
+    int64_t looked = 0; // of the file: up to here it is decided that it goes on
+    uint32_t section = 0;
+    std::string name;   // of the section
+    uint32_t bars = 0;  // MusicInfo::bar at `start`
+    std::vector<uint32_t> missed; // jumps at immediate that had no luck
+    bool told = false;  // NoticeKind::MusicSection
+};
+struct MusicState {
+    MusicProgram program;
+    std::vector<std::unique_ptr<MusicStem>> stems;
+    std::vector<MusicRun> runs; // never empty. The last ones may be still to come
+    PickMemory picks;
+    uint32_t picked = 0; // stems of the last run, a bit each
+    Handle fill;         // of the last jump
+    uint64_t fillAt = 0;
+};
+struct MusicList { // a playlist that plays
+    std::string name;
+    ListOrder order;
+    std::string next; // its next track, empty: there is none
+    bool chosen = false; // that is known
+    uint64_t start = 0, until = UINT64_MAX;
+    EndReason reason = EndReason::Finished;
+    bool told = false, over = false; // for the listeners
+};
+
 struct MusicTrack {
     std::string name;
     std::string bus;
@@ -224,8 +245,13 @@ struct MusicTrack {
     uint64_t start = 0;        // engine frame the track starts at
     uint64_t from = 0;         // frame of the stems it starts at (playMusicFrom)
     int64_t origin = 0;        // engine frame of beat 0 (start + offset - from: before 0 for a track that began in its middle)
-    uint64_t end = UINT64_MAX; // engine frame it's silent after (stopping)
+    uint64_t end = UINT64_MAX; // engine frame it's silent after (stopping, or it doesn't loop and is over)
     float heard = 1.0f;        // as Voice::heard
+    float duck = 1.0f;         // MusicDef::stingerDuck
+    bool freed = false;        // its sounds are gone, and it goes next
+    std::unique_ptr<MusicState> graph; // then `stems`, `from` and `origin` aren't used
+    uint64_t finish = UINT64_MAX; // of a graph: engine frame it is over by itself, once that is decided
+    std::string playlist;      // that plays it: its loop doesn't count
     // For the listeners
     uint64_t until = UINT64_MAX; // engine frame another one takes over, or its fade out begins
     uint64_t noticed = 0;        // beats and markers before this frame are told
@@ -371,6 +397,7 @@ struct Voice {
     float distance = 0.0f;
     float occlusion = 0.0f, occlusionTarget = 0.0f;
     uint64_t startAt = 0; // stinger, delay: engine frame to start at (0 = right away)
+    bool stinger = false; // Mixer::stinger: music may duck under it
     bool waiting = false; // repeating event between two clips
     double nextAt = 0.0;  // when the next one plays
     bool paused = false;
@@ -483,6 +510,8 @@ struct Mixer::Impl {
     bool hdrMoved = false; // it was on: there are tops
     std::vector<MusicDef> music;
     std::vector<std::unique_ptr<MusicTrack>> tracks; // in start order (the last one not stopping is the current track)
+    std::vector<MusicList> lists; // only the last one goes on
+    Random musicRng; // its own: what music picks doesn't change what events pick
     ReverbParams reverbFrom, reverbNow, reverbTarget;
     float reverbElapsed = 0.0f, reverbSeconds = 0.0f;
     std::vector<std::string> loadedBanks;
@@ -680,8 +709,8 @@ struct Mixer::Impl {
     void watchVoices(); // notices what they did up to now: once per update, and before something changes
     void watch(Voice& v, uint64_t now);
     void begun(Voice& v, uint64_t now);
-    void watchTimeline(Voice& v, uint64_t now);
-    void watchClip(Voice& v, uint64_t now);
+    void watchTimeline(Voice& v, uint64_t now, bool recent); // recent: this or the last update looked, too
+    void watchClip(Voice& v, uint64_t now, bool recent);
     void moveMarks(Voice& v);
     void tellMarker(const Voice& v, const MarkerDef& marker, uint64_t frame);
     void tellSkipped(const char* kind, const std::string& name);
@@ -689,6 +718,7 @@ struct Mixer::Impl {
     void watchMusic();
     void tellBeats(const MusicTrack& t, const MusicDef& d, uint64_t from, uint64_t to);
     void tellMusicMarkers(const MusicTrack& t, const MusicDef& d, uint64_t from, uint64_t to);
+    void tellRuns(MusicTrack& t, const MusicDef& d, uint64_t from, uint64_t to); // the same of a graph, and its sections
 
     // ---------------------------------------------------------------- Dialogue lines
     void say(std::string_view name, bool spatial, Vec3 position, std::initializer_list<Param> params);
@@ -737,15 +767,58 @@ struct Mixer::Impl {
     float stemWeight(const MusicDef& d, uint32_t stem, uint32_t count) const;
     void stopTrack(MusicTrack& t, uint64_t at, uint64_t fade);
     void freeTrack(MusicTrack& t);
-    bool startTrack(const MusicDef& d, uint64_t at, uint64_t from = 0, bool fades = true); // false: no stem of it could be opened
+    // from: frames of the file. list: the playlist it plays in. as: it goes on with what this one had picked. false: no stem of it could be opened
+    bool startTrack(const MusicDef& d, uint64_t at, uint64_t from, uint64_t fade, const std::string& list = {}, const MusicState* as = nullptr);
+    bool openMusic(ma_sound& s, const std::string& track, const ClipRef& clip, uint32_t bus, uint64_t from, bool loop, uint64_t loopFrom, uint64_t loopTo);
     void playMusic(std::string_view name, const Quantize* at);
     void playMusicFrom(std::string_view name, double seconds);
-    // Position in the stems of a track that plays, from the frames it has played (a stream's own cursor runs ahead of what is heard)
+    // Puts a track in the place of what plays. The engine frame it begins at, UINT64_MAX: it couldn't
+    uint64_t switchMusic(const MusicDef& d, const Quantize* at, const std::string& list = {});
+    uint64_t exitPoint(const MusicTrack& t, std::string_view at) const; // of EnterDef::at
+    struct Spot { // where a track is
+        std::string section;
+        TempoMap::Place place;
+    };
+    Spot spotOf(const MusicTrack& t, uint64_t frame) const;
+    uint64_t landingOf(const MusicDef& d, const EnterDef& row, const Spot& left, bool list); // frames of the file
+    uint64_t playFill(const FillDef& fill, uint64_t at, double beat, Handle& handle); // the engine frame it is over
+    int64_t musicLength(const MusicDef& d); // frames
+    // Seconds of the stems that play now, by its definition. length: frames of the stems
     double musicSeconds(const MusicTrack& t, const MusicDef& d, uint64_t length) const;
-    // Frame of the stems after `at` frames from their beginning: a loop has gone round
+    // Frame of the stems that plays when `at` frames of the track have, through its loop
     uint64_t musicFrame(const MusicDef& d, uint64_t at, uint64_t length) const;
     void stopMusic(float fadeSeconds);
     void updateMusic(double dt);
+    void duckMusic(double dt);
+    // Playlists
+    const MusicDef* nextTrack(MusicList& l, const MusicDef& d); // null: the list is over
+    void playList(const MusicDef& d, const Quantize* at, double seconds);
+    void endList(uint64_t at, EndReason why);
+    void runList();
+    void musicNext(Quantize at);
+    // Its file or definition is another: the track is opened anew where it is. was: the definition it had
+    bool reopenMusic(MusicTrack& t, const MusicDef& d, const MusicDef& was, uint64_t length);
+    void changeMusic(const std::vector<MusicDef>& was); // after setMusic
+
+    // ---------------------------------------------------------------- Tracks with sections (MixerSections.cpp)
+    float musicValue(const MusicDef& d, const std::string& param) const; // of a global parameter
+    float stemGain(const MusicDef& d, uint32_t index) const;
+    static const MusicRun& runAt(const MusicState& g, uint64_t frame);
+    static int64_t posIn(const MusicRun& r, uint64_t frame) { return r.from + static_cast<int64_t>(std::clamp(frame, r.start, r.end) - r.start); }
+    static uint32_t barsAt(const MusicState& g, const MusicRun& r, int64_t pos); // MusicInfo::bar
+    bool startGraph(MusicTrack& t, const MusicDef& d, uint64_t at, int64_t from, uint64_t fade, const MusicState* as);
+    bool openStem(MusicTrack& t, const MusicDef& d, uint32_t index, uint64_t at, uint32_t section, int64_t from, uint64_t fade);
+    static void stopStem(MusicStem& s, uint64_t at, uint64_t fade);
+    void freeStems(MusicState& g, uint64_t frame); // those that are over
+    void addRun(MusicState& g, uint64_t start, uint64_t left, uint32_t section, int64_t from); // left: the last one ends
+    void runGraph(MusicTrack& t, const MusicDef& d); // decides what is due
+    void enterSection(MusicTrack& t, const MusicDef& d, uint64_t at, const MusicWay& way); // the streams just go on
+    void jumpMusic(MusicTrack& t, const MusicDef& d, uint64_t at, const MusicWay& way, const JumpDef* rule);
+    void finishGraph(MusicTrack& t, uint64_t at, uint64_t fade);
+    void undecide(MusicTrack& t, uint64_t from); // takes back what comes after this engine frame
+    uint64_t foreseen(const MusicTrack& t, const MusicDef& d) const; // the engine frame it will end at as things are now, UINT64_MAX: it won't
+    bool musicGoTo(std::string_view section, Quantize at, bool keep);
+    MusicInfo sectionInfo(const MusicTrack& t, const MusicDef& d) const; // only what a graph knows better
 };
 
 } // namespace mkaudio

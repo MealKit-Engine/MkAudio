@@ -7,6 +7,7 @@
 #include <deque>
 #include <functional>
 #include <initializer_list>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -173,7 +174,22 @@ struct MusicDef {
     bool loop = true;
     float loopStart = 0.0f, loopEnd = 0.0f; // seconds the loop goes back to and from (loopEnd 0 = the end): what is before loopStart plays once
     std::vector<MarkerDef> markers; // seconds from the start of the file, in any order (NoticeKind::MusicMarker)
+    // Format 3 (EventParts.h). A track without sections, jumps, tempos, stemItems, groups and tracks plays as it always did
+    std::vector<TempoDef> tempos;     // by time
+    std::vector<SectionDef> sections; // the earliest one plays first (from the start of the file), then they follow each other by time where no jump says more
+    std::vector<JumpDef> jumps;
+    std::vector<EnterDef> enters;
+    std::vector<ParamDef> params;     // global parameters (setParam) of the conditions and curves: their range and states
+    std::vector<StemDef> stemItems;   // after `stems`, kMusicStems together
+    std::vector<StemGroupDef> groups;
+    std::vector<CurveDef> curves;     // to "<stem>.volume"
+    std::vector<std::string> tracks;  // a playlist: it has no stems of its own, and plays these
+    Container order = Container::Sequence; // of a playlist: Sequence, Shuffle, Random
+    float gap = 0.0f;                 // seconds between two of them. 0: they go over into each other by their `enters`
+    uint32_t repeats = 0;             // rounds, 0 = until it is stopped
+    float stingerDuck = 1.0f, stingerAttack = 0.05f, stingerRelease = 0.5f; // volume while a stinger plays (1 = no change), seconds down and up
 };
+inline constexpr uint32_t kMusicStems = 8; // more don't play
 
 // Reverb values (a reverb zone's settings). wet 0 = off
 struct ReverbParams {
@@ -197,7 +213,7 @@ struct Handle {
     bool valid() const { return index != 0xFFFFFFFFu; }
 };
 
-// What happened, for Mixer::listen. Things of the same frame come in the order of this list
+// What happened, for Mixer::listen. Things of the same frame come in the order of this list, but for MusicSection
 enum class NoticeKind : uint8_t {
     MusicEnded,   // another track takes over, the music was stopped, or a track that doesn't loop is over. A fade out is still heard after it
     MusicStarted, // the first frame of a track, after the MusicEnded of the one before
@@ -207,6 +223,7 @@ enum class NoticeKind : uint8_t {
     Started,      // the first frame of a sound, after its delay. One that never starts sends none
     Marker,       // EventDef::markers, each time it is passed, also while the sound is virtual. It belongs to the audio: at pitch 0.5 the marker at 1 s comes after 2 s
     Ended,        // once for every valid handle, also of a sound that never started. After a fade out, when it is over
+    MusicSection, // a section begins (Notice::marker), also when it comes round. After MusicStarted, before MusicBar
 };
 enum class EndReason : uint8_t {
     Finished, // it was over
@@ -218,8 +235,8 @@ struct Notice {
     NoticeKind kind = NoticeKind::Started;
     EndReason reason = EndReason::Finished; // Ended, MusicEnded
     Handle handle;      // of the sound. Its functions do nothing any more after Ended
-    std::string name;   // event or track. Empty for playFile
-    std::string marker; // Marker, MusicMarker
+    std::string name;   // event or track. Empty for playFile. A playlist starts and ends once itself, beside its tracks
+    std::string marker; // Marker, MusicMarker; MusicSection: the section
     uint64_t frame = 0; // the engine frame it falls on. It is heard about one period of the device later
     double late = 0.0;  // seconds between that frame and this update
     uint32_t bar = 0, beat = 0; // MusicBar, MusicBeat: as in MusicInfo
@@ -278,6 +295,8 @@ struct Desc {
     // For tools and development builds: miniaudio crashes when a file it streams from the disk is written over in place, as audio editors do.
     // The sound is the same. Off, streams read the disk bit by bit; with readFile they are in memory anyway
     bool streamFromMemory = false;
+    // Music is decoded whole when it is opened. For renders without a device: they run faster than a stream is read
+    bool decodeMusic = false;
     // Largest sound or music file that is opened, in bytes (0 = no limit). A bigger file is refused with a log warning: the file
     // is decoded by stb_vorbis/dr_libs, and an oversized or crafted one must not take all memory. Sound effects are decoded whole
     uint64_t maxFileBytes = 256ull << 20;
@@ -328,6 +347,10 @@ struct MusicInfo {
     float beat = 0.0f;    // position inside the bar (0..beatsPerBar)
     double seconds = 0.0; // position in the stems, and how long they are (0 = not known)
     double length = 0.0;
+    // Of a track with sections. nextSection: where it goes from here as things are now, empty = it ends; nextIn: seconds until then
+    std::string section, nextSection;
+    double nextIn = 0.0;
+    std::string playlist; // the one `track` is played by
 };
 struct SnapshotInfo {
     std::string name;
@@ -488,6 +511,10 @@ public:
     // Right away and from a point of the track (seconds), in place of what plays, also the same track: a tool's playhead
     void playMusicFrom(std::string_view track, double seconds);
     void stopMusic(float fadeSeconds = 1.0f);
+    // Goes to a section of the track that plays, whatever its jumps say. keep: to the same bar and beat of it. false: there is no such section, or
+    // nothing plays
+    bool musicGoTo(std::string_view section, std::optional<Quantize> at = {}, bool keep = false); // without `at`: at the next bar
+    void musicNext(Quantize at = Quantize::Bar); // the next track of the playlist that plays
     // A 2D event played on the next beat/bar of the music (right away if no music)
     Handle stinger(std::string_view event, Quantize at = Quantize::Beat, std::initializer_list<Param> params = {});
     MusicInfo music() const;

@@ -252,8 +252,10 @@ void eachFile(File& file, const Visit& visit) {
             forEachImpulse(e.effects, visit);
         }
     for (auto& b : file.buses) forEachImpulse(b.effects, visit);
-    for (auto& m : file.music)
+    for (auto& m : file.music) {
         for (auto& c : m.stems) visit(c);
+        for (auto& s : m.stemItems) visit(s.clip);
+    }
 }
 
 } // namespace

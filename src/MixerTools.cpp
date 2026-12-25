@@ -273,33 +273,16 @@ void Mixer::Impl::restartMusic(const std::string& file, uint64_t length) {
     std::vector<MusicTrack*> with;
     for (const auto& t : tracks) {
         const MusicDef* d = findMusic(t->name);
-        if (d && t->end == UINT64_MAX && std::any_of(d->stems.begin(), d->stems.end(), [&](const ClipRef& c) { return c.file == file; })) with.push_back(t.get());
+        if (!d || t->end != UINT64_MAX) continue;
+        if (std::any_of(d->stems.begin(), d->stems.end(), [&](const ClipRef& c) { return c.file == file; }) ||
+            std::any_of(d->stemItems.begin(), d->stemItems.end(), [&](const StemDef& s) { return s.clip.file == file; }))
+            with.push_back(t.get());
     }
     for (MusicTrack* t : with) {
         const MusicDef& d = *findMusic(t->name);
-        const uint64_t frame = engineFrame();
-        const bool begun = t->start <= frame;
-        uint64_t at = t->start, from = t->from;
-        if (begun) { // the old one plays until the new one takes over
-            ma_uint64 was = 0;
-            ma_sound_get_length_in_pcm_frames(&t->stems[0], &was);
-            at = frame + lookahead();
-            from = musicFrame(d, t->from + (at - t->start), was);
-        }
-        from = d.loop ? musicFrame(d, from, length) : std::min(from, length - 1);
-        if (!startTrack(d, at, from, !begun)) continue;
-        MusicTrack& now = *tracks.back();
-        now.origin = t->origin;
-        now.heard = t->heard;
-        now.told = begun; // for the listeners it is still the same one
-        now.over = t->over;
-        t->goesOn = true;
-        if (now.stemCount == t->stemCount) std::copy(t->weights, t->weights + t->stemCount, now.weights);
-        for (uint32_t i = 0; i < now.stemCount; ++i) ma_sound_set_volume(&now.stems[i], d.volume * now.weights[i] * now.heard);
-        if (begun) stopTrack(*t, at, 0);
-        else freeTrack(*t);
+        reopenMusic(*t, d, d, length);
     }
-    std::erase_if(tracks, [](const auto& t) { return t->stemCount == 0; });
+    std::erase_if(tracks, [](const auto& t) { return t->freed; });
 }
 
 bool Mixer::Impl::reload(const std::string& file) {

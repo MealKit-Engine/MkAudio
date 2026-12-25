@@ -9,7 +9,7 @@
 namespace mkaudio {
 
 constexpr uint32_t kMusicNotices = noticeBit(NoticeKind::MusicEnded) | noticeBit(NoticeKind::MusicStarted) | noticeBit(NoticeKind::MusicBar) |
-                                   noticeBit(NoticeKind::MusicBeat) | noticeBit(NoticeKind::MusicMarker);
+                                   noticeBit(NoticeKind::MusicBeat) | noticeBit(NoticeKind::MusicMarker) | noticeBit(NoticeKind::MusicSection);
 constexpr uint32_t kVoiceNotices = noticeBit(NoticeKind::Started) | noticeBit(NoticeKind::Marker) | noticeBit(NoticeKind::Ended);
 constexpr int64_t kMostBeats = 32; // told after a long pause
 

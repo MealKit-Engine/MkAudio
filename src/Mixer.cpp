@@ -300,6 +300,12 @@ void Mixer::Impl::giveState(Voice* v, std::string_view name, std::string_view st
     };
     if (v) look(events[v->event].def);
     else for (const EventInfo& e : events) look(e.def);
+    for (const MusicDef& track : music)
+        for (const ParamDef& p : track.params) {
+            if (v || p.name != name) continue;
+            declared = true;
+            known = known || stateValue(p, state, value);
+        }
     if (declared && !known) {
         tell((v ? "event " + v->eventName + ": " : std::string()) + "parameter " + std::string(name) + " has no state " + std::string(state));
         const std::vector<GivenParam>& params = v ? v->params : globals;
@@ -533,7 +539,9 @@ bool Mixer::init(const Desc& desc) {
     for (uint32_t i = 0; i < kVoiceSlots; ++i) m->voices[i].generation = m->firstGeneration;
     m->bus("master");
     for (const char* name : {"music", "sfx", "ui", "voice"}) m->bus(name);
-    m->rng.reseed(desc.seed ? desc.seed : static_cast<uint64_t>(now() * 1000.0) | 1u); // cosmetic (unrelated to determinism)
+    const uint64_t seed = desc.seed ? desc.seed : static_cast<uint64_t>(now() * 1000.0) | 1u; // cosmetic (unrelated to determinism)
+    m->rng.reseed(seed);
+    m->musicRng.reseed(seed ^ 0x6d75736963ull);
     setMuted(desc.muted);
     return true;
 }
@@ -545,6 +553,7 @@ void Mixer::shutdown() {
         if (m->voices[i].used) m->release(m->voices[i]);
     for (auto& t : m->tracks) m->freeTrack(*t);
     m->tracks.clear();
+    m->lists.clear();
     for (auto& st : m->streams) {
         if (st->soundOk) ma_sound_uninit(&st->sound);
         ma_data_source_uninit(&st->base);
@@ -822,7 +831,8 @@ const std::vector<Subtitle>& Mixer::subtitles() const { return m->subtitles; }
 
 void Mixer::setMusic(std::vector<MusicDef> tracks) {
     if (m->ready) m->watchMusic(); // with the beats and markers they had
-    m->music = std::move(tracks);
+    std::swap(m->music, tracks);
+    if (m->ready) m->changeMusic(tracks);
 }
 
 void Mixer::emitters(std::vector<Emitter>& out) const {
@@ -863,10 +873,19 @@ void Mixer::stopMusic(float fadeSeconds) {
     if (m->ready) m->stopMusic(fadeSeconds);
 }
 
+bool Mixer::musicGoTo(std::string_view section, std::optional<Quantize> at, bool keep) {
+    return m->ready && m->musicGoTo(section, at.value_or(Quantize::Bar), keep);
+}
+
+void Mixer::musicNext(Quantize at) {
+    if (m->ready) m->musicNext(at);
+}
+
 Handle Mixer::stinger(std::string_view event, Quantize at, std::initializer_list<Param> params) {
     const Handle h = m->request(event, false, {}, params);
     Voice* v = m->voiceOf(h);
     const MusicTrack* cur = m->current();
+    if (v) v->stinger = true;
     if (v && cur && at != Quantize::Immediate) v->startAt = m->boundary(*cur, at);
     return h;
 }
@@ -885,7 +904,16 @@ MusicInfo Mixer::music() const {
         return info;
     }
     info.track = playing->name;
-    if (const MusicDef* d = m->findMusic(playing->name)) {
+    info.playlist = playing->playlist;
+    const MusicDef* d = m->findMusic(playing->name);
+    if (d && playing->graph) {
+        MusicInfo known = m->sectionInfo(*playing, *d);
+        known.track = std::move(info.track);
+        known.next = std::move(info.next);
+        known.playlist = std::move(info.playlist);
+        return known;
+    }
+    if (d) {
         info.bpm = d->bpm;
         info.beatsPerBar = std::max(d->beatsPerBar, 1u);
         const double beats = std::max(static_cast<double>(static_cast<int64_t>(frame) - playing->origin) / m->beatFrames(*d), 0.0);
