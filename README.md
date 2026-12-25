@@ -354,6 +354,8 @@ cmake --build build/linux
 ctest --test-dir build/linux --output-on-failure   # mixes without an audio device
 ```
 
+`tests/regress/regress.sh <sample-coop checkout>` compares what files of format 2 sound like with 0.7.0, sample by sample (Linux, builds 0.7.0 once).
+
 The library, the tests and the tool are built when this folder is the top-level project (`MKAUDIO_BUILD_TESTS`, `MKAUDIO_BUILD_TOOL`).
 
 C++20. To use it from another CMake project, `add_subdirectory` this folder and link `mkaudio`; set `MKAUDIO_MINIAUDIO_DIR` and `MKAUDIO_STB_DIR` if your project already has miniaudio and stb_vorbis, otherwise the copies in `third_party/` are used.
