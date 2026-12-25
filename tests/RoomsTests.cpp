@@ -1,4 +1,4 @@
-// Rooms and portals by themselves (src/Rooms.h), and the node of the headphones (src/SpatialNode.h)
+// Rooms and portals by themselves (src/Rooms.h), the node of the headphones (src/SpatialNode.h), and both in the mixer
 #include "../src/Rooms.h"
 #include "../src/SpatialNode.h"
 #include "TestKit.h"
@@ -249,6 +249,178 @@ void testNode() { // whatever is asked for at once: the same sound, a block late
     }
 }
 
+// ---------------------------------------------------------------- In the mixer
+const std::string kHum = "mkaudio_r_hum.wav";
+
+EventDef hum(const char* name) { // 20 m away it is silent
+    EventDef e = event(name, kHum);
+    e.spatial = e.loop = true;
+    e.minDistance = 1.0f;
+    e.maxDistance = 20.0f;
+    e.occlusionVolume = 0.0f;
+    return e;
+}
+std::vector<RoomDef> twoRooms() { return {box("a", {-10.0f, 0.0f, 0.0f}, {10.0f, 5.0f, 10.0f}), box("b", {10.0f, 0.0f, 0.0f}, {10.0f, 5.0f, 10.0f})}; }
+VoiceInfo one(const Mixer& m) {
+    std::vector<VoiceInfo> all;
+    m.voices(all);
+    CHECK(all.size() == 1);
+    return all.empty() ? VoiceInfo{} : all[0];
+}
+struct Stereo {
+    std::vector<float> left, right;
+};
+template <class Each>
+Stereo run(Mixer& m, double seconds, Each&& each) {
+    Stereo out;
+    std::vector<float> block(960);
+    for (int i = 0; i < static_cast<int>(seconds * 100.0 + 0.5); ++i) {
+        each(i);
+        m.update(0.01);
+        CHECK(m.render(block.data(), 480) == 480);
+        for (size_t f = 0; f < 480; ++f) {
+            out.left.push_back(block[2 * f]);
+            out.right.push_back(block[2 * f + 1]);
+        }
+    }
+    return out;
+}
+Stereo run(Mixer& m, double seconds) { return run(m, seconds, [](int) {}); }
+
+void testRoomsMixed() {
+    Quiet q;
+    Mixer& m = q.mixer;
+    m.setEvents({hum("hum")});
+    m.setRooms(twoRooms(), {door("door", {})});
+    m.setListener({-5.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f});
+    Handle h = m.play("hum", {5.0f, 0.0f, 6.0f});
+    run(m, 0.3);
+    VoiceInfo v = one(m);
+    CHECK(v.room == "b" && !v.viaPortal && closeTo(v.distance, 11.66, 0.05)); // nobody said that there is a wall
+    m.setOcclusion(h, 1.0f);
+    run(m, 0.5);
+    v = one(m);
+    CHECK(v.viaPortal && closeTo(v.distance, 12.45, 0.2) && v.audibility > 0.2f && v.position.z == 6.0f);
+    Stereo s = run(m, 0.2);
+    CHECK(closeTo(peakOf(s.left, 0.0, 0.2) / peakOf(s.right, 0.0, 0.2), 1.0, 0.3)); // out of the door, which is ahead
+    m.setPortalOpen("door", 0.0f);
+    run(m, 0.5);
+    v = one(m);
+    CHECK(!v.viaPortal && v.virtualVoice && v.audibility < 0.002f);
+    m.setPortalOpen("door", 1.0f);
+    run(m, 0.05);
+    CHECK(one(m).viaPortal && !one(m).virtualVoice);
+    m.setRooms({}, {});
+    run(m, 0.5);
+    v = one(m);
+    CHECK(v.room.empty() && !v.viaPortal && closeTo(v.distance, 11.66, 0.05));
+    m.stopAll();
+
+    // Its pitch is that of the real movement, also around the corner
+    EventDef fast = hum("fast");
+    fast.doppler = 1.0f;
+    fast.maxDistance = 60.0f;
+    m.setEvents({fast});
+    m.setRooms(twoRooms(), {door("door", {0.0f, 0.0f, 9.0f})});
+    m.setListener({-2.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f});
+    h = m.play("fast", {1.0f, 0.0f, 0.0f});
+    m.setOcclusion(h, 1.0f);
+    s = run(m, 0.6, [&](int i) { m.setPosition(h, {1.0f + 0.15f * static_cast<float>(i), 0.0f, 0.0f}); }); // away at 15 m/s
+    CHECK(one(m).viaPortal && closeTo(hzOf(s.left, 0.3, 0.55), 440.0 * 343.3 / 358.3, 3.0));
+
+    // The same room, or none: not one sample changes
+    std::vector<float> out[3];
+    for (int i = 0; i < 3; ++i) {
+        Quiet p;
+        p.mixer.setEvents({hum("hum")});
+        if (i == 1) p.mixer.setRooms({box("all", {}, {50.0f, 50.0f, 50.0f})}, {door("door", {})});
+        if (i == 2) p.mixer.setRooms({box("elsewhere", {500.0f, 0.0f, 0.0f}, {5.0f, 5.0f, 5.0f})}, {});
+        const Handle there = p.mixer.play("hum", {2.0f, 0.0f, 4.0f});
+        out[i] = run(p.mixer, 0.4, [&](int k) {
+                     if (k == 10) p.mixer.setPosition(there, {-3.0f, 0.0f, 4.0f});
+                     if (k == 20) p.mixer.setOcclusion(there, 0.5f);
+                 }).left;
+    }
+    CHECK(out[0] == out[1] && out[0] == out[2]);
+}
+
+void testHeadphones() {
+    const auto open = [](Mixer& m, std::shared_ptr<Spatializer> ears, std::vector<std::string>* log = nullptr, Speakers speakers = Speakers::Stereo, uint32_t listeners = 1) {
+        Desc desc;
+        desc.noDevice = true;
+        desc.seed = 5;
+        desc.spatializer = std::move(ears);
+        desc.speakers = speakers;
+        desc.maxListeners = listeners;
+        if (log) desc.log = [log](LogLevel, const std::string& text) { log->push_back(text); };
+        CHECK(m.init(desc));
+        m.setListener({}, {0.0f, 0.0f, 1.0f});
+    };
+    const uint32_t made = spatialsMade();
+    { // it can't
+        Mixer none, many, wide, broken;
+        open(none, nullptr);
+        CHECK(!none.setHeadphones(true) && none.setHeadphones(false));
+        open(many, std::make_shared<Ears>(), nullptr, Speakers::Stereo, 2);
+        open(wide, std::make_shared<Ears>(), nullptr, Speakers::Surround51);
+        CHECK(!many.setHeadphones(true) && !wide.setHeadphones(true));
+        auto bad = std::make_shared<Ears>();
+        bad->good = false;
+        std::vector<std::string> log;
+        open(broken, bad, &log);
+        CHECK(!broken.setHeadphones(true) && !broken.setHeadphones(true) && log.size() == 1);
+        broken.setEvents({hum("hum")});
+        broken.play("hum", {0.0f, 0.0f, 3.0f});
+        CHECK(peakOf(run(broken, 0.2).left, 0.1, 0.2) > 0.1f && spatialsMade() == made);
+    }
+    EventDef flat = hum("flat"), beep = hum("beep"), wired = hum("wired"), parts = hum("parts");
+    beep.loop = false;
+    beep.clips[0].file = "mkaudio_r_beep.wav";
+    EffectDef eq;
+    eq.id = "eq";
+    wired.effects = {eq};
+    ParamDef p;
+    p.name = "p";
+    parts.params = {p};
+    const std::vector<EventDef> events{hum("hum"), flat, beep, wired, parts};
+    for (const char* name : {"hum", "wired", "parts"}) { // on and off while it plays
+        Mixer m;
+        auto ears = std::make_shared<Ears>();
+        open(m, ears);
+        m.setEvents(events);
+        const uint32_t before = spatialsMade();
+        m.play(name, {1.0f, 0.0f, 3.0f});
+        CHECK(m.setHeadphones(true) && m.setHeadphones(false));
+        const Stereo s = run(m, 1.2, [&](int i) {
+            if (i == 40) CHECK(m.setHeadphones(true));
+            if (i == 80) CHECK(m.setHeadphones(false));
+        });
+        CHECK(spatialsMade() == before + 1 && ears->wrongSize == 0);
+        CHECK(peakOf(s.left, 0.2, 0.4) > 0.05f && peakOf(s.left, 0.5, 0.8) < 1e-4f && peakOf(s.right, 0.5, 0.8) > 0.1f && peakOf(s.left, 0.9, 1.2) > 0.05f);
+        float step = 0.0f;
+        for (size_t i = 1; i < s.right.size(); ++i) step = std::fmax(step, std::fmax(std::fabs(s.right[i] - s.right[i - 1]), std::fabs(s.left[i] - s.left[i - 1])));
+        CHECK(step < 0.05f); // no click
+    }
+    Mixer m;
+    open(m, std::make_shared<Ears>());
+    m.setEvents(events);
+    CHECK(m.setHeadphones(true));
+    const uint32_t before = spatialsMade();
+    m.play2D("flat");
+    run(m, 0.1);
+    CHECK(spatialsMade() == before); // only with a place
+    m.stopAll();
+    run(m, 0.1);
+    m.play("beep", {1.0f, 0.0f, 0.0f});
+    const Stereo s = run(m, 0.3);
+    size_t last = 0;
+    for (size_t i = 0; i < s.right.size(); ++i)
+        if (s.right[i] != 0.0f) last = i;
+    std::vector<VoiceInfo> all;
+    m.voices(all);
+    CHECK(last + 10 > 4800 + kSpatialBlock && last < 4800 + 2 * kSpatialBlock && all.empty() && peakOf(s.left, 0.0, 0.3) == 0.0f); // to its end
+}
+
 } // namespace
 
 // Called by main() of MixerTests.cpp
@@ -261,4 +433,9 @@ void roomsTests() {
     testOdd();
     testPacked();
     testNode();
+    CHECK(writeWav(kHum, 0.5, 440.0) && writeWav("mkaudio_r_beep.wav", 0.1, 440.0));
+    testRoomsMixed();
+    testHeadphones();
+    std::remove(kHum.c_str());
+    std::remove("mkaudio_r_beep.wav");
 }

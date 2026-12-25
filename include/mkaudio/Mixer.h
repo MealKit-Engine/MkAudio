@@ -599,6 +599,13 @@ public:
     Handle stinger(std::string_view event, Quantize at = Quantize::Beat, std::initializer_list<Param> params = {});
     MusicInfo music() const;
 
+    // Rooms and the openings between them. A sound in another room is heard through the openings, from where they are and as far away as the way is long, or
+    // through the walls (setOcclusion) if that is louder. Its cone still counts as seen straight. They stay until they are given again; none: nothing of it
+    void setRooms(std::vector<RoomDef> rooms, std::vector<PortalDef> portals);
+    void setPortalOpen(std::string_view name, float open); // all portals of that name: 0 closed .. 1. Move it with the door
+    // Directions as ears hear them (Desc::spatializer) instead of panning, for 3D sounds. A setting of the player: sounds that play change within 50 ms.
+    // The `cross` of stereo effects is off meanwhile. false: it can't be turned on (no spatializer, more than two speakers, several listeners)
+    bool setHeadphones(bool on);
     void setListener(Vec3 position, Vec3 forward);
     void setListeners(std::span<const ListenerDef> listeners); // up to Desc::maxListeners. setListener is one of them, looking level
     // Loudness of what goes out (master, after its limiter). Costs nothing until it is turned on; turning it on or reset starts over

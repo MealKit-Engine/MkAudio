@@ -164,9 +164,9 @@ void Mixer::Impl::runTimeline(Voice& v) {
     // What is over
     for (size_t i = 0; i < live.mixed; ++i) {
         Instance::Pick& p = live.picks[live.parts[i]->pick];
-        p.done = p.done || (!p.loop && ma_sound_at_end(&live.parts[i]->layer.sound));
+        p.done = p.done || (!p.loop && playedOut(live.parts[i]->layer));
     }
-    for (Instance::Pick& p : live.picks) p.done = p.done || (p.end != kForever && now > p.end) || (!p.open && !p.loop && now > p.start && p.cursor >= p.length);
+    for (Instance::Pick& p : live.picks) p.done = p.done || (p.end != kForever && now > p.end + (p.open ? behind(v) : 0)) || (!p.open && !p.loop && now > p.start && p.cursor >= p.length);
     if (t.ending && time >= v.fadeEnd)
         for (Instance::Pick& p : live.picks) p.done = p.done || p.part != Part::End;
 

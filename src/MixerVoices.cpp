@@ -33,10 +33,7 @@ float Mixer::Impl::curveT(const Voice& v, const EventDef& d) const {
 float Mixer::Impl::cutoffOf(const Voice& v, const EventDef& d, float t, float curves) const {
     float c = (d.lowpassAtMin > 0.0f || d.lowpassAtMax > 0.0f) ? lerpf(d.lowpassAtMin, d.lowpassAtMax, t) : 0.0f;
     if (curves > 0.0f) c = c > 0.0f ? std::min(c, curves) : curves;
-    if (const float wall = v.walls ? v.wallLowpass : d.occlusionLowpass; v.spatial && wall > 0.0f && v.occlusion > 0.001f) {
-        const float o = closing(wall, v.occlusion);
-        c = c > 0.0f ? std::min(c, o) : o;
-    }
+    if (const float o = v.detour.on ? v.detour.lowpass : wallCutoff(v, d); o > 0.0f) c = c > 0.0f ? std::min(c, o) : o;
     if (v.placeLowpass > 0.0f) c = c > 0.0f ? std::min(c, v.placeLowpass) : v.placeLowpass;
     const float top = static_cast<float>(ma_engine_get_sample_rate(&engine)) * 0.45f;
     return c <= 0.0f ? top : std::clamp(c, 20.0f, top);
@@ -59,6 +56,7 @@ void Mixer::Impl::closeLayer(Layer& l) {
     l.measured.reset();
     if (l.lpf_) closeLowpass(l.lpf);
     l.around.reset();
+    l.ears.reset();
     l.focus = 1.0f;
     l.sound_ = l.lpf_ = false;
 }
@@ -152,6 +150,7 @@ bool Mixer::Impl::openLayer(Layer& l, const Voice& v, uint32_t clip, bool lowpas
     const Clip& c = *clips[clip];
     ma_node* target = wayOut(v);
     if (v.spatial && surround() && (l.around = openSurround(engine, target))) target = &l.around->base;
+    if (v.eared && (l.ears = openSpatial(engine, target, *desc.spatializer, {seenBy(heads[v.head], heardAt(v)), v.focus, false}))) target = &l.ears->base;
     if (lowpass) {
         if (openLowpass(l.lpf, engine, cutoff) == MA_SUCCESS) {
             l.lpf_ = true;
@@ -187,6 +186,7 @@ bool Mixer::Impl::openLayer(Layer& l, const Voice& v, uint32_t clip, bool lowpas
         if (l.lpf_) closeLowpass(l.lpf);
         l.lpf_ = false;
         l.around.reset();
+        l.ears.reset();
         if (l.measured) closeSlice(*l.measured);
         l.measured.reset();
         return false;
@@ -203,6 +203,8 @@ bool Mixer::Impl::openLayer(Layer& l, const Voice& v, uint32_t clip, bool lowpas
 bool Mixer::Impl::realize(Voice& v, double cursor) {
     const EventInfo& e = events[v.event];
     const EventDef& d = e.def;
+    v.eared = v.spatial && headphones.load(std::memory_order_relaxed);
+    v.earsAt = 0;
     openWire(v);
     if (v.live && v.live->timeline) {
         v.real = true;
@@ -247,22 +249,24 @@ bool Mixer::Impl::realize(Voice& v, double cursor) {
 void Mixer::Impl::setLayer(Layer& l, const Voice& v, float volume, float pitch, float cutoff) {
     const EventDef& d = events[v.event].def;
     // miniaudio plays what has no direction twice as loud as what has one
-    if (const float focus = l.around ? 0.0f : v.focus; focus != l.focus) ma_sound_set_directional_attenuation_factor(&l.sound, l.focus = focus);
+    if (const float focus = placer(l) ? 0.0f : v.focus; focus != l.focus) ma_sound_set_directional_attenuation_factor(&l.sound, l.focus = focus);
+    if (v.earsAt > 0) volume = 0.0f;
     ma_sound_set_volume(&l.sound, l.around ? volume : volume / (2.0f - l.focus));
-    ma_sound_set_pitch(&l.sound, pitch);
+    ma_sound_set_pitch(&l.sound, v.detour.on ? pitch * dopplerOf(v, d) : pitch);
     if (v.spatial) { // left-handed → miniaudio right-handed
-        const Vec3 at = placeOf(v);
+        const Vec3 at = heardAt(v);
         if (desc.maxListeners > 1) ma_sound_set_pinned_listener_index(&l.sound, v.head);
         if (l.around) {
             float gains[kMaxChannels];
             surroundGains(seenBy(heads[v.head], at), v.focus, l.around->channels, gains);
             l.around->turn(gains);
         }
+        if (l.ears) l.ears->turn({seenBy(heads[v.head], at), v.focus, v.distance > cheapFrom});
         ma_sound_set_position(&l.sound, at.x, at.y, -at.z);
         ma_sound_set_min_distance(&l.sound, d.minDistance);
         ma_sound_set_max_distance(&l.sound, std::max(d.maxDistance, d.minDistance + 0.01f));
         ma_sound_set_rolloff(&l.sound, d.falloff == Falloff::Linear && !v.wire ? 1.0f : 0.0f); // the others are in volume, and with a Wire on it
-        ma_sound_set_doppler_factor(&l.sound, std::max(d.doppler, 0.0f));
+        ma_sound_set_doppler_factor(&l.sound, v.detour.on ? 0.0f : std::max(d.doppler, 0.0f));
         ma_sound_set_velocity(&l.sound, v.velocity.x, v.velocity.y, -v.velocity.z);
     }
     if (!l.lpf_ && v.filter) addLowpass(l, v, cutoff);
@@ -275,6 +279,8 @@ void Mixer::Impl::setLayer(Layer& l, const Voice& v, float volume, float pitch, 
 void Mixer::Impl::apply(Voice& v) {
     const EventInfo& e = events[v.event];
     const EventDef& d = e.def;
+    if (v.spatial && v.eared != headphones.load(std::memory_order_relaxed)) turnEars(v);
+    else v.earsAt = 0;
     const float t = curveT(v, d);
     float volume = d.volume * v.volumeScale * lerpf(d.volumeAtMin, d.volumeAtMax, t) * occlusionGain(v, d);
     const float fade = v.fading ? static_cast<float>(std::clamp((v.fadeEnd - time) / std::max(v.fadeEnd - v.fadeStart, 1e-4), 0.0, 1.0)) : 1.0f;
@@ -343,7 +349,7 @@ bool Mixer::Impl::finished(const Voice& v) const {
     if (v.live && v.live->timeline) return v.live->timeline->over;
     if (!v.real) return false;
     bool ended = true;
-    eachLayer(v, [&](const Layer& l) { ended = ended && ma_sound_at_end(&l.sound); });
+    eachLayer(v, [&](const Layer& l) { ended = ended && playedOut(l); });
     return ended;
 }
 
@@ -353,6 +359,7 @@ void Mixer::Impl::start(Voice& v, bool sounds) {
     v.pending = false;
     v.startTime = time;
     if (v.spatial && headCount > 1) findHead(v, true);
+    if (v.spatial && !rooms.empty()) goRound(v, 0.0f);
     if (e.program) begin(v);
     if (!sounds) { // the next one may
         rest(v);
@@ -534,6 +541,10 @@ Handle Mixer::Impl::request(std::string_view name, bool spatial, Vec3 position, 
         v.head = 0;
         v.placeGain = v.focus = 1.0f;
         v.placeLowpass = v.spread = 0.0f;
+        v.detour = {};
+        v.room = 0;
+        v.eared = false;
+        v.earsAt = 0;
         v.startAt = 0;
         v.stinger = false;
         v.waiting = false;
@@ -633,7 +644,8 @@ void Mixer::Impl::manageVoices(double dt) {
             continue;
         }
         const bool done = finished(v), ending = v.live && v.live->timeline && v.live->timeline->ending; // its end part goes on after the fade
-        if ((v.fading && time >= v.fadeEnd && !ending) || (done && ending) || ((done || v.waiting) && !repeats(d))) {
+        const double heardOut = v.eared ? static_cast<double>(behind(v)) / ma_engine_get_sample_rate(&engine) : 0.0;
+        if ((v.fading && time >= v.fadeEnd + heardOut && !ending) || (done && ending) || ((done || v.waiting) && !repeats(d))) {
             endVoice(v, v.fading || ending ? EndReason::Stopped : EndReason::Finished);
             continue;
         }
@@ -658,6 +670,7 @@ void Mixer::Impl::manageVoices(double dt) {
         v.occlusion += std::clamp(v.occlusionTarget - v.occlusion, -step, step);
         if (v.walls) moveWalls(v, step);
         if (v.spatial && (headCount > 1 || v.head > 0)) findHead(v, false);
+        if (v.spatial && (!rooms.empty() || v.detour.on || v.room > 0)) goRound(v, static_cast<float>(dt));
         // Its first update moves a loop on too, as it always did. One that only loops through a part starts at 0
         const bool still = v.live && v.live->motion.fresh && !events[v.event].def.loop;
         if (v.live) {
@@ -689,6 +702,16 @@ void Mixer::Impl::manageVoices(double dt) {
         if (sa != sb) return sa > sb;
         return va.startTime > vb.startTime;
     });
+    cheapFrom = kFarAway;
+    if (headphones.load(std::memory_order_relaxed)) {
+        std::vector<float> away; // of those that will be mixed
+        for (const uint32_t i : active)
+            if (voices[i].spatial && voices[i].audibility >= kInaudible) away.push_back(voices[i].distance);
+        if (away.size() > kExactEars) {
+            std::nth_element(away.begin(), away.begin() + (kExactEars - 1), away.end());
+            cheapFrom = away[kExactEars - 1];
+        }
+    }
     uint32_t real = 0;
     stats.realVoices = 0;
     stats.virtualVoices = held;

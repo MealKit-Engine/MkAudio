@@ -23,6 +23,7 @@ ChainNeeds Mixer::Impl::needs(const Bus* own) {
         return &b == own ? nullptr : &b.fx.level;
     };
     n.impulse = [this](const ClipRef& ir) { return impulse(ir.file); };
+    n.headphones = &headphones;
     return n;
 }
 

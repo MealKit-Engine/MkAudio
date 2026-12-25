@@ -285,9 +285,15 @@ struct StereoEffect : Effect {
     float pole;
     DelayLine line;
     float low[2] = {};
-    explicit StereoEffect(uint32_t rate) : delay(0.0003 * rate), pole(1.0f - std::exp(-6.2831853f * 700.0f / static_cast<float>(rate))), line(0.0004, rate) {}
+    const std::atomic<bool>* headphones; // ChainNeeds
+    float crossing = 1.0f, step;         // 0 while they are on, in 20 ms
+    StereoEffect(uint32_t rate, const std::atomic<bool>* ears)
+        : delay(0.0003 * rate), pole(1.0f - std::exp(-6.2831853f * 700.0f / static_cast<float>(rate))), line(0.0004, rate), headphones(ears), step(50.0f / static_cast<float>(rate)) {}
     void process(float* s, uint32_t frames, uint32_t channels, const float* v) override {
+        const float to = headphones && headphones->load(std::memory_order_relaxed) ? 0.0f : 1.0f;
         for (uint32_t f = 0; f < frames; ++f, s += channels) {
+            crossing += std::clamp(to - crossing, -step, step);
+            const float cross = v[1] * crossing;
             if (v[0] != 1.0f) {
                 const float middle = (s[0] + s[1]) * 0.5f, side = (s[0] - s[1]) * 0.5f * v[0];
                 s[0] = middle + side;
@@ -295,7 +301,7 @@ struct StereoEffect : Effect {
             }
             line.write(s[0], s[1]);
             for (uint32_t c = 0; c < 2; ++c) low[c] += (line.read(delay, 1 - c) - low[c]) * pole; // what comes around the head
-            for (uint32_t c = 0; c < 2; ++c) s[c] = (s[c] + v[1] * low[c]) / (1.0f + v[1]);
+            for (uint32_t c = 0; c < 2; ++c) s[c] = (s[c] + cross * low[c]) / (1.0f + cross);
         }
     }
     void clear() override {
@@ -321,7 +327,7 @@ std::unique_ptr<Effect> make(const EffectDef& d, const ChainNeeds& needs) {
         std::shared_ptr<const Impulse> impulse = needs.impulse ? needs.impulse(d.ir) : nullptr;
         return impulse ? std::make_unique<ConvolutionEffect>(std::move(impulse)) : nullptr;
     }
-    case EffectKind::Stereo: return std::make_unique<StereoEffect>(needs.rate);
+    case EffectKind::Stereo: return std::make_unique<StereoEffect>(needs.rate, needs.headphones);
     }
     return nullptr;
 }

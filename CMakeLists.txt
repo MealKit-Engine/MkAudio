@@ -3,6 +3,8 @@
 # Values the including side can set (defaults to this repo's third_party/):
 #   MKAUDIO_MINIAUDIO_DIR   folder containing miniaudio.h
 #   MKAUDIO_STB_DIR         folder containing stb_vorbis.c
+# Optional, nothing without it:
+#   MKAUDIO_STEAMAUDIO_DIR  MealKit's third_party/steamaudio: directions for headphones, target mkaudio_steam (mkaudio/SteamSpatializer.h)
 cmake_minimum_required(VERSION 3.25)
 project(mkaudio VERSION 0.16.0 LANGUAGES C CXX)
 
@@ -26,6 +28,7 @@ add_library(mkaudio STATIC
     include/mkaudio/Capture.h
     include/mkaudio/Clips.h
     include/mkaudio/Csv.h
+    include/mkaudio/Spatializer.h
     src/Mixer.cpp
     src/MixerImpl.h
     src/MixerVoices.cpp
@@ -50,6 +53,9 @@ add_library(mkaudio STATIC
     src/Tap.h
     src/Tap.cpp # the node sends and the effects of a sound go through
     src/MixerSpace.cpp # listeners, size, cones, walls
+    src/Rooms.h
+    src/Rooms.cpp # the way of a sound from one room to another
+    src/SpatialNode.h # 3D sounds on headphones
     src/Surround.h
     src/Surround.cpp # 3D sounds on 5.1 and 7.1
     src/Hdr.cpp
@@ -89,7 +95,7 @@ target_compile_features(mkaudio PUBLIC cxx_std_20)
 target_compile_definitions(mkaudio PUBLIC MKAUDIO_VERSION="${PROJECT_VERSION}")
 if(MSVC)
     target_compile_options(mkaudio PRIVATE /permissive- /utf-8 /Zc:__cplusplus)
-    set_source_files_properties(src/Mixer.cpp src/MixerVoices.cpp src/MixerParts.cpp src/Timeline.cpp src/MixerBuses.cpp src/MixerMusic.cpp src/MixerTools.cpp src/Clips.cpp src/Program.cpp src/Slice.cpp src/Lowpass.cpp src/Events.cpp src/EventItems.cpp src/EffectDefs.cpp src/Effects.cpp src/Tap.cpp src/Hdr.cpp src/MixerSends.cpp src/MixerSnapshots.cpp src/MixerNotices.cpp src/Names.cpp src/MixerSections.cpp src/MusicGraph.cpp src/MusicItems.cpp src/CheckMusic.cpp src/MixerSpace.cpp src/Surround.cpp src/Vorbis.cpp src/MixerDialogue.cpp src/CheckDialogue.cpp src/Csv.cpp PROPERTIES COMPILE_OPTIONS "/W4")
+    set_source_files_properties(src/Mixer.cpp src/MixerVoices.cpp src/MixerParts.cpp src/Timeline.cpp src/MixerBuses.cpp src/MixerMusic.cpp src/MixerTools.cpp src/Clips.cpp src/Program.cpp src/Slice.cpp src/Lowpass.cpp src/Events.cpp src/EventItems.cpp src/EffectDefs.cpp src/Effects.cpp src/Tap.cpp src/Hdr.cpp src/MixerSends.cpp src/MixerSnapshots.cpp src/MixerNotices.cpp src/Names.cpp src/MixerSections.cpp src/MusicGraph.cpp src/MusicItems.cpp src/CheckMusic.cpp src/MixerSpace.cpp src/Surround.cpp src/Vorbis.cpp src/MixerDialogue.cpp src/CheckDialogue.cpp src/Csv.cpp src/Rooms.cpp PROPERTIES COMPILE_OPTIONS "/W4")
     set_source_files_properties(src/MiniaudioImpl.cpp PROPERTIES COMPILE_OPTIONS "/W0") # external library implementation
 else()
     target_compile_options(mkaudio PRIVATE -Wall -Wextra)
@@ -103,12 +109,31 @@ else()
     endif()
 endif()
 
+# Directions for headphones by Steam Audio, only when its sources are there
+if(MKAUDIO_STEAMAUDIO_DIR AND EXISTS "${MKAUDIO_STEAMAUDIO_DIR}/core/phonon.h")
+    if(NOT TARGET mkaudio_phonon)
+        add_subdirectory(${MKAUDIO_STEAMAUDIO_DIR} ${CMAKE_CURRENT_BINARY_DIR}/steamaudio EXCLUDE_FROM_ALL)
+    endif()
+    add_library(mkaudio_steam STATIC src/steam/SteamSpatializer.cpp include/mkaudio/SteamSpatializer.h)
+    target_link_libraries(mkaudio_steam PUBLIC mkaudio PRIVATE mkaudio_phonon)
+    if(MSVC)
+        target_compile_options(mkaudio_steam PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
+    else()
+        target_compile_options(mkaudio_steam PRIVATE -Wall -Wextra)
+    endif()
+endif()
+
 if(MKAUDIO_BUILD_TESTS)
     enable_testing()
-    add_executable(mkaudio_tests tests/MixerTests.cpp tests/FormatTests.cpp tests/ParamTests.cpp tests/StructureTests.cpp tests/WorkflowTests.cpp tests/EditTests.cpp tests/TapTests.cpp tests/EffectTests.cpp tests/MixingTests.cpp tests/NoticeTests.cpp tests/NamesTests.cpp tests/MusicGraphTests.cpp tests/MusicTests.cpp tests/SpatialTests.cpp tests/DialogueTests.cpp tests/CsvTests.cpp tests/ToolStateTests.cpp tests/Format2Golden.h tests/TestKit.h)
+    add_executable(mkaudio_tests tests/MixerTests.cpp tests/FormatTests.cpp tests/ParamTests.cpp tests/StructureTests.cpp tests/WorkflowTests.cpp tests/EditTests.cpp tests/TapTests.cpp tests/EffectTests.cpp tests/MixingTests.cpp tests/NoticeTests.cpp tests/NamesTests.cpp tests/MusicGraphTests.cpp tests/MusicTests.cpp tests/SpatialTests.cpp tests/DialogueTests.cpp tests/CsvTests.cpp tests/RoomsTests.cpp tests/ToolStateTests.cpp tests/Format2Golden.h tests/TestKit.h)
     target_link_libraries(mkaudio_tests PRIVATE mkaudio)
     target_include_directories(mkaudio_tests SYSTEM PRIVATE ${MKAUDIO_MINIAUDIO_DIR} ${MKAUDIO_STB_DIR}) # TapTests.cpp and MixingTests.cpp look inside
     target_compile_definitions(mkaudio_tests PRIVATE MKAUDIO_TESTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests")
+    if(TARGET mkaudio_steam)
+        target_sources(mkaudio_tests PRIVATE tests/SteamTests.cpp)
+        target_link_libraries(mkaudio_tests PRIVATE mkaudio_steam)
+        target_compile_definitions(mkaudio_tests PRIVATE MKAUDIO_TESTS_STEAM MKAUDIO_TESTS_SOFA="${MKAUDIO_STEAMAUDIO_DIR}/data/cipic_124.sofa")
+    endif()
     if(MSVC)
         target_compile_options(mkaudio_tests PRIVATE /W4 /permissive- /utf-8)
         target_compile_definitions(mkaudio_tests PRIVATE _CRT_SECURE_NO_WARNINGS)

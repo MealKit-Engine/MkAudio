@@ -210,6 +210,16 @@ void testStereo() {
     std::vector<float> left = sine(200.0, 0.3); // only left: some of the low tone comes to the right ear
     for (size_t i = 1; i < left.size(); i += 2) left[i] = 0.0f;
     const std::vector<float> crossed = through(effect(EffectKind::Stereo, {{"cross", 0.5f}}), left);
+    std::atomic<bool> headphones{true}; // whose directions it would blur
+    ChainNeeds needs;
+    needs.rate = kRate;
+    needs.headphones = &headphones;
+    const std::unique_ptr<Chain> chain = buildChain({effect(EffectKind::Stereo, {{"cross", 0.5f}})}, kMaxBusEffects, needs);
+    (void)through(*chain, left);
+    CHECK(through(*chain, left) == left);
+    headphones = false;
+    (void)through(*chain, left);
+    CHECK(through(*chain, left) != left);
     float right = 0.0f;
     for (size_t i = 9601; i < crossed.size(); i += 2) right = std::fmax(right, std::fabs(crossed[i]));
     CHECK(right > 0.06f && right < 0.11f); // 0.3 * 0.5 / 1.5, a little less by the low-pass

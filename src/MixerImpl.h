@@ -12,7 +12,9 @@
 #include "MusicGraph.h"
 #include "Program.h"
 #include "Random.h"
+#include "Rooms.h"
 #include "Slice.h"
+#include "SpatialNode.h"
 #include "Surround.h"
 #include "Tap.h"
 #include "Vorbis.h"
@@ -35,6 +37,8 @@ constexpr float kInaudible = 0.002f;     // below this counts as inaudible (virt
 constexpr uint32_t kMaxStems = 8;        // stems of one music track
 constexpr float kOcclusionEase = 0.12f;  // seconds occlusion takes to follow a new amount
 constexpr float kOpenCutoff = 20000.0f;  // lowpass "open" (Hz)
+constexpr float kFarAway = 1e30f;
+constexpr size_t kExactEars = 32;        // sounds done exactly for headphones, the nearest ones
 constexpr double kLineGap = 0.2;         // seconds between two dialogue lines
 constexpr float kTeleport = 150.0f;      // m/s: a faster move is a jump, not a movement to hear (Doppler)
 constexpr double kOpenAhead = 0.2;       // seconds before its time a clip of a timeline is opened
@@ -317,9 +321,13 @@ struct Layer {
     float cutoff = 0.0f; // the lowpass currently applied (not rebuilt if the same)
     float focus = 1.0f;  // miniaudio's directional factor now
     std::unique_ptr<SurroundNode> around; // on more than two speakers. After the lowpass
+    std::unique_ptr<SpatialNode> ears;    // with Mixer::setHeadphones, in the same place. Never both
     std::unique_ptr<Slice> measured;      // EventDef::mouth, without a Program: what the sound reads through
 };
-inline ma_node* lastNode(Layer& l) { return l.around ? static_cast<ma_node*>(&l.around->base) : l.lpf_ ? static_cast<ma_node*>(&l.lpf.base) : static_cast<ma_node*>(&l.sound); }
+inline ma_node* placer(Layer& l) { return l.around ? static_cast<ma_node*>(&l.around->base) : l.ears ? static_cast<ma_node*>(&l.ears->base) : nullptr; }
+inline ma_node* lastNode(Layer& l) { return placer(l) ? placer(l) : l.lpf_ ? static_cast<ma_node*>(&l.lpf.base) : static_cast<ma_node*>(&l.sound); }
+
+inline bool playedOut(const Layer& l) { return ma_sound_at_end(&l.sound) && (!l.ears || l.ears->drained()); } // the ears are a little behind
 
 // One clip that a sound with a Program plays
 struct PartVoice {
@@ -423,6 +431,16 @@ struct Voice {
     float placeGain = 1.0f, placeLowpass = 0.0f; // of its cone
     float focus = 1.0f, spread = 0.0f; // how much it comes from one direction, how wide it is
     bool filter = false;     // it needs a lowpass that its event doesn't ask for
+    // In another room than its listener (Rooms.h). While it is on, these are used in place of the walls, the distance and the direction
+    struct Detour {
+        bool on = false, viaPortal = false;
+        double until = 0.0; // Impl::time: it is over then, all is as it would be without rooms
+        float volume = 1.0f, lowpass = kOpenCutoff, distance = 0.0f; // eased
+        Vec3 toward; // of length 1, from the listener. Eased
+    } detour;
+    uint32_t room = 0;
+    bool eared = false;    // it is opened for headphones
+    uint64_t earsAt = 0;   // engine frame it changes that at. Until then it is silent. 0: it doesn't
     uint64_t startAt = 0; // stinger, delay: engine frame to start at (0 = right away)
     bool stinger = false; // Mixer::stinger: music may duck under it
     bool waiting = false; // repeating event between two clips
@@ -483,6 +501,7 @@ struct Head {
     Vec3 position, forward{0.0f, 0.0f, 1.0f}, up{0.0f, 1.0f, 0.0f};
     Vec3 last, velocity;
     bool placed = false;
+    RoomView view; // of Impl::rooms
 };
 
 // Speed of something that moved from `last` to `position`, eased over 50 ms
@@ -555,6 +574,10 @@ struct Mixer::Impl {
     std::vector<Subtitle> subtitles;
     Head heads[kMaxListeners];
     uint32_t headCount = 1;
+    Rooms rooms;
+    std::atomic<bool> headphones{false}; // the effects read it, too
+    enum class Ears : uint8_t { Unknown, Work, Fail } earsState = Ears::Unknown; // Desc::spatializer
+    float cheapFrom = kFarAway; // meters: sounds farther away are done less exactly
     std::vector<SnapshotState> snapshots;
     std::vector<SetTarget> setTargets; // each thing once
     bool setsWritten = false; // a snapshot moved some of them
@@ -661,7 +684,12 @@ struct Mixer::Impl {
     // Lowpass of a voice: parameter curve and occlusion (the lower one). Nearly open when neither applies
     float cutoffOf(const Voice& v, const EventDef& d, float t, float curves = 0.0f) const; // curves: another lowpass (Hz, 0 = none)
     float occlusionGain(const Voice& v, const EventDef& d) const {
-        return v.spatial ? lerpf(1.0f, v.walls ? v.wallVolume : d.occlusionVolume, v.occlusion) * v.placeGain : 1.0f;
+        return v.spatial ? (v.detour.on ? v.detour.volume : wallGain(v, d)) * v.placeGain : 1.0f;
+    }
+    static float wallGain(const Voice& v, const EventDef& d) { return lerpf(1.0f, v.walls ? v.wallVolume : d.occlusionVolume, v.occlusion); }
+    static float wallCutoff(const Voice& v, const EventDef& d) { // Hz, 0 = none
+        const float wall = v.walls ? v.wallLowpass : d.occlusionLowpass;
+        return v.spatial && wall > 0.0f && v.occlusion > 0.001f ? closing(wall, v.occlusion) : 0.0f;
     }
     void unrealize(Voice& v);
     void release(Voice& v);
@@ -712,7 +740,14 @@ struct Mixer::Impl {
     void shape(Voice& v); // size, cone, and what the curves make of its direction
     void setWalls(Voice& v, const Occlusion& o);
     void moveWalls(Voice& v, float step); // step: of the time occlusion takes
-    float heardDistance(const Voice& v) const { return distanceOf(placeOf(v), heads[v.head].position); }
+    float heardDistance(const Voice& v) const { return v.detour.on ? v.detour.distance : distanceOf(placeOf(v), heads[v.head].position); }
+    Vec3 heardAt(const Voice& v) const; // where it seems to be
+    void goRound(Voice& v, float dt); // finds the way from another room, or that there is none
+    float dopplerOf(const Voice& v, const EventDef& d) const; // by where it is, not by where it seems to be
+    bool openEars();
+    void turnEars(Voice& v); // to setHeadphones, once it is silent
+    // Frames until the end of a sound is heard
+    int64_t behind(const Voice& v) const { return v.eared ? 2 * static_cast<int64_t>(kSpatialBlock) : 0; }
     Vec3 seenBy(const Head& h, Vec3 position) const; // +x right, +y up, +z ahead of it
     void addLowpass(Layer& l, const Voice& v, float cutoff); // to one that plays
     void turnStreams();

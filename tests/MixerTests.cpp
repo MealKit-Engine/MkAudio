@@ -1175,6 +1175,10 @@ void musicTests();     // MusicTests.cpp
 void spatialTests();   // SpatialTests.cpp
 void dialogueTests();  // DialogueTests.cpp
 void csvTests();       // CsvTests.cpp
+void roomsTests();     // RoomsTests.cpp
+#ifdef MKAUDIO_TESTS_STEAM
+void steamTests(); // SteamTests.cpp
+#endif
 int updateGolden();
 int updateWorkflowGolden();
 int updateMixingGolden();
@@ -1209,6 +1213,10 @@ int main(int argc, char** argv) {
     spatialTests();
     dialogueTests();
     csvTests();
+    roomsTests();
+#ifdef MKAUDIO_TESTS_STEAM
+    steamTests();
+#endif
     testDropNumbers();
     testEventFile3();
     testContainersAndTiming();

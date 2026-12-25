@@ -57,6 +57,7 @@ struct ChainNeeds {
     uint32_t frames = 480; // most of one call of process
     std::function<const std::atomic<float>*(const std::string& bus)> level; // what a sidechain reads
     std::function<std::shared_ptr<const Impulse>(const ClipRef& ir)> impulse; // null: there is none, the effect stays silent
+    const std::atomic<bool>* headphones = nullptr; // while it is true `stereo` mixes nothing across: the directions are ears' already
 };
 uint32_t chainsBuilt(); // since the start (a test)
 // The first `most` effects; null without one

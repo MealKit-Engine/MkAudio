@@ -609,6 +609,8 @@ void Mixer::shutdown() {
     for (uint32_t i = 0; i < kVoiceSlots; ++i) m->firstGeneration = std::max(m->firstGeneration, m->voices[i].generation);
     m->voices.reset();
     m->desc.spatializer.reset();
+    m->headphones.store(false, std::memory_order_relaxed);
+    m->earsState = Impl::Ears::Unknown;
     m->ready = false;
 }
 
@@ -927,6 +929,8 @@ void Mixer::update(double dt) {
         follow(h.velocity, h.last, h.position, dt);
         ma_engine_listener_set_velocity(&m->engine, i, h.velocity.x, h.velocity.y, -h.velocity.z);
     }
+    if (!m->rooms.empty())
+        for (uint32_t i = 0; i < m->headCount; ++i) m->rooms.look(m->heads[i].view, m->heads[i].position);
     if (!m->streams.empty() && m->surround()) m->turnStreams();
     m->listenToBuses();
     if (m->auditioning) m->audition(dt);
@@ -1021,7 +1025,7 @@ void Mixer::voices(std::vector<VoiceInfo>& out) const {
         const Voice& v = m->voices[i];
         if (!v.used || v.pending) continue;
         out.push_back({v.eventName, !v.real, m->loops(v), v.audibility, v.distance, m->time - v.startTime, v.occlusion, v.waiting, v.paused, m->handleOf(i),
-                       v.hdr == 1.0f ? 0.0f : 20.0f * std::log10(std::max(v.hdr, 1e-6f)), v.head, {}, v.occlusion, false, v.spread,
+                       v.hdr == 1.0f ? 0.0f : 20.0f * std::log10(std::max(v.hdr, 1e-6f)), v.head, m->rooms.name(v.room), v.occlusion, v.detour.on && v.detour.viaPortal, v.spread,
                        v.spatial ? placeOf(v) : Vec3{}});
     }
 }
