@@ -114,6 +114,7 @@ std::string App::busSummary(const BusDef& b, const BusInfo& now) const {
     if (b.limiter) part(tr("limiter"));
     if (now.limiter && now.limiterGain < 0.999f) summary += " (" + reductionText(now.limiterGain) + ")";
     if (b.hdrWindow > 0.0f) part("HDR");
+    if (b.sub > 0.0f) part(tr("subwoofer"));
     return summary;
 }
 
@@ -190,6 +191,11 @@ void App::drawFixedEffects(BusDef& b) {
         form::label(tr("Release"), tr("How long the quiet ones take to come back"));
         form::slider("##hdrRelease", &b.hdrRelease, 0.0f, 5.0f, "%.2f s");
     }
+    const bool snapshot = recording(); // it has no line for this
+    ImGui::BeginDisabled(snapshot);
+    form::label(tr("Subwoofer"), snapshot ? tr("A snapshot can't change this") : tr("How much of the bus also goes to the subwoofer, below 120 Hz. Heard with 5.1 or 7.1 speakers only."));
+    form::slider("##sub", &b.sub, 0.0f, 1.0f, b.sub > 0.0f ? "%.2f" : tr("off"));
+    ImGui::EndDisabled();
 }
 
 // Moves them in front of the free effects, where they can be put in any order

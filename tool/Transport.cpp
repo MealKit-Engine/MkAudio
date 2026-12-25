@@ -44,7 +44,8 @@ void App::playEvent(double from) {
     m_sound = {.kind = DeckKind::Event, .name = e.name, .handle = sound,
                .start = from, .at = from, .began = m_time, .active = true};
     m_soundFor = m_selected;
-    m_mixer.setOcclusion(m_sound.handle, m_occlusion);
+    sendOcclusion();
+    sendDirection();
     if (from > 0.0) m_mixer.seek(m_sound.handle, from);
 }
 
@@ -389,15 +390,7 @@ void App::drawPreview() {
     if (e && !alone) {
         const bool event = m_sound.active && m_sound.kind == DeckKind::Event;
         drawPreviewParams(*e);
-        if (e->spatial) {
-            form::label(tr("Distance"));
-            if (float distance = m_distance; form::slider("##distance", &distance, 0.0f, std::max(100.0f, e->maxDistance), "%.1f m", ImGuiSliderFlags_Logarithmic)) {
-                placeAt(distance);
-                if (event) m_mixer.setPosition(m_sound.handle, m_place);
-            }
-            form::label(tr("Occlusion"));
-            if (form::slider("##occlusion", &m_occlusion, 0.0f, 1.0f, "%.2f") && event) m_mixer.setOcclusion(m_sound.handle, m_occlusion);
-        }
+        if (e->spatial) drawSpacePreview(*e, event);
     }
 
     // More than the one on the deck: loops left on, overlapping plays, lines

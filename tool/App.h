@@ -568,6 +568,21 @@ private:
     void drawTopView();
     Vec3 m_listener{}, m_place{0.0f, 0.0f, 3.0f}; // m_place: of the sound on the deck
     float m_facing = 0.0f;                        // of the listener, radians from +z to +x
+    float m_placeFacing = 3.14159265f;            // the same of the sound on the deck. Heard with a cone
+    // Space (SpacePanel.cpp)
+    void drawSpace(EventDef& e);
+    void drawDistanceCurves(EventDef& e);
+    void drawCone(EventDef& e);
+    void drawSpacePreview(const EventDef& e, bool playing);
+    void drawMaterials();
+    void drawProfilerSpace();
+    void sendOcclusion();
+    void sendDirection();
+    bool m_coneOuter = false; // the angle of the dial that is dragged
+    std::string m_wall;       // material between the listener and the sound; empty: the event's own values
+    std::string m_wallSent;   // its values as the mixer has them
+    bool m_headphones = false, m_canHeadphones = false;
+    std::vector<std::string> m_surfaces; // what objects in the scenes are made of (Space.h), read with each check
     ImVec2 m_topAt{0.0f, 0.0f};                   // in the middle of the view
     float m_topScale = 0.0f;                      // pixels of a meter, 0: all of it fits
     int m_topPick = -1, m_topDrag = -4;
@@ -700,6 +715,7 @@ private:
     struct CheckJob {
         std::string text; // the events as they were checked
         std::vector<Problem> problems;
+        std::vector<std::string> surfaces;
     };
     void checkProblems();
     void updateProblems();

@@ -1,9 +1,10 @@
-// What the tool keeps by the name of an event, through undo, redo and a reload (tool/ToolState.h), its edits of effects and snapshots (tool/Mixing.h), markers (tool/Markers.h), music (tool/MusicEdit.h), and its files in the user's folder (tool/UserStore.h)
+// What the tool keeps by the name of an event, through undo, redo and a reload (tool/ToolState.h), its edits of effects and snapshots (tool/Mixing.h), markers (tool/Markers.h), music (tool/MusicEdit.h), space (tool/Space.h), and its files in the user's folder (tool/UserStore.h)
 #include "TestKit.h"
 
 #include "../tool/Markers.h"
 #include "../tool/Mixing.h"
 #include "../tool/MusicEdit.h"
+#include "../tool/Space.h"
 #include "../tool/ToolState.h"
 #include "../tool/UserStore.h"
 
@@ -475,6 +476,40 @@ void testMusicStems() {
     CHECK(conditionText(newCondition(p)) == "threat >= 0.5");
 }
 
+void testCone() {
+    EventDef e;
+    CHECK(!hasCone(e) && coneOutside(e, 180.0f) == 0.0f);
+    setConeAngle(e, false, 90.0f);
+    setConeAngle(e, true, 180.0f);
+    CHECK(coneOutside(e, 45.0f) == 0.0f && coneOutside(e, 67.5f) == 0.5f && coneOutside(e, -67.5f) == 0.5f && coneOutside(e, 90.0f) == 1.0f);
+    setConeAngle(e, true, 40.4f); // takes the inner one along
+    CHECK(e.coneOuter == 40.0f && e.coneInner == 40.0f && coneOutside(e, 20.0f) == 0.0f && coneOutside(e, 21.0f) == 1.0f);
+    setConeAngle(e, false, 500.0f);
+    CHECK(e.coneInner == 360.0f && e.coneOuter == 360.0f);
+}
+
+void testDistanceCurves() {
+    EventDef e;
+    e.minDistance = 2.0f, e.maxDistance = 50.0f;
+    CHECK(addDistanceCurve(e, "lowpass") && !addDistanceCurve(e, "lowpass"));
+    CHECK(e.params.size() == 1 && e.params[0].source == ParamSource::Distance && e.params[0].max == 50.0f);
+    CHECK(e.curves.size() == 1 && curveValue(e.curves[0].points, 2.0f) == 20000.0f && curveValue(e.curves[0].points, 50.0f) == 2500.0f);
+    CHECK(addDistanceCurve(e, "flat") && e.params.size() == 1 && e.curves.size() == 2); // the same parameter
+    CHECK(curveValue(e.curves[1].points, 0.0f) == 1.0f && curveValue(e.curves[1].points, 50.0f) == 0.0f);
+    CHECK(addDistanceCurve(e, "send.hall") && e.curves[2].from == e.params[0].name);
+}
+
+void testWalls() {
+    MaterialDef m;
+    m.name = "wood", m.volume = 0.3f; // without a low-pass
+    const Occlusion o = wallOf(m, 0.5f);
+    CHECK(o.blocked == 0.5f && o.volume == 0.3f && o.lowpass == 0.0f);
+    std::istringstream scene("entity wall\n  field surface wood\r\n\tfield surface \"thick glass\"\n  field surface wood\n  field surfaces x\n  field surface \n");
+    std::vector<std::string> names;
+    surfacesIn(scene, names);
+    CHECK((names == std::vector<std::string>{"wood", "thick glass"}));
+}
+
 } // namespace
 
 // Called by main() of MixerTests.cpp
@@ -496,4 +531,7 @@ void toolStateTests() {
     testMusicSections();
     testMusicRenames();
     testMusicStems();
+    testCone();
+    testDistanceCurves();
+    testWalls();
 }

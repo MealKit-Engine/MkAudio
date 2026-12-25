@@ -282,9 +282,11 @@ void App::musicInGame(const std::string& body) {
     for (size_t i = 0; i < m_live.size(); ++i) {
         if (!m_liveOn[i] || std::find(m_noMusicOrders.begin(), m_noMusicOrders.end(), m_live[i].pid) != m_noMusicOrders.end()) continue;
         const HttpResult r = request(m_live[i], "POST", "audio/music", body);
+        Json answer;
+        Json::parse(r.body, answer);
         if (r.status == 200) ++sent;
-        else if (r.body.find("unknown path") != std::string::npos) m_noMusicOrders.push_back(m_live[i].pid);
-        else if (!r.body.empty()) refused = r.body;
+        else if (r.status == 404 && answer["ok"].type == Json::Type::Null) m_noMusicOrders.push_back(m_live[i].pid); // an older engine doesn't know the path
+        else if (r.status) refused = answer["error"].str(r.body);
     }
     if (sent) return;
     if (!refused.empty()) notify(trf("The game says: %s", refused.substr(0, 200).c_str()), true);

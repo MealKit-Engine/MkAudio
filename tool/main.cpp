@@ -12,6 +12,7 @@
 //   MkAudio --render <out folder> --project <folder> [--event <name>]   every event (or one) as <out folder>/<event>.wav, as the game plays it
 #include "App.h"
 #include "Markers.h"
+#include "Space.h"
 #include "mkaudio/Check.h"
 #include "mkaudio/Golden.h"
 #include "mkaudio/Names.h"
@@ -77,6 +78,7 @@ int runCheck(const std::string& project, float maxMemory, bool strict, const std
     }
     mkaudio::CheckOptions options;
     options.audioFiles = audioFiles(project);
+    options.surfaces = mkaudio::tool::sceneSurfaces(pathOf(project) / "assets");
     options.maxClipBytes = static_cast<uint64_t>(std::max(maxMemory, 0.0f) * 1048576.0f);
     int errors = 0, warnings = 0;
     std::vector<mkaudio::ParseMessage> messages; // lines the reader skipped

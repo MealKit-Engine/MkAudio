@@ -1,6 +1,7 @@
 // The Top view panel of App (App.h): where the listener and the sounds are, in meters, seen from above. +z is up on the screen, +x to the right.
 #include "App.h"
 #include "AppShared.h"
+#include "Space.h"
 #include "Strings.h"
 
 #include <mkkit/Controls.h>
@@ -42,6 +43,7 @@ void App::placeAt(float distance) {
 void App::updatePlaces() {
     if (m_audio) m_mixer.setListener(m_listener, {std::sin(m_facing), 0.0f, std::cos(m_facing)});
     m_distance = distanceOf(m_place, m_listener);
+    sendDirection();
 }
 
 void App::drawTopView() {
@@ -126,23 +128,31 @@ void App::drawTopView() {
     const float arrow = 26.0f * d;
     const ImVec2 ear = toScreen(m_listener.x, m_listener.z), tip(ear.x + std::sin(m_facing) * arrow, ear.y - std::cos(m_facing) * arrow);
     const auto near = [&](ImVec2 p, float reach) { return std::hypot(p.x - io.MousePos.x, p.y - io.MousePos.y) <= reach * d; };
-    constexpr int kEar = -2, kTip = -3, kNothing = -4;
+    constexpr int kEar = -2, kTip = -3, kNothing = -4, kFront = -5; // kFront: the arrow of the previewed sound
+    const auto coned = std::find_if(items.begin(), items.end(), [](const Item& i) { return i.row == -1 && hasCone(*i.event); });
+    const bool turns = coned != items.end();
+    const ImVec2 source = toScreen(m_place.x, m_place.z), front(source.x + std::sin(m_placeFacing) * arrow, source.y - std::cos(m_placeFacing) * arrow);
     int hot = kNothing;
     if (hovered || ImGui::IsItemActive()) {
         if (near(ear, 9.0f)) hot = kEar;
         for (const Item& i : items)
             if (near(toScreen(i.at->x, i.at->z), 9.0f)) hot = i.row;
         if (hot == kNothing && near(ImVec2(tip.x + std::sin(m_facing) * 2.0f * d, tip.y - std::cos(m_facing) * 2.0f * d), 10.0f)) hot = kTip;
+        if (hot == kNothing && turns && near(front, 10.0f)) hot = kFront;
     }
     if (ImGui::IsItemActivated() && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         m_topDrag = hot;
-        if (hot != kTip) m_topPick = hot;
+        if (hot != kTip) m_topPick = hot == kFront ? -1 : hot;
         if (hot >= 0) m_boardRow = hot;
     }
     if (!ImGui::IsItemActive() || !ImGui::IsMouseDown(ImGuiMouseButton_Left)) m_topDrag = kNothing;
     if (m_topDrag != kNothing && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 2.0f)) {
         ImVec2 at = toWorld(io.MousePos);
-        if (m_topDrag == kTip) {
+        if (m_topDrag == kFront) {
+            const float x = at.x - m_place.x, z = at.y - m_place.z;
+            if (std::hypot(x, z) > 0.01f) m_placeFacing = std::atan2(x, z);
+            if (io.KeyShift) m_placeFacing = std::round(m_placeFacing / (IM_PI / 12.0f)) * (IM_PI / 12.0f);
+        } else if (m_topDrag == kTip) {
             const float x = at.x - m_listener.x, z = at.y - m_listener.z;
             if (std::hypot(x, z) > 0.01f) m_facing = std::atan2(x, z);
             if (io.KeyShift) m_facing = std::round(m_facing / (IM_PI / 12.0f)) * (IM_PI / 12.0f);
@@ -196,6 +206,17 @@ void App::drawTopView() {
         draw.AddText(ImVec2(p.x + 11.0f * d, p.y - ImGui::GetTextLineHeight()), ImGui::GetColorU32(ImGuiCol_Text), i.name.c_str());
         draw.AddText(ImVec2(p.x + 11.0f * d, p.y), ImGui::GetColorU32(ImGuiCol_TextDisabled), text.c_str());
     }
+    if (turns) { // which way the previewed sound faces, and where it is loud
+        const ImVec4 color = coned->event->hasColor ? mkkit::rgb(coned->event->color) : mkkit::accentHover();
+        const float reach = std::max(coned->event->maxDistance * m_topScale, arrow);
+        for (const float angle : {coned->event->coneInner, coned->event->coneOuter})
+            for (const float sign : {-1.0f, 1.0f}) {
+                const float side = m_placeFacing + sign * angle * IM_PI / 360.0f; // half of it on each side
+                draw.AddLine(source, ImVec2(source.x + std::sin(side) * reach, source.y - std::cos(side) * reach), faded(color, angle == coned->event->coneInner ? 0.7f : 0.35f), d);
+            }
+        draw.AddLine(source, front, ImGui::GetColorU32(color), 2.0f * d);
+        draw.AddCircleFilled(front, (hot == kFront || m_topDrag == kFront ? 5.0f : 3.5f) * d, ImGui::GetColorU32(color));
+    }
     const ImU32 white = ImGui::GetColorU32(mkkit::textStrong());
     const float sx = std::sin(m_facing), cx = std::cos(m_facing);
     draw.AddCircleFilled(ear, 7.0f * d, white);
@@ -204,6 +225,7 @@ void App::drawTopView() {
     draw.PopClipRect();
     if (hovered && m_topDrag == kNothing) {
         if (hot == kEar) ImGui::SetTooltip("%s", tr("The listener. Drag it, or the tip of the arrow to turn it."));
+        else if (hot == kFront) ImGui::SetTooltip("%s", tr("The way it faces. Drag to turn it"));
         else if (hot == -1) ImGui::SetTooltip("%s", tr("The event of the Preview panel"));
     }
     ImGui::End();

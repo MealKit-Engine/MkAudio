@@ -37,8 +37,9 @@ namespace {
 constexpr const char* kEventsFile = "sounds.events"; // relative to assets
 constexpr const char* kLayoutMark = "###Layout2"; // a new number lays every saved layout out again
 constexpr uint32_t kWaveBins = 1024;
-constexpr const char* kClosedPanels[] = {"Soundboard", "Top view"};
-constexpr const char* kClosedMark = "###Closed1";
+constexpr struct {
+    const char *panel, *mark; // closed at first. mark: in imgui.ini, this layout knows it
+} kClosed[] = {{"Soundboard", "###Closed1"}, {"Top view", "###Closed1"}, {"Materials", "###Closed2"}};
 constexpr const char* kOldTable = "sounds.table";    // MealKit engine 0.5 format (loaded and migrated)
 
 // Checkbox and radio colors (engine docs/TOOL_DESIGN.md 3.1, 3.2): a gray 4 box on a gray 2 panel is about 1.25:1, so an unchecked
@@ -51,29 +52,6 @@ bool readFile(const std::filesystem::path& p, std::string& out) {
     text << in.rdbuf();
     out = text.str();
     return true;
-}
-
-// Distance attenuation graph: 1 up to min, 0 at max (the runtime's own curve). d = preview distance
-void attenuationPlot(Falloff falloff, float minDistance, float maxDistance, float d) {
-    const ImVec2 size(ImGui::GetContentRegionAvail().x, 60.0f * ImGui::GetStyle().FontScaleDpi);
-    const ImVec2 p0 = ImGui::GetCursorScreenPos(), p1(p0.x + size.x, p0.y + size.y);
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(p0, p1, ImGui::GetColorU32(ImGuiCol_FrameBg), 4.0f);
-    const float range = std::max(maxDistance * 1.2f, 1.0f), pad = 6.0f;
-    auto xOf = [&](float v) { return p0.x + pad + v / range * (size.x - 2 * pad); };
-    const float top = p0.y + pad, bottom = p1.y - pad;
-    const ImU32 color = ImGui::GetColorU32(ImGuiCol_PlotLines);
-    dl->AddLine(ImVec2(xOf(0), top), ImVec2(xOf(minDistance), top), color, 2.0f);
-    constexpr int kPoints = 48;
-    ImVec2 points[kPoints + 1];
-    for (int i = 0; i <= kPoints; ++i) {
-        const float at = minDistance + (maxDistance - minDistance) * static_cast<float>(i) / kPoints;
-        points[i] = ImVec2(xOf(at), bottom - (bottom - top) * attenuation(falloff, minDistance, maxDistance, at));
-    }
-    dl->AddPolyline(points, kPoints + 1, color, 0, 2.0f);
-    dl->AddLine(ImVec2(xOf(maxDistance), bottom), ImVec2(xOf(range), bottom), color, 2.0f);
-    dl->AddLine(ImVec2(xOf(std::min(d, range)), p0.y + 2), ImVec2(xOf(std::min(d, range)), p1.y - 2), ImGui::GetColorU32(ImGuiCol_TextDisabled));
-    ImGui::Dummy(size);
 }
 
 } // namespace
@@ -110,6 +88,8 @@ bool App::init(const std::string& projectDir, const std::string& userDir) {
     if (!languageOverride.empty()) setLanguage(languageOverride);
     m_audio = m_mixer.init(d);
     if (!m_audio) notify(tr("No audio output device: preview is off"), true);
+    m_canHeadphones = m_audio && m_mixer.setHeadphones(true); // whether it can: it stays off until asked for
+    if (m_canHeadphones) m_mixer.setHeadphones(false);
     m_remember = !userDir.empty();
     m_icons.setRenderer(renderer);
     m_picker.icon = [this](const mkcontract::ProjectInfo& p) { return m_icons.get(p); };
@@ -177,6 +157,8 @@ bool App::openProject(const std::string& dir) {
     m_mixer.stopMusic(0.1f);
     m_sound = m_music = {};
     m_musicTry = {};
+    m_wall.clear();
+    m_surfaces.clear();
     m_musicParams.clear();
     m_sectionShown.clear();
     m_playlistShown.clear();
@@ -502,6 +484,7 @@ void App::frame(double dt) {
         drawMix();
         if (const auto op = std::exchange(m_busOp, nullptr)) op();
         drawTopView();
+        drawMaterials();
         drawSoundboard();
         keepBoards();
         m_spectrumShown = false;
@@ -545,11 +528,11 @@ void App::layoutDocks(unsigned dockspace) {
     // imgui.ini keeps the user's layout. Its settings entry kLayoutMark says it was made from this one; an older one is laid out again, once
     const ImGuiID mark = ImHashStr(kLayoutMark);
     // Panels that came later and are closed until asked for. A layout from before them doesn't know that
-    const ImGuiID known = ImHashStr(kClosedMark);
-    if (!ImGui::FindWindowSettingsByID(known))
-        for (const char* name : kClosedPanels) m_shell.dock.close(name);
-    if (!ImGui::FindWindowSettingsByID(known)) {
-        ImGui::CreateNewWindowSettings(kClosedMark);
+    for (const auto& c : kClosed)
+        if (!ImGui::FindWindowSettingsByID(ImHashStr(c.mark))) m_shell.dock.close(c.panel);
+    for (const auto& c : kClosed) {
+        if (ImGui::FindWindowSettingsByID(ImHashStr(c.mark))) continue;
+        ImGui::CreateNewWindowSettings(c.mark);
         ImGui::MarkIniSettingsDirty();
     }
     if (!std::exchange(m_resetLayout, false) && ImGui::DockBuilderGetNode(dockspace) && ImGui::DockBuilderGetNode(dockspace)->IsSplitNode() &&
@@ -561,7 +544,7 @@ void App::layoutDocks(unsigned dockspace) {
     }
     m_shell.dock.reset(); // a maximized panel goes back into the new layout
     m_shell.dock.openAll();
-    for (const char* name : kClosedPanels) m_shell.dock.close(name);
+    for (const auto& c : kClosed) m_shell.dock.close(c.panel);
     ImGui::DockBuilderRemoveNode(dockspace);
     ImGui::DockBuilderAddNode(dockspace, ImGuiDockNodeFlags_DockSpace);
     ImGui::DockBuilderSetNodeSize(dockspace, ImGui::GetMainViewport()->WorkSize);
@@ -572,7 +555,7 @@ void App::layoutDocks(unsigned dockspace) {
     ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.32f, &bottom, &center);
     ImGui::DockBuilderDockWindow("###Events", left);
     ImGui::DockBuilderDockWindow("###Preview", leftBottom);
-    for (const char* name : {"###Event", "###Music", "###Mix", "###Top view"}) ImGui::DockBuilderDockWindow(name, center);
+    for (const char* name : {"###Event", "###Music", "###Mix", "###Top view", "###Materials"}) ImGui::DockBuilderDockWindow(name, center);
     for (const char* name : {"###Buses", "###Timeline", "###Soundboard", "###Loudness", "###Profiler", "###Problems", "###Live"}) ImGui::DockBuilderDockWindow(name, bottom);
     // The first tab in front, not the last one docked
     if (ImGuiDockNode* node = ImGui::DockBuilderGetNode(center)) node->SelectedTabId = ImHashStr("#TAB", 0, ImHashStr("###Event"));
@@ -654,6 +637,7 @@ void App::buildCommands(const std::string& userDir) {
         window(trn("Mix")),
         window(trn("Soundboard")),
         window(trn("Top view")),
+        window(trn("Materials")),
         window(trn("Loudness")),
         window(trn("Profiler")),
         window(trn("Problems")),
@@ -768,7 +752,7 @@ void App::drawMenu() {
         c.menuItem("Command Palette");
         c.menuItem("Keyboard Shortcuts");
         ImGui::Separator();
-        m_shell.panelItems({"Events", "Event", "Preview", "Timeline", "Buses", "Music", "Mix", "Soundboard", "Top view", "Loudness", "Profiler", "Problems", "Live"});
+        m_shell.panelItems({"Events", "Event", "Preview", "Timeline", "Buses", "Music", "Mix", "Soundboard", "Top view", "Materials", "Loudness", "Profiler", "Problems", "Live"});
         ImGui::Separator();
         c.menuItem("Maximize Panel", m_shell.dock.maximized());
         c.menuItem("Reset layout");
@@ -990,49 +974,7 @@ void App::drawEventRules(EventDef& e) {
         }
     };
 
-    // ---- 3D
-    if (fold("3D", e.spatial ? trf("%.0f to %.0f m", static_cast<double>(e.minDistance), static_cast<double>(e.maxDistance)).c_str() : tr("off"),
-             own(e, &EventDef::spatial, &EventDef::minDistance, &EventDef::maxDistance, &EventDef::falloff, &EventDef::doppler, &EventDef::occlusionVolume,
-                 &EventDef::occlusionLowpass, &EventDef::scatterMin, &EventDef::scatterMax, &EventDef::scatterHeight),
-             true)) {
-        form::label("");
-        check(tr("Positioned in the world"), &EventDef::spatial);
-        if (e.spatial) {
-            setting(e, tr("Distance (full, silent)"), nullptr, &EventDef::minDistance, &EventDef::maxDistance);
-            ImGui::DragFloatRange2("##distance", &e.minDistance, &e.maxDistance, 0.1f, 0.0f, 1000.0f, "%.1f m", "%.1f m");
-            setting(e, tr("Falloff"), nullptr, &EventDef::falloff);
-            int falloff = static_cast<int>(e.falloff);
-            const char* falloffs[] = {tr("even"), tr("natural"), tr("steep")};
-            if (ImGui::Combo("##falloff", &falloff, falloffs, 3)) e.falloff = static_cast<Falloff>(falloff);
-            ImGui::SetItemTooltip("%s", e.falloff == Falloff::Linear    ? tr("quieter by the same amount every meter")
-                                        : e.falloff == Falloff::Inverse ? tr("like in the open air: fast near the sound, then a long quiet tail")
-                                                                        : tr("faster than even at first, and a soft end"));
-            attenuationPlot(e.falloff, e.minDistance, e.maxDistance, m_distance);
-            setting(e, tr("Doppler"), tr("The pitch rises as the sound and the listener come closer and falls as they part (1 = real)"), &EventDef::doppler);
-            form::slider("##doppler", &e.doppler, 0.0f, 4.0f, e.doppler > 0.0f ? "%.2f" : tr("off"));
-            const float width = setting(e, tr("Behind a wall"), tr("The game checks a line from the listener to the sound; fully blocked uses these values."),
-                                        &EventDef::occlusionVolume, &EventDef::occlusionLowpass);
-            const float half = (width - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
-            ImGui::SetNextItemWidth(half);
-            form::slider("##occlusionVolume", &e.occlusionVolume, 0.0f, 1.0f, "%.2f");
-            ImGui::SetItemTooltip("%s", tr("Behind a wall: volume"));
-            ImGui::SameLine();
-            ImGui::SetNextItemWidth(half);
-            form::slider("##occlusionLowpass", &e.occlusionLowpass, 0.0f, 20000.0f, e.occlusionLowpass > 0.0f ? tr("%.0f Hz") : tr("off"),
-                         ImGuiSliderFlags_Logarithmic);
-            ImGui::SetItemTooltip("%s", tr("Behind a wall: low-pass"));
-            setting(e, tr("Scatter around"), tr("Each time it plays from a random place around where the game put it, this far away: leaves, birds, creaks. A repeating event moves each time."),
-                    &EventDef::scatterMin, &EventDef::scatterMax);
-            if (ImGui::DragFloatRange2("##scatter", &e.scatterMin, &e.scatterMax, 0.05f, 0.0f, 1000.0f, "%.1f m", "%.1f m", ImGuiSliderFlags_AlwaysClamp)) {
-                dragged(e.scatterMin, 10.0f);
-                dragged(e.scatterMax, 10.0f);
-            }
-            if (e.scatterMax > 0.0f || e.scatterHeight > 0.0f) {
-                setting(e, tr("Up and down"), tr("Up to this much higher or lower"), &EventDef::scatterHeight);
-                if (ImGui::DragFloat("##scatterHeight", &e.scatterHeight, 0.05f, 0.0f, 1000.0f, "\xC2\xB1 %.1f m", ImGuiSliderFlags_AlwaysClamp)) dragged(e.scatterHeight, 10.0f);
-            }
-        }
-    }
+    drawSpace(e);
 
     drawEventParams(e);
 
@@ -1186,6 +1128,29 @@ bool nameField(const char* label, std::string& name, char* buf, size_t size, int
     status = taken(next) ? trf("Name already used: %s", next.c_str()) : std::string(tr("Names use letters, digits, _ - . only"));
     std::snprintf(buf, size, "%s", name.c_str());
     return false;
+}
+
+// Distance attenuation graph: 1 up to min, 0 at max (the runtime's own curve). d = preview distance
+void attenuationPlot(Falloff falloff, float minDistance, float maxDistance, float d) {
+    const ImVec2 size(ImGui::GetContentRegionAvail().x, 60.0f * ImGui::GetStyle().FontScaleDpi);
+    const ImVec2 p0 = ImGui::GetCursorScreenPos(), p1(p0.x + size.x, p0.y + size.y);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(p0, p1, ImGui::GetColorU32(ImGuiCol_FrameBg), 4.0f);
+    const float range = std::max(maxDistance * 1.2f, 1.0f), pad = 6.0f;
+    auto xOf = [&](float v) { return p0.x + pad + v / range * (size.x - 2 * pad); };
+    const float top = p0.y + pad, bottom = p1.y - pad;
+    const ImU32 color = ImGui::GetColorU32(ImGuiCol_PlotLines);
+    dl->AddLine(ImVec2(xOf(0), top), ImVec2(xOf(minDistance), top), color, 2.0f);
+    constexpr int kPoints = 48;
+    ImVec2 points[kPoints + 1];
+    for (int i = 0; i <= kPoints; ++i) {
+        const float at = minDistance + (maxDistance - minDistance) * static_cast<float>(i) / kPoints;
+        points[i] = ImVec2(xOf(at), bottom - (bottom - top) * attenuation(falloff, minDistance, maxDistance, at));
+    }
+    dl->AddPolyline(points, kPoints + 1, color, 0, 2.0f);
+    dl->AddLine(ImVec2(xOf(maxDistance), bottom), ImVec2(xOf(range), bottom), color, 2.0f);
+    dl->AddLine(ImVec2(xOf(std::min(d, range)), p0.y + 2), ImVec2(xOf(std::min(d, range)), p1.y - 2), ImGui::GetColorU32(ImGuiCol_TextDisabled));
+    ImGui::Dummy(size);
 }
 
 bool busCombo(const char* label, std::string& bus, const EventFile& file, bool allowNone, bool master) {

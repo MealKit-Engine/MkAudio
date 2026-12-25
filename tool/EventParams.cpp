@@ -61,6 +61,7 @@ struct Target {
     EffectKey key{};
     bool on = false;
     float start = 1.0f; // where a new curve lies: nothing is heard of it yet
+    bool space() const { return of == Of::Sound && part.empty() && (what == "flat" || what == "spread"); } // of the whole sound only
     bool hertz() const { return of == Of::Sound && what == "lowpass"; }
 };
 Target targetOf(const EventDef& e, const std::string& target) {
@@ -74,6 +75,7 @@ Target targetOf(const EventDef& e, const std::string& target) {
     t.what = target.substr(dot == std::string::npos ? 0 : dot + 1);
     if (dot != std::string::npos) t.part = target.substr(0, dot);
     if (t.what == "lowpass") t.start = 20000.0f;
+    if (t.part.empty() && (t.what == "flat" || t.what == "spread")) t.start = 0.0f;
     if (const EffectDef* d = t.part.empty() ? nullptr : effectIn(e.effects, t.part)) {
         t.of = Target::Of::Effect;
         t.effect = d;
@@ -88,6 +90,9 @@ Target targetOf(const EventDef& e, const std::string& target) {
 std::vector<std::string> curveTargets(const EventDef& e) {
     std::vector<std::string> out;
     for (const ShortCurve& t : kShortCurves) out.push_back(t.target);
+    const auto used = [&](const char* target) { return std::any_of(e.curves.begin(), e.curves.end(), [&](const CurveDef& c) { return c.target == target; }); };
+    for (const char* t : {"flat", "spread"})
+        if (e.spatial || used(t)) out.push_back(t);
     for (const NodeDef& n : e.nodes)
         for (const ShortCurve& t : kShortCurves) out.push_back(n.id + "." + t.target);
     for (const SendDef& d : e.sends) out.push_back("send." + d.bus);
@@ -102,7 +107,7 @@ std::vector<std::string> curveTargets(const EventDef& e) {
 std::string targetText(const EventDef& e, const std::string& target) {
     const Target t = targetOf(e, target);
     if (t.of == Target::Of::Send) return trf("send to %s", t.what.c_str());
-    const char* text = t.effect ? (t.on ? tr("on") : effectKeyText(t.effect->kind, t.what)) : t.what == "volume" ? tr("Volume") : t.what == "pitch" ? tr("Pitch") : t.what == "lowpass" ? tr("Low-pass") : "";
+    const char* text = t.effect ? (t.on ? tr("on") : effectKeyText(t.effect->kind, t.what)) : t.what == "volume" ? tr("Volume") : t.what == "pitch" ? tr("Pitch") : t.what == "lowpass" ? tr("Low-pass") : t.space() ? t.what == "flat" ? tr("No direction (2D)") : tr("Spread") : "";
     const std::string words = *text ? text : t.what;
     return t.part.empty() ? words : t.part + ": " + words;
 }
@@ -119,6 +124,9 @@ CurveView viewOf(const EventDef& e, const std::string& target, float xMin, float
         v.yFormat = unitFormat(t.key);
     } else if (t.of == Target::Of::Send) {
         v.yFormat = "x %.2f";
+    } else if (t.space()) {
+        v.yMax = t.what == "flat" ? 1.0f : 360.0f;
+        if (t.what == "spread") v.yFormat = "%.0f\xC2\xB0";
     } else if (t.what == "pitch") {
         v.yMin = 0.25f;
     } else if (t.hertz()) {
@@ -481,7 +489,7 @@ void App::drawCurveList(EventDef& e) {
                 const bool taken = target != c.target && curveOf(e, c.from, target) >= 0;
                 if (!ImGui::Selectable((targetText(e, target) + "##" + target).c_str(), target == c.target, taken ? ImGuiSelectableFlags_Disabled : 0) || target == c.target) return;
                 const Target was = targetOf(e, c.target), is = targetOf(e, target);
-                if (was.effect || is.effect || was.hertz() != is.hertz()) // hertz mean nothing as a volume
+                if (was.effect || is.effect || was.hertz() != is.hertz() || was.space() || is.space()) // hertz mean nothing as a volume
                     for (CurvePoint& p : c.points) p.y = is.start;
                 c.target = target;
             };

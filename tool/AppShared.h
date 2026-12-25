@@ -60,6 +60,9 @@ inline std::string utf8Of(const std::filesystem::path& p) {
 // Loudness over time, mirrored around the middle. played (0..1): the part before it is drawn in the accent color (App.cpp)
 void drawWave(ImDrawList& draw, ImVec2 min, ImVec2 max, const std::vector<float>& peaks, float step, float played = -1.0f);
 
+// 1 up to min, 0 at max: the runtime's own curve (App.cpp). d: the distance of the preview
+void attenuationPlot(Falloff falloff, float minDistance, float maxDistance, float d);
+
 // The dialogue lines playing and waiting as a section of the current panel; nothing when there are none (Transport.cpp)
 void drawLines(const std::vector<LineInfo>& lines);
 

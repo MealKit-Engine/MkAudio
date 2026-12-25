@@ -2,6 +2,7 @@
 #include "App.h"
 #include "AppShared.h"
 #include "Markers.h"
+#include "Space.h"
 #include "Strings.h"
 
 #include <mkkit/Controls.h>
@@ -78,6 +79,7 @@ void App::updateProblems() {
         if (!m_checkAsked) { // else it is out of date already
             m_problems = std::move(done.problems);
             m_checkedText = std::move(done.text);
+            m_surfaces = std::move(done.surfaces);
         }
     }
     if (m_project.empty() || !std::exchange(m_checkAsked, false)) return;
@@ -86,8 +88,9 @@ void App::updateProblems() {
     resolveClips(resolved, [this](const std::string& name) { return resolveClip(name); });
     CheckOptions options;
     options.audioFiles = m_clipFiles;
-    m_checkJob = std::async(std::launch::async, [text = writeEvents(m_file), file = std::move(resolved), options = std::move(options)] {
-        return CheckJob{text, checkEvents(file, options)};
+    m_checkJob = std::async(std::launch::async, [text = writeEvents(m_file), file = std::move(resolved), options = std::move(options), assets = pathOf(assetsDir())]() mutable {
+        options.surfaces = sceneSurfaces(assets);
+        return CheckJob{text, checkEvents(file, options), options.surfaces};
     });
 }
 
@@ -112,6 +115,8 @@ void App::goTo(const Problem& p) {
         m_shell.dock.show("Buses");
     } else if (p.kind == "snapshot") {
         m_shell.dock.show("Mix");
+    } else if (p.kind == "material" || p.issue == Issue::MaterialTwice || p.issue == Issue::MaterialUnknown) {
+        m_shell.dock.show("Materials");
     } else if (p.kind == "clip") {
         playClip(resolveClip(p.name), 0.0);
     }
@@ -329,6 +334,8 @@ void App::drawProfiler() {
         else if (at) ImGui::SetTooltip("%s", trf("%d mixed, %d virtual", rowOf(*at).mixed, rowOf(*at).silent).c_str());
     }
     ImGui::PopStyleVar();
+
+    drawProfilerSpace();
 
     const Json& live = m_liveJson;
     if (!m_profileGame || live["banks"].type == Json::Type::Array) { // an older game doesn't say
