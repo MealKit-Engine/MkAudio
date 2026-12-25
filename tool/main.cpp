@@ -267,6 +267,7 @@ int main(int argc, char** argv) {
         app.shell().commandLine(common.commands, common.palette ? common.palette->c_str() : nullptr);
         if (!common.select.empty()) app.select(common.select);
     };
+    hooks.event = [&](const SDL_Event& event) { app.onEvent(event); };
     hooks.requestQuit = [&] { app.requestQuit(); };
     hooks.done = [&] { return app.canQuit(); };
     hooks.frame = [&](double dt) { app.frame(dt); };

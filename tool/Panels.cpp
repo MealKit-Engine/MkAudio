@@ -182,7 +182,7 @@ void App::sampleProfile() {
         std::vector<VoiceInfo> voices;
         m_mixer.voices(voices);
         for (const VoiceInfo& v : voices)
-            if (!v.waiting) add(v.event[0] == '\x01' ? std::string(tr("clip alone")) : v.event, v.virtualVoice);
+            if (!v.waiting) add(v.event[0] == '\x01' ? std::string(tr("clip alone")) : v.event.substr(0, v.event.find(kCopyMark)), v.virtualVoice);
         std::vector<BusInfo> buses;
         m_mixer.buses(buses);
         if (!buses.empty()) s.peak = buses[0].peak;
@@ -278,7 +278,7 @@ void App::drawProfiler() {
     if (m_profileGame) {
         for (const LiveDrop& d : m_liveDrops.drops) addDrop(d.event, d.time, d.reason.c_str());
     } else {
-        for (const CullInfo& c : m_mixer.culls()) addDrop(c.event, c.time, c.reason); // the mixer's clock runs with m_time
+        for (const CullInfo& c : m_mixer.culls()) addDrop(c.event.substr(0, c.event.find(kCopyMark)), c.time, c.reason); // the mixer's clock runs with m_time
     }
     std::vector<std::string> rows;
     for (size_t i = 0; i < peaks.size(); ++i)

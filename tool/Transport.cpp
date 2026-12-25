@@ -40,7 +40,7 @@ void App::playEvent(double from) {
     // Plays of a short event overlap like in the game. A clip alone, a paused or an endless one makes room for the new one
     if (m_sound.active && (m_sound.kind == DeckKind::Clip || m_sound.paused || endless(m_sound.name))) m_mixer.stop(m_sound.handle);
     Handle sound;
-    withParams(e, [&](std::initializer_list<Param> params) { sound = m_mixer.play(e.name, {0, 0, m_distance}, params); });
+    withParams(e, [&](std::initializer_list<Param> params) { sound = m_mixer.play(e.name, m_place, params); });
     m_sound = {.kind = DeckKind::Event, .name = e.name, .handle = sound,
                .start = from, .at = from, .began = m_time, .active = true};
     m_soundFor = m_selected;
@@ -64,6 +64,7 @@ void App::playMusic(const std::string& name, double from) {
 }
 
 bool App::endless(const std::string& event) const {
+    if (m_trial && m_trial->name == event && m_trialSeam) return true;
     return std::any_of(m_file.events.begin(), m_file.events.end(),
                        [&](const EventDef& e) {
                            return e.name == event && (e.loop || e.repeatMin > 0.0f || e.repeatMax > 0.0f || std::any_of(e.nodes.begin(), e.nodes.end(), [](const NodeDef& n) { return n.loop; }));
@@ -133,7 +134,8 @@ bool App::stopToEnd() {
 
 // Everything that sounds. When nothing does, the decks go back to the beginning
 void App::stopAll() {
-    if (stopToEnd()) return;
+    if (m_boardFrom < 0.0 && stopToEnd()) return;
+    stopRows();
     const bool idle = !m_sound.active && !m_music.active && m_mixer.stats().realVoices + m_mixer.stats().virtualVoices == 0;
     m_mixer.stopAll();
     m_mixer.stopMusic(0.1f);
@@ -385,7 +387,10 @@ void App::drawPreview() {
         drawPreviewParams(*e);
         if (e->spatial) {
             form::label(tr("Distance"));
-            if (form::slider("##distance", &m_distance, 0.0f, std::max(100.0f, e->maxDistance), "%.1f m", ImGuiSliderFlags_Logarithmic) && event) m_mixer.setPosition(m_sound.handle, {0, 0, m_distance});
+            if (float distance = m_distance; form::slider("##distance", &distance, 0.0f, std::max(100.0f, e->maxDistance), "%.1f m", ImGuiSliderFlags_Logarithmic)) {
+                placeAt(distance);
+                if (event) m_mixer.setPosition(m_sound.handle, m_place);
+            }
             form::label(tr("Occlusion"));
             if (form::slider("##occlusion", &m_occlusion, 0.0f, 1.0f, "%.2f") && event) m_mixer.setOcclusion(m_sound.handle, m_occlusion);
         }
@@ -397,7 +402,7 @@ void App::drawPreview() {
     if (voices.size() > 1) {
         form::section(tr("Voices"));
         for (const VoiceInfo& v : voices) {
-            const std::string name = v.event[0] == '\x01' ? std::string(tr("clip alone")) : v.event; // the mixer's own event for playFile
+            const std::string name = v.event[0] == '\x01' ? std::string(tr("clip alone")) : v.event.substr(0, v.event.find(kCopyMark)); // the mixer's own event for playFile
             form::fitText((name + (v.paused || v.waiting ? tr(" (pause)") : v.virtualVoice ? tr(" (virtual)") : v.loop ? tr(" (loop)") : "") +
                            mkkit::format("  %.2f  %.1f m", static_cast<double>(v.audibility), static_cast<double>(v.distance))).c_str(),
                           ImGui::GetContentRegionAvail().x);

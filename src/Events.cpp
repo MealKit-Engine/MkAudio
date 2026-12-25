@@ -15,7 +15,7 @@ namespace mkaudio {
 namespace {
 
 // One event key: file name and EventDef field. Exact: a number of format 3, written so that it reads back the same
-enum class Kind : uint8_t { Float, Exact, Bool, UInt, String, Clips, ContainerKind, StealKind, Weights, FalloffKind };
+enum class Kind : uint8_t { Float, Exact, Bool, UInt, String, Clips, ContainerKind, StealKind, Weights, FalloffKind, Words, Color };
 struct Key {
     const char* name;
     Kind kind;
@@ -23,6 +23,7 @@ struct Key {
     bool EventDef::*b = nullptr;
     uint32_t EventDef::*u = nullptr;
     std::string EventDef::*s = nullptr;
+    bool own = false; // of this event alone: a preset doesn't hand it on
 };
 
 // Write order = the order of this table
@@ -75,7 +76,12 @@ const Key kKeys[] = {
     {"scatterHeight", Kind::Exact, &EventDef::scatterHeight},
     {"length", Kind::Exact, &EventDef::length},
     {"loopStart", Kind::Exact, &EventDef::loopStart},
+    {"folder", Kind::String, nullptr, nullptr, nullptr, &EventDef::folder, true},
+    {"tag", Kind::Words, nullptr, nullptr, nullptr, nullptr, true},
+    {"color", Kind::Color, nullptr, nullptr, nullptr, nullptr, true},
 };
+
+const EventDef kDefaults;
 
 const Key* findKey(std::string_view name) {
     static const std::unordered_map<std::string_view, const Key*> keys = [] {
@@ -85,6 +91,12 @@ const Key* findKey(std::string_view name) {
     }();
     const auto at = keys.find(name);
     return at == keys.end() ? nullptr : at->second;
+}
+
+bool parseColor(const std::string& text, uint32_t& out) { // RRGGBB
+    if (text.size() != 6 || text.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) return false;
+    out = static_cast<uint32_t>(std::strtoul(text.c_str(), nullptr, 16));
+    return true;
 }
 
 // Reads one key. false if the value is bad
@@ -110,6 +122,8 @@ bool setKey(EventDef& e, const Key& k, const std::string& value) {
         else if (value == "squared") e.falloff = Falloff::Squared;
         else return false;
         return true;
+    case Kind::Words: e.tags = splitWords(value); return true;
+    case Kind::Color: e.hasColor = parseColor(value, e.color); return e.hasColor;
     }
     return false;
 }
@@ -126,8 +140,30 @@ bool sameKey(const EventDef& a, const EventDef& b, const Key& k) {
     case Kind::StealKind: return a.steal == b.steal;
     case Kind::Weights: return a.weights == b.weights;
     case Kind::FalloffKind: return a.falloff == b.falloff;
+    case Kind::Words: return a.tags == b.tags;
+    case Kind::Color: return a.hasColor == b.hasColor && (!a.hasColor || a.color == b.color);
     }
     return true;
+}
+
+void copyKey(const EventDef& from, EventDef& to, const Key& k) {
+    switch (k.kind) {
+    case Kind::Float:
+    case Kind::Exact: to.*k.f = from.*k.f; break;
+    case Kind::Bool: to.*k.b = from.*k.b; break;
+    case Kind::UInt: to.*k.u = from.*k.u; break;
+    case Kind::String: to.*k.s = from.*k.s; break;
+    case Kind::Clips: to.clips = from.clips; break;
+    case Kind::ContainerKind: to.container = from.container; break;
+    case Kind::StealKind: to.steal = from.steal; break;
+    case Kind::Weights: to.weights = from.weights; break;
+    case Kind::FalloffKind: to.falloff = from.falloff; break;
+    case Kind::Words: to.tags = from.tags; break;
+    case Kind::Color:
+        to.color = from.color;
+        to.hasColor = from.hasColor;
+        break;
+    }
 }
 
 // exact: numbers that read back the same
@@ -148,18 +184,28 @@ std::string keyText(const EventDef& e, const Key& k, bool exact = false) {
         return value;
     }
     case Kind::FalloffKind: return falloffName(e.falloff);
+    case Kind::Words: {
+        std::string value;
+        for (const std::string& tag : e.tags) value += (value.empty() || tag.empty() ? "" : " ") + tag;
+        return value;
+    }
+    case Kind::Color: {
+        char text[8];
+        std::snprintf(text, sizeof(text), "%06x", static_cast<unsigned>(e.color & 0xFFFFFFu));
+        return text;
+    }
     }
     return {};
 }
 
 // A "key value" line if different from the default, or from the preset
 void writeKey(std::string& out, const EventDef& e, const Key& k, const EventDef* base) {
-    static const EventDef defaults;
-    if (sameKey(e, base ? *base : defaults, k)) return;
+    if (k.own) base = nullptr;
+    if (sameKey(e, base ? *base : kDefaults, k)) return;
     // The range may come from a declared parameter of the preset, which is exact
     const bool exact = !e.base.empty() && (k.f == &EventDef::paramMin || k.f == &EventDef::paramMax);
     const std::string value = keyText(e, k, exact);
-    if (base ? value == keyText(*base, k, exact) : value.empty() && (k.kind == Kind::Clips || k.kind == Kind::Weights)) return;
+    if (base ? value == keyText(*base, k, exact) : value.empty() && (k.kind == Kind::Clips || k.kind == Kind::Weights || k.kind == Kind::Words)) return;
     out += k.name;
     if (!base || !value.empty()) out += " " + value; // from a preset, the key alone empties it
     out += "\n";
@@ -171,6 +217,13 @@ const ParamDef* declaredParam(const EventDef& e) {
         for (const ParamDef& p : e.params)
             if (p.name == e.param) return &p;
     return nullptr;
+}
+
+void takeRange(EventDef& e) {
+    if (const ParamDef* p = declaredParam(e)) {
+        e.paramMin = p->min;
+        e.paramMax = p->max;
+    }
 }
 
 // Everything between two block headers
@@ -190,21 +243,21 @@ void readEvent(EventDef& e, const EventDef* base, const std::vector<EventLine>& 
     e = base ? *base : EventDef{};
     e.name = std::move(name);
     e.base = std::move(from);
+    if (base)
+        for (const Key& k : kKeys)
+            if (k.own) copyKey(kDefaults, e, k);
     ItemReader items(e, lines, note);
     for (const EventLine& l : lines) {
         if (const Key* k = findKey(l.key)) {
             const std::string value(l.value);
-            if (!setKey(e, *k, value)) note(l.number, true, "bad value for " + std::string(l.key) + ": '" + value + "'");
+            if (!setKey(e, *k, value)) note(l.number, k->kind != Kind::Color, "bad value for " + std::string(l.key) + ": '" + value + "'");
         } else if (l.key == "base") { // read before (baseIn)
             if (!l.value.empty() && !validName(l.value)) note(l.number, true, "bad value for base: '" + std::string(l.value) + "'");
         } else if (!items.read(l)) {
             note(l.number, false, "unknown key '" + std::string(l.key) + "' ignored");
         }
     }
-    if (const ParamDef* p = declaredParam(e)) {
-        e.paramMin = p->min;
-        e.paramMax = p->max;
-    }
+    takeRange(e);
 }
 
 // The preset the lines of a block ask for: the last good "base" line, null without one
@@ -463,12 +516,11 @@ bool parseEvents(std::string_view text, EventFile& out, std::vector<ParseMessage
 
 uint32_t eventsFormatOf(const EventFile& file) {
     if (!file.presets.empty()) return 3;
-    static const EventDef defaults;
     const Key* const added = findKey("chance"); // the first key of format 3
     for (const EventDef& e : file.events) {
         if (!e.base.empty() || hasItems(e) || e.container == Container::Shuffle || e.container == Container::Layer) return 3;
         for (const Key* k = added; k != std::end(kKeys); ++k)
-            if (!sameKey(e, defaults, *k)) return 3;
+            if (!sameKey(e, kDefaults, *k)) return 3;
     }
     return 2;
 }
@@ -652,6 +704,29 @@ bool setBase(const EventFile& file, EventDef& event, std::string_view base, std:
         if (lost) lost->push_back(event.name + ": " + text);
     });
     return true;
+}
+
+void applyChange(const EventFile& file, const EventDef& before, const EventDef& after, EventDef& target, std::vector<std::string>* lost) {
+    if (before.base != after.base && !setBase(file, target, after.base, lost)) target.base = after.base; // not there: no preset, as in a file
+    const auto baseOf = [&](const EventDef& e) { return e.base.empty() ? nullptr : findPreset(file, e.base); };
+    const EventDef *const beforeBase = baseOf(before), *const afterBase = baseOf(after), *const targetBase = baseOf(target);
+    const auto lose = [&](const std::string& text) {
+        if (lost) lost->push_back(target.name + ": " + text);
+    };
+    const auto from = [](const EventDef* base, const Key& k) -> const EventDef& { return base && !k.own ? *base : kDefaults; };
+    const bool declared = declaredParam(after) != nullptr, sameClips = sameKey(target, before, *findKey("clips"));
+    for (const Key& k : kKeys) {
+        if (declared && (k.f == &EventDef::paramMin || k.f == &EventDef::paramMax)) continue; // comes with the declaration
+        const bool own = !sameKey(after, from(afterBase, k), k);
+        if (sameKey(before, after, k) || (!own && sameKey(before, from(beforeBase, k), k))) continue; // or another preset did it
+        if ((k.kind == Kind::Clips || k.kind == Kind::Weights) && !sameClips) {
+            lose(std::string("'") + k.name + "' left out: this event has other clips");
+            continue;
+        }
+        copyKey(own ? after : from(targetBase, k), target, k);
+    }
+    applyItems(before, beforeBase, after, afterBase, target, targetBase, lose);
+    takeRange(target);
 }
 
 } // namespace mkaudio

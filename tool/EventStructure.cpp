@@ -422,11 +422,14 @@ void App::drawPart(EventDef& e, const std::string& key, int depth) {
         ImGui::SameLine();
         if (iconButton(kIconRemove, tr("Remove"))) m_partOp = [this, key](EventDef& event) { removeParts(event, {key}); };
     }
-    if (open) drawPartSettings(e, key, !weightHere);
+    if (open && !isClip) drawPartSettings(e, key, !weightHere);
 
-    // ---- Below it
+    // ---- Below it: the waveform of a clip, and then its settings, so both are in sight
     if (isClip) {
-        clipWave(clip, depth ? 24.0f : 36.0f, partNow(e, n ? n->id : holder, clip));
+        const PartInfo* now = partNow(e, n ? n->id : holder, clip);
+        if (m_partPicks.size() == 1 && partPicked(key)) drawClipEditor(e, key, clip, now);
+        else clipWave(clip, depth ? 24.0f : 36.0f, now);
+        if (open) drawPartSettings(e, key, !weightHere);
     } else if (!closed) {
         const std::string id = n->id;
         for (size_t i = 0; i < plainCount(e, id); ++i) drawPart(e, plainKey(id, i), depth + 1);
@@ -535,9 +538,7 @@ void App::drawDriver(EventDef& e, NodeDef* group) {
     };
 }
 
-// Works on a copy: the first setting of a plain clip makes it a part
-// weight: with its weight, where the row has no room for it
-void App::drawPartSettings(EventDef& e, const std::string& key, bool weight) {
+NodeDef App::partCopy(EventDef& e, const std::string& key) const {
     const PartKey k = parseKey(key);
     const std::string holder = holderOf(e, key);
     NodeDef n;
@@ -550,6 +551,48 @@ void App::drawPartSettings(EventDef& e, const std::string& key, bool weight) {
     } else {
         n = *findNode(e, k.id);
     }
+    return n;
+}
+
+void App::setPart(const std::string& key, const NodeDef& before, const NodeDef& n) {
+    if (m_partOp || (n.clip.name == before.clip.name && n.id == before.id && !differs(&EventDef::nodes, {n}, {before}))) return;
+    m_partOp = [this, key, n, before](EventDef& event) {
+        const PartKey at = parseKey(key);
+        if (at.id.empty()) { // what a plain list can hold stays there
+            NodeDef plain = n;
+            plain.weight = before.weight;
+            plain.clip = before.clip;
+            if (plain.id == before.id && !differs(&EventDef::nodes, {plain}, {before})) {
+                (*plainClips(event, at.holder))[at.index] = n.clip;
+                std::vector<float>& weights = plainWeights(event, at.holder);
+                if (n.weight != before.weight) {
+                    weights.resize(plainCount(event, at.holder), 1.0f);
+                    weights[at.index] = n.weight;
+                }
+                return;
+            }
+        }
+        std::string id = nodeOf(event, key, heldParts());
+        if (n.id != before.id) {
+            renamePart(event, id, n.id);
+            for (std::string* held : heldParts())
+                if (*held == id) *held = n.id;
+            id = n.id;
+        }
+        NodeDef& node = *findNode(event, id);
+        const std::string in = node.in;
+        node = n;
+        node.id = id;
+        node.in = in;
+    };
+}
+
+// Works on a copy: the first setting of a plain clip makes it a part
+// weight: with its weight, where the row has no room for it
+void App::drawPartSettings(EventDef& e, const std::string& key, bool weight) {
+    const PartKey k = parseKey(key);
+    const std::string holder = holderOf(e, key);
+    NodeDef n = partCopy(e, key);
     const NodeDef before = n;
     const NodeDef* base = m_base && !k.id.empty() ? findNode(*m_base, k.id) : nullptr;
     if (base && base->kind != n.kind) base = nullptr;
@@ -661,40 +704,19 @@ void App::drawPartSettings(EventDef& e, const std::string& key, bool weight) {
             settingIn(n, base, tr("Fades"), tr("At the start and the end of the clip, in seconds of the file"), &NodeDef::fadeIn, &NodeDef::fadeOut));
         settingIn(n, base, tr("Loop"), nullptr, &NodeDef::loop);
         if (iconButton(kIconLoop, tr("Loop"), false, tr("This clip goes round until the sound ends"), n.loop)) n.loop = !n.loop;
+        if (n.loop) {
+            const float end = n.to > 0.0f ? n.to : length, oldLoopTo = n.loopTo;
+            float loopTo = n.loopTo > 0.0f ? n.loopTo : end;
+            two("##loopFrom", n.loopFrom, end, "%.3f s", tr("The loop goes back to here"), "##loopTo", loopTo, end, n.loopTo > 0.0f ? "%.3f s" : tr("the end"),
+                tr("The loop goes back from here. All the way up: the end"),
+                settingIn(n, base, tr("Loop from, to"), tr("What is before the first time plays once. Seconds of the file"), &NodeDef::loopFrom, &NodeDef::loopTo));
+            if (n.loopTo == oldLoopTo) n.loopTo = loopTo >= end ? 0.0f : std::max(loopTo, n.loopFrom + 0.005f);
+        }
     }
     ImGui::Unindent(indent);
     ImGui::Dummy(ImVec2(0.0f, 4.0f * form::dpi()));
     ImGui::PopID();
-    if (m_partOp || (n.clip.name == before.clip.name && n.id == before.id && !differs(&EventDef::nodes, {n}, {before}))) return;
-    m_partOp = [this, key, n, before](EventDef& event) {
-        const PartKey at = parseKey(key);
-        if (at.id.empty()) { // what a plain list can hold stays there
-            NodeDef plain = n;
-            plain.weight = before.weight;
-            plain.clip = before.clip;
-            if (plain.id == before.id && !differs(&EventDef::nodes, {plain}, {before})) {
-                (*plainClips(event, at.holder))[at.index] = n.clip;
-                std::vector<float>& weights = plainWeights(event, at.holder);
-                if (n.weight != before.weight) {
-                    weights.resize(plainCount(event, at.holder), 1.0f);
-                    weights[at.index] = n.weight;
-                }
-                return;
-            }
-        }
-        std::string id = nodeOf(event, key, heldParts());
-        if (n.id != before.id) {
-            renamePart(event, id, n.id);
-            for (std::string* held : heldParts())
-                if (*held == id) *held = n.id;
-            id = n.id;
-        }
-        NodeDef& node = *findNode(event, id);
-        const std::string in = node.in;
-        node = n;
-        node.id = id;
-        node.in = in;
-    };
+    setPart(key, before, n);
 }
 
 } // namespace mkaudio::tool

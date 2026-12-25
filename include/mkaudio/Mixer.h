@@ -85,6 +85,11 @@ struct EventDef {
     // Each clip plays at a random place this far from the emitter (meters, ± height)
     float scatterMin = 0.0f, scatterMax = 0.0f, scatterHeight = 0.0f;
     float length = 0.0f, loopStart = 0.0f; // of a timeline, seconds (length 0 = the end of the last part)
+    // For the tool's list. The mixer doesn't read them, and a preset doesn't hand them on
+    std::string folder;            // "weapons/guns"
+    std::vector<std::string> tags; // words to filter by
+    uint32_t color = 0;            // RRGGBB
+    bool hasColor = false;
 };
 
 // Volume (0..1) at a distance
@@ -215,6 +220,10 @@ struct Desc {
     // Reads a whole clip file (path from resolveClips) into out; false if missing. Absent = clips are opened from disk.
     // Set when clips live in a pack file (MealKit pack files): streamed music is read whole too
     std::function<bool(const std::string& path, std::vector<uint8_t>& out)> readFile;
+    // Streams (music, events with `stream`) read their whole file into memory and play from there; sounds of one file share it (Stats::streamBytes).
+    // For tools and development builds: miniaudio crashes when a file it streams from the disk is written over in place, as audio editors do.
+    // The sound is the same. Off, streams read the disk bit by bit; with readFile they are in memory anyway
+    bool streamFromMemory = false;
     // Largest sound or music file that is opened, in bytes (0 = no limit). A bigger file is refused with a log warning: the file
     // is decoded by stb_vorbis/dr_libs, and an oversized or crafted one must not take all memory. Sound effects are decoded whole
     uint64_t maxFileBytes = 256ull << 20;
@@ -296,12 +305,19 @@ struct Subtitle {
     std::string key;
     float secondsLeft = 0.0f;
 };
+// What a tool silences while listening; it isn't part of the event file. Names of events and buses, a bus with all that is in it. Mute wins over solo,
+// and with any solo everything else is silent. Silenced sounds go on without being heard, so they come back where they would be
+struct Audition {
+    std::vector<std::string> muteEvents, soloEvents, muteBuses, soloBuses;
+    bool empty() const { return muteEvents.empty() && soloEvents.empty() && muteBuses.empty() && soloBuses.empty(); }
+};
 struct Stats {
     uint32_t realVoices = 0;
     uint32_t virtualVoices = 0;
     uint32_t playsThisFrame = 0;
     uint32_t culledThisFrame = 0;
     uint64_t clipBytes = 0; // decoded clips in memory
+    uint64_t streamBytes = 0; // files that streams play from memory (Desc::streamFromMemory, Desc::readFile), as they are on the disk
     double updateMs = 0.0;
 };
 
@@ -367,6 +383,12 @@ public:
     // from a point of the file (seconds), once or around until stop().
     // The hidden event it uses is not in eventNames() and survives setEvents(). The file is decoded into memory on first use
     Handle playFile(const std::string& file, float volume = 1.0f, double from = 0.0, bool loop = false);
+    // Reads a clip again after its file changed (path as in ClipRef::file). Sounds that use it go on at their place with the new one (within about 10 ms;
+    // a stream is silent for one update), music too, without a gap. One of playFile stops.
+    // true also for a file nothing uses: it can be read. false: it can't be (a program may still be writing it: try again later) and the old one stays.
+    // A WAV or OGG that ends too early counts as still being written, an OGG until its last page says so. Files that may change while they are streamed
+    // need Desc::streamFromMemory
+    bool reloadClip(const std::string& file);
     // Waveform of a clip file for drawing: the largest absolute sample (mixed to mono, 0..1) in each of bins equal parts, and the length in seconds.
     // Reads through Desc::readFile when set. false if the file can't be read
     bool peaks(const std::string& file, uint32_t bins, std::vector<float>& out, double& seconds) const;
@@ -395,6 +417,11 @@ public:
     void setLoudnessMeter(bool on);
     void resetLoudness();
     LoudnessInfo loudness() const; // a new value every 100 ms
+    // The spectrum of a bus's output. One bus at a time; an empty or unknown name turns it off, and then nothing runs
+    void setSpectrum(std::string_view bus);
+    // dBFS of `bands` bands, evenly spaced in octaves from 20 Hz to 20 kHz: the loudest tone in each. false until enough was heard
+    bool spectrum(uint32_t bands, std::vector<float>& db) const;
+    void setAudition(const Audition& audition); // empty = everything sounds, as after init() and shutdown()
     void setBusVolume(std::string_view bus, float volume);
     float busVolume(std::string_view bus) const;
     void setMuted(bool muted);

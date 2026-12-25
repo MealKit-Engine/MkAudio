@@ -39,6 +39,11 @@ inline constexpr const char* kIconConnect = "\xEE\xA6\x99";   // plug_connected 
 inline constexpr const char* kIconProblems = "\xEF\xA1\xA9";  // warning Problems
 inline constexpr const char* kIconProfiler = "\xEE\xB6\x83";  // timeline Profiler
 inline constexpr const char* kIconTimeline = "\xEE\xB6\x83";  // timeline Timeline
+inline constexpr const char* kIconBoard = "\xEE\x85\x96";     // board Soundboard
+inline constexpr const char* kIconTopView = "\xEF\x9E\x81";   // target Top view
+inline constexpr const char* kIconFolderAdd = "\xEF\x90\x98"; // folder New folder
+inline constexpr const char* kIconHistory = "\xEF\x91\xBE";   // history versions of an event
+inline constexpr const char* kIconCompare = "\xEE\xAD\xA0";   // split_vertical compare two versions
 // Parts of an event
 inline constexpr const char* kIconOptions = "\xEF\x96\x87"; // options the settings of a row
 inline constexpr const char* kIconFit = "\xEE\xBA\x8C";     // zoom_fit all of the timeline
@@ -88,6 +93,12 @@ const T* named(const std::vector<T>* items, const std::string& name) {
 // it changed. dragged: a value the mouse just changed gets a short number, a typed one stays
 bool idField(std::string& id, const std::function<bool(const std::string&)>& free, std::string& error);
 void dragged(float& v, float range);
+
+inline constexpr const char* kStandardBuses[] = {"master", "music", "sfx", "ui", "voice"}; // the runtime creates them from the start
+inline bool knownBus(const EventFile& f, const std::string& name) {
+    return std::any_of(std::begin(kStandardBuses), std::end(kStandardBuses), [&](const char* b) { return name == b; }) ||
+           std::any_of(f.buses.begin(), f.buses.end(), [&](const BusDef& b) { return b.name == name; });
+}
 
 // The buses to choose from, with `master` also that one (App.cpp)
 bool busCombo(const char* label, std::string& bus, const EventFile& file, bool allowNone, bool master = false);

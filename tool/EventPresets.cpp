@@ -114,7 +114,11 @@ bool App::backMenu(const char* id, bool own, bool anyButton) {
     return back;
 }
 
-float App::settingLabel(const char* name, const char* tooltip, bool own, bool& back) {
+float App::settingLabel(const char* name, const char* tooltip, bool own, bool& back, const std::string& mixed) {
+    if (!mixed.empty()) {
+        const std::string both = std::string(name) + " " + tr("(mixed)"), tip = mixed + (tooltip ? "\n\n" + std::string(tooltip) : std::string());
+        return settingLabel(both.c_str(), tip.c_str(), own, back);
+    }
     if (!own) return form::label(name, tooltip);
     const std::string about = (tooltip ? std::string(tooltip) + "\n" : std::string()) + trf("Not as in the preset %s. A click here can take it back.", m_base->name.c_str());
     float width = 0.0f;
@@ -135,6 +139,7 @@ bool App::presetShown() const { return m_presetSelected >= 0 && m_presetSelected
 
 void App::selectEvent(int index) {
     m_selected = index;
+    m_also.clear();
     m_presetSelected = -1;
 }
 
@@ -288,7 +293,7 @@ void App::drawPresetRow(EventDef& e, bool preset) {
             if (ImGui::Selectable((p.name + "##preset").c_str(), e.base == p.name)) pick = p.name;
         }
         if (!preset || m_base) ImGui::Separator();
-        if (!preset && ImGui::Selectable(tr("Make a preset from this event"))) m_after = [this] { makePreset(); };
+        if (!preset && m_others.empty() && ImGui::Selectable(tr("Make a preset from this event"))) m_after = [this] { makePreset(); };
         if (m_base && ImGui::Selectable((trf("Show the preset %s", e.base.c_str()) + "##show").c_str()))
             m_after = [this, index = static_cast<int>(m_base - m_file.presets.data())] { selectPreset(index); };
         ImGui::EndCombo();

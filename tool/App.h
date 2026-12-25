@@ -1,6 +1,10 @@
 #pragma once
 
 #include "LiveDrops.h"
+#include "LivePreview.h"
+#include "Soundboard.h"
+#include "ToolState.h"
+#include "WaveEditor.h"
 
 #include "mkaudio/Check.h"
 #include "mkaudio/Events.h"
@@ -12,24 +16,29 @@
 #include <mkkit/Projects.h>
 #include <mkkit/Shell.h>
 #include <mkkit/Status.h>
+#include <mkkit/Strings.h>
 #include <mkkit/UndoStack.h>
 
 #include <mkcontract/Client.h>
 #include <mkcontract/Json.h>
 
+#include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <deque>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <future>
 #include <map>
 #include <mutex>
-#include <optional>
 #include <string>
 #include <vector>
 
 // MkAudio: authoring tool for sound designers. Edits the project's assets/sounds.events (read by the game as is),
 // previews with the runtime (mkaudio::Mixer), and plays in a running game/editor and watches state over the live connection.
+union SDL_Event;
+
 namespace mkaudio::tool {
 
 // Live connection (MealKit tool contract, MealKit-Contract mkcontract_client)
@@ -41,6 +50,14 @@ using mkcontract::live::request;
 using mkcontract::live::urlEncode;
 inline constexpr uint32_t kLiveProtocol = mkcontract::live::kProtocol; // protocol in mealkit-tool.txt
 
+// A value as text, for the tooltip of one that isn't the same in all selected events; empty where that would be too much
+inline std::string valueText(float v) { return mkkit::format("%.4g", static_cast<double>(v)); }
+std::string valueText(bool v); // EventList.cpp
+inline std::string valueText(uint32_t v) { return std::to_string(v); }
+inline std::string valueText(const std::string& v) { return v.empty() ? "-" : v; }
+template <class T>
+std::string valueText(const T&) { return {}; }
+
 class App {
 public:
     bool init(const std::string& projectDir, const std::string& userDir); // project picker screen if empty
@@ -48,6 +65,7 @@ public:
     void shutdown();
     // Every frame (between ImGui NewFrame and Render). When the window is about to close, requestQuit(); canQuit() if nothing is edited or the user decides
     void frame(double dt);
+    void onEvent(const SDL_Event& event); // files dropped on the window
     void requestQuit() { m_quitAsked = true; }
     bool canQuit() const { return m_quitConfirmed; }
     std::string title() const;
@@ -78,6 +96,7 @@ private:
     void importTable();
     void checkExternalChange();
     void applyToMixer();
+    std::string heardText(); // the events as the preview plays them: not saved, and with the version that is being compared
     void snapshot(); // undo record
     void undo(bool redo);
 
@@ -95,6 +114,99 @@ private:
     bool eventSelected() const;
     mkkit::Shell m_shell;
     bool m_eventsFocused = false; // Delete removes the selected event only from the list
+    std::optional<std::vector<std::string>> kept(const char* file); // of this project (UserStore.h)
+    void keep(const char* file, const std::vector<std::string>& lines);
+    std::vector<std::string> m_unkept; // files there that can't be read: not written then
+    bool m_keepSaid = false;           // once in a run
+    std::string m_userDir;        // of this tool (prefDir); empty in a --frames run: nothing is kept
+    // Events panel (EventList.cpp): folders, tags and colors, several events at once, mute and solo
+    struct Folder;
+    static constexpr const char* kEventPayload = "audio-events"; // names, one per line
+    bool eventPicked(int index) const;
+    std::vector<int> pickedEvents() const; // all that are selected, in the order of the file
+    void clickEvent(int index, bool add, bool range);
+    void selectAllEvents();
+    void eventRenamed(const std::string& from, const std::string& to); // in the editor
+    void followRename(const std::string& from, const std::string& to); // what names an event, also when undo renames it
+    struct Shown { // what is selected, by name, before the file is read again
+        std::string event, music, preset;
+        size_t presets = 0; // how many there were
+    };
+    Shown shownNow() const;
+    void showAgain(const Shown& was);
+    bool matchesFilter(const EventDef& e) const;
+    void drawEventMenu();
+    void drawEventRow(int index);
+    void drawFolder(const Folder& folder, bool open);
+    void drawFolderPopup();
+    void dropOnFolder(const std::string& folder);
+    void askFolder(bool rename, const std::string& path);
+    void moveToFolder(const std::vector<std::string>& events, const std::string& folder);
+    void renameFolder(const std::string& from, const std::string& to);
+    void foldFolder(const std::string& path, bool closed);
+    void readFolds();
+    void playPicked();
+    std::vector<std::string> eventBuses() const; // those an event can play on
+    std::vector<std::string> m_also;    // selected beside m_selected, the primary one that is shown
+    std::string m_anchor;               // where Shift selects from
+    std::vector<int> m_listOrder;       // the events as the list shows them
+    std::vector<std::string> m_closedFolders, m_newFolders; // m_newFolders: without an event yet
+    int m_hoveredRow = -1;              // of the list, for dropped files
+    std::optional<std::string> m_hoveredFolder;
+    bool m_listHovered = false;
+    bool m_folderAsked = false, m_folderRename = false, m_folderTake = false; // take: the selected events go into the new one
+    std::string m_folderFrom;
+    char m_folderName[128] = {}, m_newTag[64] = {};
+    struct ManyEdit { // one drag or click on several events: how they were before it
+        EventDef before;
+        std::vector<EventDef> others;
+        std::vector<std::string> lost; // events that had no place for a part of it
+    };
+    std::optional<ManyEdit> m_manyEdit;
+    std::vector<const EventDef*> m_others; // while the editor draws the primary one
+    void editMany(const std::function<void(EventDef&)>& draw);
+    void settleMany();
+    std::string mixedTip(const std::vector<std::pair<std::string, std::string>>& values) const;
+    template <class... T>
+    std::string mixed(const EventDef& e, T EventDef::*... field) const { // empty: the same in all of them
+        if (std::none_of(m_others.begin(), m_others.end(), [&](const EventDef* o) { return ((e.*field != o->*field) || ...); })) return {};
+        std::vector<std::pair<std::string, std::string>> values;
+        const auto add = [&](const EventDef& o) {
+            std::string text;
+            ((text += (text.empty() ? "" : ", ") + valueText(o.*field)), ...);
+            values.emplace_back(o.name, std::move(text));
+        };
+        add(e);
+        for (const EventDef* o : m_others) add(*o);
+        return mixedTip(values);
+    }
+    // Mute and solo: what is heard here and in a previewing game, never in the file
+    Audition m_audition, m_heard; // m_heard: what the mixer has
+    Audition auditionNow() const;
+    std::string m_heardRows;
+    void applyAudition();
+    void auditionPicked(bool solo);
+    void auditionLetters(const std::string& name, std::vector<std::string>& mute, std::vector<std::string>& solo);
+    // Versions of an event (Versions.cpp): A against B, and what each one was in this run
+    struct Compare {
+        std::string event;
+        EventDef a;
+        bool showA = false;
+    };
+    std::optional<Compare> m_compare;
+    std::optional<EventDef> m_trial; // played in place of the event with its name: a version from the list while it is open, or a clip's loop
+    bool m_trialSeam = false;        // the latter: as long as it plays
+    Versions m_versions;
+    std::vector<EventDef> m_lastEvents, m_savedEvents; // at m_lastSnapshot, and as they are on disk
+    void keepVersions(const std::string& before, const std::string& after);
+    void startCompare();
+    void switchCompare();
+    void endCompare(bool keepA);
+    bool comparing(const EventDef& e) const { return m_compare && m_compare->event == e.name; }
+    bool showsA() const; // of the selected event: the panels are read only
+    void drawVersionButtons(const EventDef& e);
+    void drawCompareBar();
+    void drawVersions();
 
     // Screen
     void drawMenu();
@@ -141,6 +253,50 @@ private:
     void pickPart(const std::string& key, bool add);
     void checkParts(const EventDef& e);
     void runPartOp(EventDef& e);
+    // A part to change: a copy, and what puts it back. The first setting of a plain clip makes it a part
+    NodeDef partCopy(EventDef& e, const std::string& key) const;
+    void setPart(const std::string& key, const NodeDef& before, const NodeDef& after);
+    // Clip files (ClipFiles.cpp): the waveform editor, dropped files, clips that another program renders over
+    void drawClipEditor(EventDef& e, const std::string& key, const std::string& clip, const PartInfo* now);
+    void drawMusicEditor(MusicDef& d, bool onDeck);
+    void playSeam(const EventDef& e, const NodeDef& n, double end);
+    const FineWave* fineWave(const std::string& path);
+    void updateFines();
+    WaveView& waveView(const std::string& path);
+    struct Fine {
+        FineWave wave;
+        double used = 0.0;
+    };
+    std::vector<Fine> m_fines;
+    std::map<std::string, WaveView> m_waveViews;
+    enum class DropPlace : uint8_t { List, Event, Music };
+    struct Drop {
+        std::vector<std::string> files;
+        uintmax_t bytes = 0;
+        DropPlace place = DropPlace::List;
+        std::string folder, bus; // of the row it fell on
+    };
+    DropPlace dropPlace() const;
+    void updateDrops();
+    void takeDrop(const Drop& drop);
+    void drawDropDialog();
+    std::vector<std::string> m_dropping, m_dropped;
+    int m_dropFrames = 0;
+    std::optional<Drop> m_dropAsked;
+    struct ClipState {
+        std::filesystem::file_time_type time{};
+        uintmax_t size = 0;
+        bool there = false;
+        double since = -1.0, first = 0.0; // of a change that isn't read yet: its last sign, its first one
+    };
+    void watchClips();
+    std::vector<std::string> m_watched;
+    std::map<std::string, ClipState> m_clipStates;
+    size_t m_watchAt = 0;
+    bool reread(const std::string& path); // true: all of the file could be read, and what plays it has the new one
+    std::unique_ptr<Mixer> m_clipReader;  // does that where there is no audio device
+    std::map<std::string, mkkit::Notices> m_unreadable; // by clip, until it reads again
+    double m_watchNext = 0.0;
     const PartInfo* partNow(const EventDef& e, const std::string& node, const std::string& clip) const;
     bool partPlays(const EventDef& e, const std::string& id) const;
     std::vector<std::string> m_partPicks; // selected, here and in the timeline
@@ -223,12 +379,13 @@ private:
         return m_base && ((e.*field != m_base->*field) || ...);
     }
     bool backMenu(const char* id, bool own, bool anyButton = false);
-    float settingLabel(const char* name, const char* tooltip, bool own, bool& back);
+    // mixed: what several selected events have instead; empty: all have this value
+    float settingLabel(const char* name, const char* tooltip, bool own, bool& back, const std::string& mixed = {});
     // form::label() of the row that sets these fields
     template <class... T>
     float setting(EventDef& e, const char* name, const char* tooltip, T EventDef::*... field) {
         bool back = false;
-        const float width = settingLabel(name, tooltip, own(e, field...), back);
+        const float width = settingLabel(name, tooltip, own(e, field...), back, mixed(e, field...));
         if (back) ((e.*field = m_base->*field), ...);
         return width;
     }
@@ -252,6 +409,10 @@ private:
     void drawMix();
     void drawPreview();
     void drawLoudness();
+    void drawSpectrum(); // Spectrum.cpp
+    bool m_spectrumShown = false; // this frame
+    std::string m_spectrumBus = "master", m_spectrumOf; // m_spectrumOf: what the mixer measures now, empty: nothing
+    std::vector<float> m_spectrum, m_spectrumPeaks; // dB of each band
     void drawProfiler();
     void drawProblems();
     void drawLive();
@@ -259,10 +420,47 @@ private:
     void drawStatusBar();
     void layoutDocks(unsigned dockspace);
 
+    // Soundboard.cpp, and TopView.cpp: where the listener and the sounds are
+    static constexpr char kCopyMark = '\x02'; // in the name of a copy of an event only the preview has
+    Board* board(); // null: there is none
+    void loadBoards();
+    void keepBoards();
+    std::string rowEvent(size_t row) const;
+    void addRowEvents(std::vector<EventDef>& events) const;
+    std::string rowKey() const;
+    void playRow(size_t row);
+    void playBoard();
+    void stopRows();
+    void updateBoard();
+    void addRows(const std::vector<std::string>& events);
+    void drawSoundboard();
+    std::vector<Board> m_boards;
+    std::vector<std::string> m_savedBoards;
+    int m_board = -1, m_boardRow = -1;
+    double m_boardFrom = -1.0; // m_time of "Play all"
+    bool m_boardInGame = false;
+    char m_boardName[64] = {};
+    void placeAt(float distance);
+    void updatePlaces();
+    void drawTopView();
+    Vec3 m_listener{}, m_place{0.0f, 0.0f, 3.0f}; // m_place: of the sound on the deck
+    float m_facing = 0.0f;                        // of the listener, radians from +z to +x
+    ImVec2 m_topAt{0.0f, 0.0f};                   // in the middle of the view
+    float m_topScale = 0.0f;                      // pixels of a meter, 0: all of it fits
+    int m_topPick = -1, m_topDrag = -4;
+
     // Live connection
     void refreshLive(bool force);
-    void playInGame(); // the selected event; saves first, since the game hears the saved file
-    void reloadInGames();
+    void playInGame(bool saves); // the selected event. saves: the button said that it saves first where the game can't have the edits without
+    PlayNeeds playNeedsNow() const;
+    void reloadInGames(const std::vector<std::string>& clips = {});
+    LivePreview m_livePreview;
+    bool m_previewOn = true;    // edits are heard in the games before they are saved
+    double m_playAsked = -1.0;  // "Play in game" waits for the game to have the newest edit: since then
+    void updateLivePreview();
+    void playNowInGame();
+    static const char* previewText(PreviewState state);
+    bool m_holdApply = false;   // this frame: an edit that would make a playing clip click waits for the end of the drag
 
     std::string m_project; // UTF-8
     mkcontract::ProjectInfo m_info; // of m_project
@@ -272,6 +470,7 @@ private:
     std::string m_nextProject; // waits for the answer about unsaved work
     EventFile m_file;
     std::string m_savedText;    // contents last read or written (edited = the current text differs)
+    std::string m_appliedRows;
     std::string m_appliedText;  // contents put into the preview mixer
     std::filesystem::file_time_type m_fileTime{};
     double m_fileCheck = 0.0;
@@ -356,6 +555,7 @@ private:
     bool clipButton(const std::string& clip); // true: it started
     std::map<std::string, Wave> m_waves; // by resolved path
     std::deque<std::string> m_waveQueue;
+    std::future<FineWave> m_fineJob;
     std::future<WaveJob> m_waveJob; // after m_mixer: it reads through the mixer, so it must end first
     // Loudness panel: every event and music track rendered alone (mkaudio/Golden.h), on a worker, one at a time
     struct Measured {

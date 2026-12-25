@@ -46,15 +46,17 @@ void Mixer::Impl::freeTrack(MusicTrack& t) {
     t.stemCount = 0;
 }
 
-void Mixer::Impl::startTrack(const MusicDef& d, uint64_t at, uint64_t from) {
+bool Mixer::Impl::startTrack(const MusicDef& d, uint64_t at, uint64_t from, bool fades) {
     auto t = std::make_unique<MusicTrack>();
     t->name = d.name;
     t->bus = d.bus.empty() ? "music" : d.bus;
     t->start = at;
     t->from = from;
     t->origin = static_cast<int64_t>(at + frames(d.offset)) - static_cast<int64_t>(from);
-    ma_node* target = &buses[bus(t->bus)]->group;
-    const uint64_t fade = frames(d.crossfade);
+    const uint32_t on = bus(t->bus);
+    ma_node* target = &buses[on]->group;
+    if (auditioning && !heard(nullptr, on)) t->heard = 0.0f;
+    const uint64_t fade = fades ? frames(d.crossfade) : 0;
     const uint32_t count = static_cast<uint32_t>(std::min<size_t>(d.stems.size(), kMaxStems));
     for (uint32_t i = 0; i < count; ++i) {
         ma_sound& s = t->stems[t->stemCount];
@@ -76,7 +78,7 @@ void Mixer::Impl::startTrack(const MusicDef& d, uint64_t at, uint64_t from) {
         ma_node_attach_output_bus(&s, 0, target, 0);
         ma_sound_set_looping(&s, d.loop);
         t->weights[t->stemCount] = stemWeight(d, i, count);
-        ma_sound_set_volume(&s, d.volume * t->weights[t->stemCount]);
+        ma_sound_set_volume(&s, d.volume * t->weights[t->stemCount] * t->heard);
         ma_sound_set_start_time_in_pcm_frames(&s, at);
         if (fade > 0) ma_sound_set_fade_start_in_pcm_frames(&s, 0.0f, 1.0f, fade, at);
         ma_sound_start(&s);
@@ -84,9 +86,10 @@ void Mixer::Impl::startTrack(const MusicDef& d, uint64_t at, uint64_t from) {
     }
     if (t->stemCount == 0) {
         cull(d.name, "missing clip");
-        return;
+        return false;
     }
     tracks.push_back(std::move(t));
+    return true;
 }
 
 void Mixer::Impl::playMusic(std::string_view name, const Quantize* at) {
@@ -120,7 +123,10 @@ void Mixer::Impl::playMusicFrom(std::string_view name, double seconds) {
 }
 
 double Mixer::Impl::musicSeconds(const MusicTrack& t, const MusicDef& d, uint64_t length) const {
-    uint64_t at = t.from + (engineFrame() - t.start);
+    return static_cast<double>(musicFrame(d, t.from + (engineFrame() - t.start), length)) / ma_engine_get_sample_rate(&engine);
+}
+
+uint64_t Mixer::Impl::musicFrame(const MusicDef& d, uint64_t at, uint64_t length) const {
     if (d.loop && length > 0) {
         const uint64_t begin = std::min(frames(d.loopStart), length - 1);
         const uint64_t end = d.loopEnd > std::max(d.loopStart, 0.0f) ? std::min(frames(d.loopEnd), length) : length;
@@ -128,7 +134,7 @@ double Mixer::Impl::musicSeconds(const MusicTrack& t, const MusicDef& d, uint64_
     } else if (length > 0) {
         at = std::min(at, length);
     }
-    return static_cast<double>(at) / ma_engine_get_sample_rate(&engine);
+    return at;
 }
 
 void Mixer::Impl::stopMusic(float fadeSeconds) {
@@ -152,7 +158,7 @@ void Mixer::Impl::updateMusic(double dt) {
         const float step = d->stemFade > 0.0f ? static_cast<float>(dt) / d->stemFade : 1.0f;
         for (uint32_t i = 0; i < t->stemCount; ++i) {
             t->weights[i] += std::clamp(stemWeight(*d, i, t->stemCount) - t->weights[i], -step, step);
-            ma_sound_set_volume(&t->stems[i], d->volume * t->weights[i]);
+            ma_sound_set_volume(&t->stems[i], d->volume * t->weights[i] * t->heard);
         }
     }
     for (auto& t : tracks) // stopped tracks are freed a little after their end (the audio thread may still be mixing their last chunk)

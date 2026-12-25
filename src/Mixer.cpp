@@ -7,34 +7,44 @@
 namespace mkaudio {
 namespace {
 
-// Clip files through Desc::readFile (pack files): the whole file is read on open and served from memory
+// Clip files through Desc::readFile (pack files), or read before: the whole file is served from memory. Others are the disk's
 struct MemoryFile {
-    std::vector<uint8_t> bytes;
+    FileBytes bytes;
     size_t cursor = 0;
+    ma_vfs* disk = nullptr;
+    ma_vfs_file file = nullptr; // there
 };
+FileBytes bytesOf(std::vector<uint8_t>&& bytes) { return std::make_shared<const std::vector<uint8_t>>(std::move(bytes)); }
 ma_result vfsOpen(ma_vfs* vfs, const char* path, ma_uint32 mode, ma_vfs_file* file) {
     if (!path || !file || (mode & MA_OPEN_MODE_WRITE)) return MA_INVALID_ARGS;
+    ReaderVfs& reader = *static_cast<ReaderVfs*>(vfs);
     auto f = std::make_unique<MemoryFile>();
-    if (ReaderVfs::Kept& kept = static_cast<ReaderVfs*>(vfs)->kept; !kept.path.empty() && kept.path == path) {
-        f->bytes = std::move(kept.bytes);
-        kept = {};
-        *file = f.release();
-        return MA_SUCCESS;
+    if (const auto held = reader.held.find(path); held != reader.held.end()) {
+        f->bytes = held->second;
+    } else if (!reader.kept.path.empty() && reader.kept.path == path) {
+        f->bytes = reader.kept.bytes;
+    } else if (!reader.read) {
+        f->disk = &reader.disk;
+        if (const ma_result r = ma_vfs_open(f->disk, path, mode, &f->file); r != MA_SUCCESS) return r;
+    } else {
+        std::vector<uint8_t> bytes;
+        if (!(*reader.read)(path, bytes)) return MA_DOES_NOT_EXIST;
+        if (reader.maxBytes && bytes.size() > reader.maxBytes) return MA_TOO_BIG;
+        f->bytes = bytesOf(std::move(bytes));
     }
-    if (!(*static_cast<ReaderVfs*>(vfs)->read)(path, f->bytes)) return MA_DOES_NOT_EXIST;
-    if (const uint64_t cap = static_cast<ReaderVfs*>(vfs)->maxBytes; cap && f->bytes.size() > cap) return MA_TOO_BIG;
     *file = f.release();
     return MA_SUCCESS;
 }
 ma_result vfsOpenW(ma_vfs*, const wchar_t*, ma_uint32, ma_vfs_file*) { return MA_NOT_IMPLEMENTED; }
 ma_result vfsClose(ma_vfs*, ma_vfs_file file) {
-    delete static_cast<MemoryFile*>(file);
-    return MA_SUCCESS;
+    const std::unique_ptr<MemoryFile> f(static_cast<MemoryFile*>(file));
+    return f->disk ? ma_vfs_close(f->disk, f->file) : MA_SUCCESS;
 }
 ma_result vfsRead(ma_vfs*, ma_vfs_file file, void* dst, size_t bytes, size_t* read) {
     MemoryFile& f = *static_cast<MemoryFile*>(file);
-    const size_t n = std::min(bytes, f.bytes.size() - f.cursor);
-    if (n) std::memcpy(dst, f.bytes.data() + f.cursor, n);
+    if (f.disk) return ma_vfs_read(f.disk, f.file, dst, bytes, read);
+    const size_t n = std::min(bytes, f.bytes->size() - f.cursor);
+    if (n) std::memcpy(dst, f.bytes->data() + f.cursor, n);
     f.cursor += n;
     if (read) *read = n;
     return n == 0 && bytes > 0 ? MA_AT_END : MA_SUCCESS;
@@ -42,19 +52,24 @@ ma_result vfsRead(ma_vfs*, ma_vfs_file file, void* dst, size_t bytes, size_t* re
 ma_result vfsWrite(ma_vfs*, ma_vfs_file, const void*, size_t, size_t*) { return MA_NOT_IMPLEMENTED; }
 ma_result vfsSeek(ma_vfs*, ma_vfs_file file, ma_int64 offset, ma_seek_origin origin) {
     MemoryFile& f = *static_cast<MemoryFile*>(file);
+    if (f.disk) return ma_vfs_seek(f.disk, f.file, offset, origin);
     const ma_int64 base = origin == ma_seek_origin_start ? 0 : origin == ma_seek_origin_current ? static_cast<ma_int64>(f.cursor)
-                                                                                                 : static_cast<ma_int64>(f.bytes.size());
+                                                                                                 : static_cast<ma_int64>(f.bytes->size());
     const ma_int64 to = base + offset;
-    if (to < 0 || to > static_cast<ma_int64>(f.bytes.size())) return MA_BAD_SEEK;
+    if (to < 0 || to > static_cast<ma_int64>(f.bytes->size())) return MA_BAD_SEEK;
     f.cursor = static_cast<size_t>(to);
     return MA_SUCCESS;
 }
 ma_result vfsTell(ma_vfs*, ma_vfs_file file, ma_int64* cursor) {
-    *cursor = static_cast<ma_int64>(static_cast<MemoryFile*>(file)->cursor);
+    const MemoryFile& f = *static_cast<MemoryFile*>(file);
+    if (f.disk) return ma_vfs_tell(f.disk, f.file, cursor);
+    *cursor = static_cast<ma_int64>(f.cursor);
     return MA_SUCCESS;
 }
 ma_result vfsInfo(ma_vfs*, ma_vfs_file file, ma_file_info* info) {
-    info->sizeInBytes = static_cast<ma_uint64>(static_cast<MemoryFile*>(file)->bytes.size());
+    const MemoryFile& f = *static_cast<MemoryFile*>(file);
+    if (f.disk) return ma_vfs_info(f.disk, f.file, info);
+    info->sizeInBytes = static_cast<ma_uint64>(f.bytes->size());
     return MA_SUCCESS;
 }
 
@@ -78,6 +93,14 @@ double now() { return std::chrono::duration<double>(std::chrono::steady_clock::n
 
 } // namespace
 
+bool diskStamp(const std::string& path, FileStamp& out) {
+    std::error_code ec;
+    out.size = std::filesystem::file_size(path, ec);
+    if (ec) return false;
+    out.version = static_cast<int64_t>(std::filesystem::last_write_time(path, ec).time_since_epoch().count());
+    return true;
+}
+
 float attenuation(Falloff falloff, float minDistance, float maxDistance, float distance) {
     const float t = std::clamp((distance - minDistance) / std::max(maxDistance - minDistance, 0.01f), 0.0f, 1.0f);
     if (falloff == Falloff::Squared) return (1.0f - t) * (1.0f - t);
@@ -88,18 +111,6 @@ float attenuation(Falloff falloff, float minDistance, float maxDistance, float d
     return 1.0f - t;
 }
 
-// A mono float PCM stream played through a miniaudio data source (voice chat): one writer (game thread), one reader (audio thread)
-struct PcmStream {
-    ma_data_source_base base;
-    ma_sound sound;
-    bool soundOk = false;
-    uint32_t rate = 48000;
-    uint32_t id = 0;
-    static constexpr uint32_t kRing = 1u << 16;
-    std::vector<float> ring = std::vector<float>(kRing, 0.0f);
-    std::atomic<uint64_t> write{0};
-    std::atomic<uint64_t> readPos{0};
-};
 ma_result pcmRead(ma_data_source* source, void* out, ma_uint64 frames, ma_uint64* got) {
     PcmStream& s = *reinterpret_cast<PcmStream*>(source);
     float* dst = static_cast<float*>(out);
@@ -157,35 +168,64 @@ bool Mixer::Impl::tooBig(const std::string& path) {
     return true;
 }
 
+bool Mixer::Impl::readWhole(const std::string& path, std::vector<uint8_t>& out) const {
+    if (desc.readFile) return desc.readFile(path, out) && (!desc.maxFileBytes || out.size() <= desc.maxFileBytes);
+    ma_default_vfs disk;
+    void* data = nullptr;
+    size_t size = 0;
+    if (ma_default_vfs_init(&disk, nullptr) != MA_SUCCESS || ma_vfs_open_and_read_file(&disk, path.c_str(), &data, &size, nullptr) != MA_SUCCESS || !data) return false;
+    const auto* const first = static_cast<const uint8_t*>(data);
+    if (!desc.maxFileBytes || size <= desc.maxFileBytes) out.assign(first, first + size);
+    ma_free(data, nullptr);
+    return !out.empty();
+}
+
+bool Mixer::Impl::opens(const std::string& path) {
+    const ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, 0);
+    ma_decoder decoder;
+    if (ma_decoder_init_vfs(&vfs, path.c_str(), &config, &decoder) != MA_SUCCESS) return false;
+    ma_uint64 length = 0;
+    const bool good = ma_decoder_get_length_in_pcm_frames(&decoder, &length) == MA_SUCCESS;
+    ma_decoder_uninit(&decoder);
+    return good;
+}
+
 bool Mixer::Impl::openable(const std::string& path) {
-    FileStamp stamp;
+    if (vfs.held.count(path)) return true;
+    FileStamp stamp, onDisk;
     std::vector<uint8_t> bytes;
-    if (desc.readFile) {
-        if (!desc.readFile(path, bytes) || (desc.maxFileBytes && bytes.size() > desc.maxFileBytes)) return false;
+    if (!desc.readFile && !diskStamp(path, onDisk)) return false;
+    if (inWhole()) {
+        const auto share = [&](auto&& same) { // with a sound that plays it
+            for (const StreamedFile& s : streamed) {
+                if (s.path != path) continue;
+                if (FileBytes b = s.bytes.lock(); b && same(s, *b)) {
+                    vfs.kept = {path, std::move(b)};
+                    return true;
+                }
+            }
+            return false;
+        };
+        if (!desc.readFile && share([&](const StreamedFile& s, const auto&) { return s.stamp == onDisk; })) return true;
+        if (!readWhole(path, bytes)) return false;
+        if (desc.readFile && share([&](const StreamedFile&, const auto& b) { return b == bytes; })) return true;
         uint64_t hash = 14695981039346656037ull; // FNV-1a
         for (const uint8_t b : bytes) hash = (hash ^ b) * 1099511628211ull;
         stamp = {bytes.size(), static_cast<int64_t>(hash)};
+        vfs.kept = {path, bytesOf(std::move(bytes))};
     } else {
-        std::error_code ec;
-        stamp.size = std::filesystem::file_size(path, ec);
-        if (ec) return false;
-        stamp.version = static_cast<int64_t>(std::filesystem::last_write_time(path, ec).time_since_epoch().count());
+        stamp = onDisk;
     }
     const auto [at, fresh] = files.try_emplace(path);
     KnownFile& known = at->second;
     if (fresh || !(known.stamp == stamp)) {
-        known = {stamp, false};
-        ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, 0);
-        ma_decoder decoder;
-        const ma_result opened = desc.readFile ? ma_decoder_init_memory(bytes.data(), bytes.size(), &config, &decoder)
-                                               : ma_decoder_init_file(path.c_str(), &config, &decoder);
-        if (opened == MA_SUCCESS) {
-            ma_uint64 length = 0;
-            known.good = ma_decoder_get_length_in_pcm_frames(&decoder, &length) == MA_SUCCESS;
-            ma_decoder_uninit(&decoder);
-        }
+        known = {stamp, opens(path)};
     }
-    if (known.good && desc.readFile) vfs.kept = {path, std::move(bytes)};
+    if (!known.good) vfs.kept = {};
+    else if (inWhole()) {
+        std::erase_if(streamed, [](const StreamedFile& s) { return s.bytes.expired(); });
+        streamed.push_back({path, onDisk, vfs.kept.bytes});
+    }
     return known.good;
 }
 
@@ -220,16 +260,18 @@ int64_t Mixer::Impl::clipFrames(uint32_t clip) {
     Clip& c = *clips[clip];
     if (c.length >= 0) return c.length;
     ma_uint64 length = 0;
+    const ReaderVfs::Kept kept = vfs.kept; // someone may be about to open it
     if (c.decoded) {
         ma_sound_get_length_in_pcm_frames(&c.source, &length);
     } else if (!c.file.empty() && !tooBig(c.file) && openable(c.file)) {
         const ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, ma_engine_get_sample_rate(&engine));
         ma_decoder decoder;
-        if ((desc.readFile ? ma_decoder_init_vfs(&vfs, c.file.c_str(), &config, &decoder) : ma_decoder_init_file(c.file.c_str(), &config, &decoder)) == MA_SUCCESS) {
+        if (ma_decoder_init_vfs(&vfs, c.file.c_str(), &config, &decoder) == MA_SUCCESS) {
             if (ma_decoder_get_length_in_pcm_frames(&decoder, &length) != MA_SUCCESS) length = 0;
             ma_decoder_uninit(&decoder);
         }
     }
+    vfs.kept = kept;
     return c.length = static_cast<int64_t>(length);
 }
 
@@ -461,12 +503,11 @@ bool Mixer::init(const Desc& desc) {
         config.noDevice = MA_TRUE;
         config.sampleRate = desc.sampleRate;
     }
-    if (m->desc.readFile) {
-        m->vfs.cb = {vfsOpen, vfsOpenW, vfsClose, vfsRead, vfsWrite, vfsSeek, vfsTell, vfsInfo};
-        m->vfs.read = &m->desc.readFile;
-        m->vfs.maxBytes = m->desc.maxFileBytes;
-        config.pResourceManagerVFS = &m->vfs;
-    }
+    m->vfs.cb = {vfsOpen, vfsOpenW, vfsClose, vfsRead, vfsWrite, vfsSeek, vfsTell, vfsInfo};
+    ma_default_vfs_init(&m->vfs.disk, nullptr);
+    m->vfs.read = m->desc.readFile ? &m->desc.readFile : nullptr;
+    m->vfs.maxBytes = m->desc.maxFileBytes;
+    config.pResourceManagerVFS = &m->vfs;
     if (ma_engine_init(&config, &m->engine) != MA_SUCCESS) {
         m->log(LogLevel::Warn, desc.noDevice ? "cannot start the mixer" : "no output device - running without sound");
         return false;
@@ -496,6 +537,11 @@ void Mixer::shutdown() {
     m->clips.clear();
     m->clipOf.clear();
     m->files.clear();
+    m->muteEvents.clear();
+    m->soloEvents.clear();
+    m->muteBuses.clear();
+    m->soloBuses.clear();
+    m->auditioning = false;
     m->clipBytes = 0;
     m->overBudget = false;
     m->loadedBanks.clear();
@@ -510,6 +556,10 @@ void Mixer::shutdown() {
     m->buses.clear();
     m->events.clear();
     ma_engine_uninit(&m->engine);
+    m->tap.reset(); // nothing reads its bus any more
+    m->vfs.held.clear();
+    m->vfs.kept = {};
+    m->streamed.clear();
     m->voices.reset();
     m->ready = false;
 }
@@ -521,12 +571,14 @@ uint32_t Mixer::openStream(std::string_view bus, uint32_t sampleRate, bool spati
     ma_data_source_config config = ma_data_source_config_init();
     config.vtable = &kPcmVtable;
     if (ma_data_source_init(&config, &s->base) != MA_SUCCESS) return 0;
-    Bus& b = *m->buses[m->bus(bus)];
+    s->bus = m->bus(bus);
+    Bus& b = *m->buses[s->bus];
     if (ma_sound_init_from_data_source(&m->engine, &s->base, spatial ? 0 : MA_SOUND_FLAG_NO_SPATIALIZATION, &b.group, &s->sound) != MA_SUCCESS) {
         ma_data_source_uninit(&s->base);
         return 0;
     }
     s->soundOk = true;
+    if (m->auditioning && !m->heard(nullptr, s->bus)) ma_sound_set_volume(&s->sound, s->heard = 0.0f);
     ma_sound_set_doppler_factor(&s->sound, 0.0f); // voices keep their pitch
     ma_sound_start(&s->sound);
     s->id = m->nextStream++;
@@ -847,13 +899,21 @@ void Mixer::update(double dt) {
     follow(m->listenerVelocity, m->listenerLast, m->listener, dt);
     ma_engine_listener_set_velocity(&m->engine, 0, m->listenerVelocity.x, m->listenerVelocity.y, -m->listenerVelocity.z);
     m->listenToBuses();
+    if (m->auditioning) m->audition(dt);
     m->updateLines();
     m->startPending();
     m->manageVoices(dt);
     m->timeLineSubtitle();
     m->updateMusic(dt);
     m->updateMix(dt);
+    if (!m->vfs.held.empty()) m->vfs.held.clear(); // whoever needed them has them open
     m->stats.clipBytes = m->clipBytes;
+    m->stats.streamBytes = 0;
+    std::erase_if(m->streamed, [&](const StreamedFile& s) {
+        const FileBytes b = s.bytes.lock();
+        if (b) m->stats.streamBytes += b->size();
+        return !b;
+    });
     m->stats.updateMs = (now() - begin) * 1000.0;
 }
 
@@ -878,8 +938,10 @@ bool Mixer::peaks(const std::string& file, uint32_t bins, std::vector<float>& ou
     if (bins == 0 || file.empty() || m->tooBig(file)) return false;
     ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 1, 0);
     ma_decoder decoder;
-    const ma_result opened = m->desc.readFile ? ma_decoder_init_vfs(const_cast<ReaderVfs*>(&m->vfs), file.c_str(), &config, &decoder)
-                                              : ma_decoder_init_file(file.c_str(), &config, &decoder);
+    std::vector<uint8_t> bytes;
+    if (m->inWhole() && !m->readWhole(file, bytes)) return false;
+    const ma_result opened = m->inWhole() ? ma_decoder_init_memory(bytes.data(), bytes.size(), &config, &decoder)
+                                          : ma_decoder_init_file(file.c_str(), &config, &decoder);
     if (opened != MA_SUCCESS) return false;
     ma_uint64 total = 0;
     if (ma_decoder_get_length_in_pcm_frames(&decoder, &total) != MA_SUCCESS || total == 0) {

@@ -1153,14 +1153,21 @@ void testDropNumbers() {
 void formatTests(); // FormatTests.cpp
 void paramTests();  // ParamTests.cpp
 void structureTests(); // StructureTests.cpp
+void workflowTests(); // WorkflowTests.cpp
+void editTests();     // EditTests.cpp
+void toolStateTests(); // ToolStateTests.cpp
 int updateGolden();
+int updateWorkflowGolden();
 
-// --update-golden: records tests/golden/format3.golden again (never format 2's, that is how existing projects sound)
+// --update-golden: records tests/golden/format3.golden and workflow.golden again (never format 2's, that is how existing projects sound)
 int main(int argc, char** argv) {
-    if (argc > 1 && std::strcmp(argv[1], "--update-golden") == 0) return updateGolden();
+    if (argc > 1 && std::strcmp(argv[1], "--update-golden") == 0) return updateGolden() || updateWorkflowGolden() ? 1 : 0;
     formatTests();
     paramTests();
     structureTests();
+    workflowTests();
+    editTests();
+    toolStateTests();
     testDropNumbers();
     testEventFile3();
     testContainersAndTiming();

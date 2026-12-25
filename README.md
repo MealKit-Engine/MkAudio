@@ -142,6 +142,7 @@ Picking and placing (these also work in an event that is only a list of clips):
 - `chance` 0.3: three plays in ten sound (the others are dropped with the reason `chance`; a repeating event waits for its next turn). `ID.chance` leaves that part out.
 - `scatterMin`, `scatterMax`, `scatterHeight`: each play sounds at a random place on a ring around its position. 2D plays have none.
 - `ID.from`, `ID.to`, `ID.fadeIn` and `ID.fadeOut` cut and fade a clip, in seconds of the file. A clip that loops fades in once and never out.
+- `ID.loopFrom` and `ID.loopTo` are the loop region of a clip that loops: it plays from `ID.from` to `loopTo` once, then `loopFrom` to `loopTo` again and again, exact to the sample. Left out they are `ID.from` and the end of what plays. Only for clips in memory: a streamed one loops whole (and so does one whose region can't be, which the checks report).
 
 An event gets a **timeline** from a `track`, a start or end part, a `length`, or an `.at` in a layer:
 
@@ -150,15 +151,23 @@ An event gets a **timeline** from a `track`, a start or end part, a `length`, or
 - `ID.part start` plays first and the rest comes right after it; the rest is picked up to 0.2 s before the start part ends, not when the sound is played. `ID.part end` plays when the sound is stopped, while the rest fades (at least 10 ms) and goes on coming round. Stopped during its start part, a sound skips the rest. While its end part plays, a sound still counts for `maxInstances`. It doesn't come when the sound is paused, out of hearing, pushed out by another, or stopped a second time.
 - `fadeIn` works on a looping event with a timeline. A timeline out of hearing goes on counting and comes back where it would be, also when it doesn't loop.
 
-Markers are only read and written so far.
+Markers are only read and written so far. `folder weapons/guns`, `tag loud combat` and `color e06c4a` sort the tool's list: the mixer doesn't read them, and a preset doesn't hand them on.
 
 An event without parts and parameters runs exactly as before: it gets nothing extra to compute. `fadeIn` does nothing on a looping event without a timeline, as it always was: existing files keep their sound (an `adsr` with an attack fades a loop in).
 
-Files without any of this are still written as format 2, byte for byte as before, so older versions read them. `mkaudio/Events.h` has the whole format, and `changePreset`, `setBase`, `expandClips` and `forEachClip` for tools.
+Files without any of this are still written as format 2, byte for byte as before, so older versions read them. A version before 0.8 reads a format 3 file too, but only warns and leaves out what it doesn't know. `mkaudio/Events.h` has the whole format, and `changePreset`, `setBase`, `applyChange` (one edit for several events), `expandClips` and `forEachClip` for tools.
 
 `mkaudio::loadEventFile` reads it (keys left out keep their defaults) and `saveEventFile` writes it back the same way.
 
 Clip files are opened from disk by default. When they live in a pack file or memory, set `Desc::readFile` (path → whole file bytes); the mixer reads clips, streamed music included, through it.
+
+For tools, and none of it costs anything while it isn't used:
+
+- `Mixer::setAudition` mutes and solos events and buses. Silenced sounds go on unheard and come back where they would be.
+- `Mixer::setSpectrum("sfx")` and `spectrum(bands, db)` give the spectrum of one bus, 20 Hz to 20 kHz.
+- `Mixer::reloadClip(file)` reads a clip again after its file changed; sounds and music go on at their place with the new one. While a program is still writing the file it returns false and the old one stays: try again later.
+- `Desc::streamFromMemory` lets streams play from the whole file in memory (`Stats::streamBytes`). Set it wherever files can change while they play: miniaudio crashes when a file it streams from the disk is written over in place. It sounds the same; a shipped game leaves it off.
+- `mkaudio/Clips.h`: `readWavMarks` reads the markers and the loop in a WAV, `groupClips` finds files that are one sound (`hit_1.wav` .. `hit_5.wav`).
 
 ## MkAudio (the authoring tool)
 
@@ -178,11 +187,25 @@ Golden render tests: `MkAudio --golden --project <folder>` renders every event a
 
 **Loudness**: the Loudness panel shows how loud the preview is as people hear it (LUFS, ITU-R BS.1770: now, over 3 s, over the whole time) and its highest true peak, and **Measure loudness** lists every event and music track at its game volume, so one that is far louder than the rest stands out. A sound louder than 0 dBTP distorts: turn on **Limiter** in a bus's effects (`limiter true`, `ceiling <dB>`; usually on `master`), which turns the bus down for the moments that would pass the ceiling (5 ms look-ahead). Neither costs anything when off. Without a window: `MkAudio --loudness --project <folder> [--event <name>] [--max-peak <dB>]` prints the same table and exits with 1 when a sound can't be read or passes the peak. The library side is `mkaudio/Loudness.h` (`LoudnessMeter`), `Mixer::setLoudnessMeter` and `mkaudio/Golden.h` (`measureEvent`, `measureMusic`).
 
+**Spectrum** in the same panel shows how loud each pitch of a bus is now, with a line for the peaks (`Mixer::setSpectrum`).
+
 **Bring to** in the same panel sets the volume of the selected event, or of every event, so its loudest 400 ms comes to the level you give (`mkaudio::matchedVolume`).
 
 **Presets** keep values many events share, e.g. the distance and volume of every footstep. Pick one in the **Preset** row of an event, or choose "Make a preset from this event" there (its clips, parts and subtitle stay its own). What differs from the preset is bold; a click on its name offers **Back to the preset**. The presets are a section above the events: click one to edit it, and every event made from it follows, except where it has a value of its own. Renaming one renames it in those events, and deleting one leaves them their values. What no longer fits after a change (a volume of a group the preset doesn't have any more) is dropped, and a notice lists it.
 
 **Clips, groups and tracks**: the Clips section of an event is a tree. Drag a row to reorder it, onto a group to put it in, or under **Start**, **Sustain** and **End**; Ctrl+click picks several, a right-click has the rest (group them, take a group apart, duplicate, play at the start or when the game stops it), Delete removes them. The button at the right end of a row opens its settings: container, "Don't repeat", the parameter a switch goes by and the value a part plays at, chance, weight, volume, pitch, trim, fades, loop. A plain clip becomes a part with its first setting, and the event sounds the same. In a preset's event a part of its own is bold, and so is each setting inside it.
+
+**The event list** has folders, tags and colors, kept in the events file: drag rows onto a folder, a right-click has the rest, and `tag:combat` in the search finds a tag. Ctrl and Shift click select several events: what you change in the Event panel then goes to all of them, and "(mixed)" marks a setting that differs. Mute and solo (row menu, and M and S in the Buses panel) are only for listening and never saved; the status bar says when they are on.
+
+**Hear edits before saving** (Live panel, on at first) sends unsaved edits, mute and solo to the running game while you drag. Nothing is written: the game goes back to its file when you turn it off or close MkAudio. A game with an older engine says so there and still updates when you save.
+
+**Dropped files**: drop `.wav` and `.ogg` files on the event list to make events (files that differ only in their number, `hit_1.wav` .. `hit_5.wav`, become one), on the Event panel to add clips, on the Music panel to make a track with the files as stems. Files from outside are copied to `assets/sounds/`; the same file isn't copied twice, and another one of the same name gets a number, so nothing is written over. Undo takes the events back, not the copies. When another program renders over a clip, MkAudio and the running game read it again.
+
+**The waveform** of a selected clip opens large: the wheel zooms to the mouse, the middle button moves along, the lines at its sides trim, the dots at the top fade, and with Loop on the bar at the bottom is the part that repeats. Trim and loop points snap to where the wave crosses zero (hold Alt not to). **Play the seam** starts a second before the loop goes back and keeps playing while you move the points. Markers and a loop an audio editor wrote into a WAV are shown, and **Copy into the event** takes them. The first stem of a music track has the same for its loop. The audio file is never changed.
+
+**Versions**: the clock beside the name lists what an event was in this session; a click plays one, "Go back to this" brings it back. The button next to it keeps the event as A while you go on in B, and `` ` `` switches between them.
+
+**Soundboard** and **Top view** (View menu, closed at first) are for hearing sounds together. Drag events onto a board, give each a volume, a place, a start time and "Again every", and **Play all**; "In the game" starts them in the running game too, at its listener. In the top view, drag the sounds and the listener, and the tip of its arrow to turn it: distance and loudness follow at once. Boards are kept per project in your user folder, not in the project.
 
 **Timeline** (a tab at the bottom) puts clips and groups at times on tracks. "Use a timeline" moves what the event plays onto a first track without changing its sound; clips of a looping event go on looping by themselves where rounds of the whole would sound different. Drag a block to move it, also to another track; its edges trim, the dots in its upper corners fade. Blocks snap to each other, markers and the ruler's flags (hold Alt not to). A press on the ruler plays from there; the flags in its lower half are the end of the event and, with Loop on, where each further round starts. A double-click in the marker row adds a marker, a right-click on a track adds a clip at that time. The wheel zooms, Shift+wheel moves along. While it plays, the parts that are heard light up here, in the tree and in the Preview panel. Stop lets an end part play like the game does; a second stop cuts it.
 

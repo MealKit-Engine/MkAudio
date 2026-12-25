@@ -49,6 +49,9 @@ enum class Issue : uint8_t {
     PastEnd,         // a part starts at or after the length of the event
     ScatterFlat,     // scatter on a 2D event
     TimelineIgnored, // `at` of something that isn't on a track or in a layer
+    ClipLoopRegion,  // loopTo isn't after loopFrom, or they are outside of what plays of the clip: all of it loops
+    ClipLoopIgnored, // loop points of a clip that doesn't loop, or that is streamed
+    BadColor,        // color isn't RRGGBB
     Memory,          // all clips together are over the budget (stays the last one)
 };
 inline constexpr uint32_t kMaxNesting = 8; // groups and tracks inside each other

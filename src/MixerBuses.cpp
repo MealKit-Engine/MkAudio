@@ -120,6 +120,8 @@ void fxProcess(ma_node* node, const float** framesIn, ma_uint32* frameCountIn, f
         if (fx->meter.process(out, frames, channels) || reset) publishLoudness(*fx, fx->meter.info());
     }
 
+    if (SpectrumTap* const tap = fx->spectrum.load(std::memory_order_acquire)) tap->write(out, frames, channels);
+
     float level = 0.0f;
     for (ma_uint32 i = 0; i < frames * channels; ++i) level = std::max(level, std::fabs(out[i]));
     fx->level.store(level, std::memory_order_relaxed);
@@ -232,10 +234,10 @@ void Mixer::Impl::updateMix(double dt) {
     const uint64_t frame = engineFrame();
     for (uint32_t i = 0; i < kVoiceSlots; ++i) {
         const Voice& v = voices[i];
-        if (v.used && v.real && !v.paused && v.audibility >= kInaudible && v.startAt <= frame) mark(events[v.event].bus);
+        if (v.used && v.real && !v.paused && v.audibility >= kInaudible && v.startAt <= frame && v.heard > 0.0f) mark(events[v.event].bus);
     }
     for (const auto& t : tracks)
-        if (t->start <= frame && frame < t->end) mark(bus(t->bus));
+        if (t->start <= frame && frame < t->end && t->heard > 0.0f) mark(bus(t->bus));
     // Reverb eases toward its target
     reverbElapsed += fdt;
     const float k = reverbSeconds > 0.0f ? std::min(reverbElapsed / reverbSeconds, 1.0f) : 1.0f;

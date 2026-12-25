@@ -10,12 +10,22 @@
 
 namespace mkaudio {
 
-// Of a clip part (NodeDef::from, to, fadeIn, fadeOut), seconds of the file
+// Of a clip part (NodeDef::from, to, fadeIn, fadeOut), seconds of the file. The loop points only if it loops
 struct ClipCut {
     double from = 0.0, to = 0.0; // to 0: the end
     double fadeIn = 0.0, fadeOut = 0.0;
+    double loopFrom = 0.0, loopTo = 0.0; // 0: `from`, and the end
     bool operator==(const ClipCut&) const = default;
 };
+
+// What a loop goes round in: frames, counted from where the clip begins
+struct LoopRegion {
+    uint64_t from = 0, to = 0;
+    bool within(uint64_t length) const { return from > 0 || to < length; } // not all of it
+    uint64_t turned(uint64_t frame) const { return frame < to || to <= from ? frame : from + (frame - from) % (to - from); }
+};
+constexpr uint64_t kMinLoop = 32; // frames. A shorter region is none: it would seek all the time
+LoopRegion loopRegion(const ClipCut& cut, uint64_t length, double rate); // length: what plays of the clip. All of it if the points are no good
 
 struct Slice {
     ma_data_source_base base; // first member: miniaudio casts the ma_data_source* to it
@@ -28,6 +38,7 @@ struct Slice {
     uint64_t from = 0;        // where it begins in the file
     uint64_t length = 0;      // what plays of it (0: not known)
     uint64_t fadeIn = 0, fadeOut = 0;
+    LoopRegion loop; // while it loops
     bool stream = false;
     // Give a frame of silence after the end. miniaudio's pitch stage puts out what it got a frame later and drops its last one: without this there is a
     // hole of one frame where the next clip of a timeline follows on. It is a member and not a rule, plain events don't have it either

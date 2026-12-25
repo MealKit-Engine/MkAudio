@@ -90,6 +90,7 @@ struct Field {
     bool (*read)(const std::string& text, T& item);
     std::string (*text)(const T& item); // empty: the key alone
     bool (*same)(const T& a, const T& b);
+    void (*copy)(const T& from, T& to);
 };
 template <class T>
 struct Owner;
@@ -101,7 +102,7 @@ template <auto M>
 Field<typename Owner<decltype(M)>::type> field(const char* name, uint8_t kinds = 0xFF) {
     using T = typename Owner<decltype(M)>::type;
     return {name, kinds, [](const std::string& text, T& item) { return readValue(text, item.*M); }, [](const T& item) { return textOf(item.*M); },
-            [](const T& a, const T& b) { return sameValue(a.*M, b.*M); }};
+            [](const T& a, const T& b) { return sameValue(a.*M, b.*M); }, [](const T& from, T& to) { to.*M = from.*M; }};
 }
 template <class E>
 constexpr uint8_t bit(E kind) {
@@ -119,7 +120,11 @@ const Field<ParamDef> kParamFields[] = {
          return true;
      },
      [](const ParamDef& p) { return p.hasInitial ? exactNumber(p.initial) : std::string(); },
-     [](const ParamDef& a, const ParamDef& b) { return a.hasInitial == b.hasInitial && (!a.hasInitial || a.initial == b.initial); }},
+     [](const ParamDef& a, const ParamDef& b) { return a.hasInitial == b.hasInitial && (!a.hasInitial || a.initial == b.initial); },
+     [](const ParamDef& from, ParamDef& to) {
+         to.hasInitial = from.hasInitial;
+         to.initial = from.initial;
+     }},
     field<&ParamDef::speed>("speed"),
     field<&ParamDef::source>("source"),
 };
@@ -159,6 +164,8 @@ const Field<NodeDef> kNodeFields[] = {
     field<&NodeDef::fadeIn>("fadeIn", kClip),
     field<&NodeDef::fadeOut>("fadeOut", kClip),
     field<&NodeDef::loop>("loop", kClip),
+    field<&NodeDef::loopFrom>("loopFrom", kClip),
+    field<&NodeDef::loopTo>("loopTo", kClip),
 };
 
 // -1 unknown key, 0 bad value, 1 read
@@ -687,6 +694,196 @@ void writeItems(std::string& out, const EventDef& e, const EventDef* base) {
     writeKind(out, kPlurals[2], e.curves, base ? &base->curves : nullptr);
     writeKind(out, kPlurals[3], e.nodes, base ? &base->nodes : nullptr);
     writeKind(out, kPlurals[4], e.markers, base ? &base->markers : nullptr);
+}
+
+// ---------------------------------------------------------------- One edit for several events
+namespace {
+
+const std::string& idOf(const NodeDef& n) { return n.id; }
+template <class T>
+const std::string& idOf(const T& item) { return item.name; }
+
+template <class T>
+const T* withId(const std::vector<T>& items, const std::string& id) {
+    for (const T& item : items)
+        if (idOf(item) == id) return &item;
+    return nullptr;
+}
+template <class T>
+T* withId(std::vector<T>& items, const std::string& id) { return const_cast<T*>(withId(std::as_const(items), id)); }
+
+bool idTaken(const EventDef& e, const std::string& id) { return withId(e.params, id) || withId(e.modulators, id) || withId(e.nodes, id) || withId(e.markers, id); }
+
+using Lost = std::function<void(const std::string& text)>;
+
+// One kind of parts of the three versions of applyChange, and of their presets (null without one)
+template <class T>
+struct Change {
+    const std::vector<T>&before, *beforeBase, &after, *afterBase;
+    std::vector<T>& target;
+    const std::vector<T>* targetBase;
+    static const T* in(const std::vector<T>* items, const std::string& id) { return items ? withId(*items, id) : nullptr; }
+};
+template <class T>
+Change<T> changeOf(std::vector<T> EventDef::*kind, const EventDef& before, const EventDef* beforeBase, const EventDef& after, const EventDef* afterBase, EventDef& target,
+                   const EventDef* targetBase) {
+    const auto of = [&](const EventDef* e) { return e ? &(e->*kind) : nullptr; };
+    return {before.*kind, of(beforeBase), after.*kind, of(afterBase), target.*kind, of(targetBase)};
+}
+
+const uint8_t kAny = 0xFF;
+uint8_t kindBit(const ParamDef&) { return kAny; }
+uint8_t kindBit(const ModulatorDef& m) { return bit(m.kind); }
+uint8_t kindBit(const NodeDef& n) { return bit(n.kind); }
+
+template <class T, size_t N>
+void applyFields(const Field<T> (&fields)[N], const Change<T>& c, const T& before, const T& after, EventDef& target, const Lost& lost) {
+    const std::string& id = idOf(after);
+    T* const to = withId(c.target, id);
+    const auto from = [&](const std::vector<T>* base, const T& item) {
+        const T* const at = c.in(base, id);
+        return at && kindBit(*at) == kindBit(item) ? *at : fresh(item);
+    };
+    const T beforeBase = from(c.beforeBase, before), afterBase = from(c.afterBase, after), targetBase = from(c.targetBase, after);
+    for (const Field<T>& f : fields) {
+        if (!(f.kinds & kindBit(after)) || f.same(before, after)) continue;
+        const bool own = !f.same(after, afterBase);
+        if (!own && f.same(before, beforeBase)) continue;
+        const std::string name = "'" + id + '.' + f.name + "' left out: this event has ";
+        if (!to || kindBit(*to) != kindBit(after)) {
+            lost(name + "no '" + id + "'");
+            continue;
+        }
+        const T& value = own ? after : targetBase;
+        if constexpr (std::is_same_v<T, NodeDef>) {
+            const std::string_view key = f.name;
+            if ((key == "clips" || key == "weights") && !sameValue(to->clips, before.clips) && !sameValue(to->clips, after.clips)) {
+                lost(name + "other clips");
+                continue;
+            }
+            if (key == "in" && !value.in.empty() && !withId(target.nodes, value.in)) {
+                lost(name + "no '" + value.in + "'");
+                continue;
+            }
+        }
+        f.copy(value, *to);
+    }
+}
+
+void applyStates(const Change<ParamDef>& c, const ParamDef& before, const ParamDef& after, const Lost& lost) {
+    ParamDef* const to = withId(c.target, after.name);
+    const auto stateOf = [](const ParamDef* p, const std::string& name) -> const ParamState* {
+        if (p)
+            for (const ParamState& s : p->states)
+                if (s.name == name) return &s;
+        return nullptr;
+    };
+    const auto same = [](const ParamState* a, const ParamState* b) { return a == b || (a && b && a->value == b->value); };
+    const auto missing = [&](const ParamState& s) { lost("'" + after.name + ".state " + s.name + "' left out: this event has no '" + after.name + "'"); };
+    for (const ParamState& s : after.states) {
+        const ParamState* const old = stateOf(&before, s.name);
+        const bool own = !same(&s, stateOf(c.in(c.afterBase, after.name), s.name));
+        if (same(old, &s) || (!own && same(old, stateOf(c.in(c.beforeBase, after.name), s.name)))) continue;
+        if (!to) {
+            missing(s);
+            continue;
+        }
+        const ParamState* const base = own ? nullptr : stateOf(c.in(c.targetBase, after.name), s.name);
+        const float value = base ? base->value : s.value;
+        if (ParamState* const at = const_cast<ParamState*>(stateOf(to, s.name))) at->value = value;
+        else if (to->states.size() < kMaxItems) to->states.push_back({s.name, value});
+    }
+    for (const ParamState& s : before.states)
+        if (to && !stateOf(&after, s.name)) std::erase_if(to->states, [&](const ParamState& t) { return t.name == s.name; });
+}
+
+// Whole parts that came or went. One that came or went with the preset is there already
+template <class T>
+void applyWhole(const Change<T>& c, const char* what, EventDef& target, const Lost& lost) {
+    constexpr bool nodes = std::is_same_v<T, NodeDef>; // their places in the event are its own: they stay
+    for (const T& old : c.before) {
+        const std::string& id = idOf(old);
+        const T* const at = withId(c.target, id);
+        if (withId(c.after, id) || !at || (c.beforeBase != c.afterBase && c.in(c.beforeBase, id))) continue;
+        if (nodes) lost("'" + id + "' stays: only settings are taken over, not " + what);
+        else c.target.erase(c.target.begin() + (at - c.target.data()));
+    }
+    for (const T& now : c.after) {
+        const std::string& id = idOf(now);
+        if (withId(c.before, id) || (c.beforeBase != c.afterBase && c.in(c.afterBase, id))) continue;
+        if (nodes) lost("'" + id + "' left out: only settings are taken over, not " + what);
+        else if (idTaken(target, id) || c.target.size() >= kMaxItems) lost("'" + id + "' left out: the name is taken in this event");
+        else c.target.push_back(now);
+    }
+}
+
+} // namespace
+
+void applyItems(const EventDef& before, const EventDef* beforeBase, const EventDef& after, const EventDef* afterBase, EventDef& target, const EventDef* targetBase,
+                const Lost& lost) {
+    if (!hasItems(before) && !hasItems(after)) return;
+    const auto change = [&](auto kind) { return changeOf(kind, before, beforeBase, after, afterBase, target, targetBase); };
+    const auto params = change(&EventDef::params);
+    const auto modulators = change(&EventDef::modulators);
+    const auto nodes = change(&EventDef::nodes);
+    const auto markers = change(&EventDef::markers);
+    const auto curves = change(&EventDef::curves);
+
+    const auto both = [](const auto& c, auto&& visit) { // the parts that are in both versions
+        for (const auto& now : c.after)
+            if (const auto* old = withId(c.before, idOf(now))) visit(*old, now);
+    };
+    both(params, [&](const ParamDef& a, const ParamDef& b) {
+        applyFields(kParamFields, params, a, b, target, lost);
+        applyStates(params, a, b, lost);
+    });
+    both(modulators, [&](const ModulatorDef& a, const ModulatorDef& b) {
+        if (a.kind == b.kind) return applyFields(kModulatorFields, modulators, a, b, target, lost);
+        ModulatorDef* const to = withId(target.modulators, b.name);
+        if (to && to->kind == a.kind) *to = b;
+        else lost("'" + b.name + "' left out: this event has another or none");
+    });
+    both(nodes, [&](const NodeDef& a, const NodeDef& b) {
+        if (a.kind != b.kind) return lost("'" + b.id + "' left out: it became something else");
+        applyFields(kNodeFields, nodes, a, b, target, lost);
+        if (sameHeader(a, b)) return;
+        NodeDef* const to = withId(target.nodes, b.id);
+        const NodeDef *const was = nodes.in(nodes.beforeBase, a.id), *const is = nodes.in(nodes.afterBase, b.id);
+        if (was && is && sameHeader(*was, a) && sameHeader(*is, b)) return; // the preset did it
+        if (!to || to->kind != b.kind || (b.kind == NodeKind::Clip && to->clip.name != a.clip.name)) return lost("'" + b.id + "' left out: this event has another or none");
+        to->clip = b.clip;
+        to->container = b.container;
+    });
+    applyWhole(params, "parameters", target, lost);
+    applyWhole(modulators, "modulators", target, lost);
+    applyWhole(nodes, "parts", target, lost);
+    applyWhole(markers, "markers", target, lost);
+    both(markers, [&](const MarkerDef& a, const MarkerDef& b) {
+        if (a.at == b.at) return;
+        if (MarkerDef* const to = withId(target.markers, b.name)) to->at = b.at;
+        else lost("'" + b.name + "' left out: this event has no such marker");
+    });
+
+    // Curves are known by their two ends
+    const auto find = [](const std::vector<CurveDef>* list, const CurveDef& c) -> const CurveDef* {
+        if (list)
+            for (const CurveDef& o : *list)
+                if (o.from == c.from && o.target == c.target) return &o;
+        return nullptr;
+    };
+    const auto same = [](const CurveDef* a, const CurveDef* b) { return a == b || (a && b && sameHeader(*a, *b)); };
+    for (const CurveDef& old : curves.before)
+        if (!find(&curves.after, old) && !(curves.beforeBase != curves.afterBase && find(curves.beforeBase, old)))
+            std::erase_if(target.curves, [&](const CurveDef& c) { return c.from == old.from && c.target == old.target; });
+    for (const CurveDef& now : curves.after) {
+        const CurveDef* const old = find(&curves.before, now);
+        if (same(old, &now) || (curves.beforeBase != curves.afterBase && same(find(curves.afterBase, now), &now) && same(find(curves.beforeBase, now), old))) continue;
+        const std::string_view part = splitTarget(now.target).part;
+        const bool ends = (withId(target.params, now.from) || withId(target.modulators, now.from)) && (part.empty() || withId(target.nodes, std::string(part)));
+        if (CurveDef* const to = const_cast<CurveDef*>(find(&target.curves, now))) to->points = now.points;
+        else if (ends && target.curves.size() < kMaxItems) target.curves.push_back(now);
+        else lost("curve " + now.from + " -> " + now.target + " left out: this event doesn't have both ends");
+    }
 }
 
 // ---------------------------------------------------------------- Presets

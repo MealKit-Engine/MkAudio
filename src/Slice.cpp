@@ -53,9 +53,9 @@ ma_result sliceRead(ma_data_source* source, void* out, ma_uint64 frames, ma_uint
     const uint64_t at = s.cursor.load(std::memory_order_relaxed);
     const bool again = s.again.load(std::memory_order_relaxed);
     const uint64_t next = at + read;
-    if (looping && s.length > 0 && next >= s.length) {
+    if (looping && s.length > 0 && next >= s.loop.to) {
         s.again.store(true, std::memory_order_relaxed);
-        s.cursor.store(next % s.length, std::memory_order_relaxed);
+        s.cursor.store(s.loop.turned(next), std::memory_order_relaxed);
     } else {
         s.cursor.store(next, std::memory_order_relaxed);
     }
@@ -89,6 +89,7 @@ ma_result sliceRead(ma_data_source* source, void* out, ma_uint64 frames, ma_uint
 ma_result sliceSeek(ma_data_source* source, ma_uint64 frame) {
     Slice& s = of(source);
     if (s.length > 0) frame = std::min<ma_uint64>(frame, s.length);
+    if (s.loop.within(s.length) && s.looping.load(std::memory_order_relaxed)) frame = s.loop.turned(frame);
     s.cursor.store(frame, std::memory_order_relaxed);
     s.joined = false;
     return ma_data_source_seek_to_pcm_frame(&s.inner, s.stream ? s.from + frame : frame);
@@ -111,15 +112,26 @@ ma_result sliceLoop(ma_data_source* source, ma_bool32 loop) {
 const ma_data_source_vtable kSliceVtable = {sliceRead, sliceSeek, sliceFormat, sliceCursor, sliceLength, sliceLoop,
                                             MA_DATA_SOURCE_SELF_MANAGED_RANGE_AND_LOOP_POINT};
 
+uint64_t framesOf(double seconds, double rate) { return static_cast<uint64_t>(std::llround(std::clamp(seconds, 0.0, 1e6) * rate)); }
+
 } // namespace
+
+LoopRegion loopRegion(const ClipCut& cut, uint64_t length, double rate) {
+    if (cut.loopFrom <= 0.0 && cut.loopTo <= 0.0) return {0, length};
+    const uint64_t begin = framesOf(cut.from, rate), end = begin + length;
+    const uint64_t from = cut.loopFrom > 0.0 ? framesOf(cut.loopFrom, rate) : begin;
+    uint64_t to = cut.loopTo > 0.0 ? framesOf(cut.loopTo, rate) : end;
+    if (to > end && to - end <= framesOf(0.005, rate)) to = end; // rounding, and files whose rate was changed
+    if (from < begin || to > end || to < from + kMinLoop) return {0, length};
+    return {from - begin, to - begin};
+}
 
 ma_result openSlice(Slice& s, ma_engine& engine, const ma_sound* decoded, const std::string& file, uint64_t whole, const ClipCut& cut, bool loop, double at,
                     bool again) {
     ma_resource_manager* manager = ma_engine_get_resource_manager(&engine);
     const double rate = ma_engine_get_sample_rate(&engine);
-    const auto framesOf = [&](double seconds) { return static_cast<uint64_t>(std::llround(std::clamp(seconds, 0.0, 1e6) * rate)); };
-    s.from = framesOf(cut.from);
-    const uint64_t to = cut.to > 0.0 ? framesOf(cut.to) : UINT64_MAX;
+    s.from = framesOf(cut.from, rate);
+    const uint64_t to = cut.to > 0.0 ? framesOf(cut.to, rate) : UINT64_MAX;
     if (to <= s.from) return MA_INVALID_ARGS;
     s.stream = !decoded;
     auto start = static_cast<uint64_t>(std::max(at, 0.0) * rate); // as Impl::place does
@@ -128,10 +140,12 @@ ma_result openSlice(Slice& s, ma_engine& engine, const ma_sound* decoded, const 
     const auto measure = [&] { // what of the file plays, and where in it that starts
         s.whole = whole;
         s.length = whole > 0 ? std::min(to, whole) - std::min(s.from, whole) : 0;
+        s.loop = {0, s.length};
         if (s.length == 0) return whole == 0;
-        if (loop && start >= s.length) {
+        if (loop && decoded) s.loop = loopRegion(cut, s.length, rate); // a seek in a stream isn't exact to the sample
+        if (loop && start >= s.loop.to) {
             again = true;
-            start %= s.length;
+            start = s.loop.turned(start);
         }
         start = std::min(start, s.length);
         return true;
@@ -159,11 +173,12 @@ ma_result openSlice(Slice& s, ma_engine& engine, const ma_sound* decoded, const 
     }
     if (decoded) {
         if (s.from > 0 || s.length < s.whole) ma_data_source_set_range_in_pcm_frames(&s.inner, s.from, s.from + s.length);
+        if (s.loop.within(s.length)) ma_data_source_set_loop_point_in_pcm_frames(&s.inner, s.loop.from, s.loop.to);
         ma_data_source_set_looping(&s.inner, loop);
         ma_data_source_seek_to_pcm_frame(&s.inner, start);
     }
-    s.fadeIn = std::min(framesOf(cut.fadeIn), s.length);
-    s.fadeOut = std::min(framesOf(cut.fadeOut), s.length);
+    s.fadeIn = std::min(framesOf(cut.fadeIn, rate), loop ? s.loop.to : s.length);
+    s.fadeOut = std::min(framesOf(cut.fadeOut, rate), s.length);
     s.looping.store(loop, std::memory_order_relaxed);
     s.again.store(again, std::memory_order_relaxed);
     s.cursor.store(start, std::memory_order_relaxed);

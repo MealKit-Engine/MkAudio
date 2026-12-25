@@ -1,7 +1,7 @@
 #pragma once
 
 // The mixer's insides, shared by Mixer.cpp (public functions, clips, banks, dialogue lines), MixerVoices.cpp, MixerParts.cpp, MixerBuses.cpp
-// MixerMusic.cpp and Timeline.cpp
+// MixerMusic.cpp, MixerTools.cpp and Timeline.cpp
 #include "mkaudio/Mixer.h"
 
 #include "BusEffects.h"
@@ -15,6 +15,7 @@
 #include <cmath>
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace mkaudio {
@@ -33,15 +34,20 @@ constexpr uint32_t kMaxPicks = 1024;     // clips one round of a timeline has in
 constexpr int64_t kForever = INT64_MAX;  // engine frame that never comes
 constexpr double kLookahead = 0.05;      // seconds ahead music/stinger times are scheduled (the audio thread mixes in chunks)
 
-// Reads clip files through Desc::readFile (Mixer.cpp)
+using FileBytes = std::shared_ptr<const std::vector<uint8_t>>;
+
+// Reads clip files for miniaudio (Mixer.cpp): through Desc::readFile, or from the disk
 struct ReaderVfs {
     ma_vfs_callbacks cb{}; // first member: miniaudio casts the ma_vfs* to ma_vfs_callbacks*
-    const std::function<bool(const std::string&, std::vector<uint8_t>&)>* read = nullptr;
+    ma_default_vfs disk;
+    const std::function<bool(const std::string&, std::vector<uint8_t>&)>* read = nullptr; // null: the disk
     uint64_t maxBytes = 0; // Desc::maxFileBytes
-    struct Kept { // the file openable() just read, for the open right after it
+    struct Kept { // the file openable() just read, for the opens right after it
         std::string path;
-        std::vector<uint8_t> bytes;
+        FileBytes bytes;
     } kept;
+    // Files that reloadClip read whole and could decode. Until the end of the next update they are opened as they were then, whatever is on the disk now
+    std::unordered_map<std::string, FileBytes> held;
 };
 
 // What a file was like: the same stamp is taken as the same contents
@@ -49,6 +55,13 @@ struct FileStamp {
     uint64_t size = 0;
     int64_t version = 0; // write time, or a hash of the bytes (Desc::readFile)
     bool operator==(const FileStamp&) const = default;
+};
+bool diskStamp(const std::string& path, FileStamp& out); // false: no such file
+// A file streams play from memory. Several of one path: it changed, and old sounds go on with what they opened
+struct StreamedFile {
+    std::string path; // empty: nobody else is to open it
+    FileStamp stamp;
+    std::weak_ptr<const std::vector<uint8_t>> bytes; // those who play it hold it
 };
 struct KnownFile {
     FileStamp stamp;
@@ -76,6 +89,21 @@ struct Random {
     float range(float a, float b) { return a + (b - a) * (static_cast<float>(next() >> 8) / 16777216.0f); }
 };
 
+// The last samples of a bus, for Mixer::spectrum. The audio thread writes, the main thread reads
+struct SpectrumTap {
+    static constexpr uint32_t kRing = 8192, kSize = 4096;
+    std::atomic<float> ring[kRing] = {};
+    std::atomic<uint64_t> written{0};
+    uint32_t bus = 0;   // main thread only: whose it is
+    uint64_t start = 0; // and `written` when it became so
+    void write(const float* samples, uint32_t frames, uint32_t channels) {
+        uint64_t at = written.load(std::memory_order_relaxed);
+        for (uint32_t f = 0; f < frames; ++f, ++at)
+            ring[at % kRing].store((samples[f * channels] + samples[f * channels + (channels > 1 ? 1 : 0)]) * 0.5f, std::memory_order_release);
+        written.store(at, std::memory_order_release);
+    }
+};
+
 // Node after each bus: equalizer → lowpass (snapshots) → compressor → echo → reverb → limiter (each on buses that have it) → peak meter,
 // loudness (master).
 // The main thread writes the atomics, the audio thread keeps the rest
@@ -99,6 +127,7 @@ struct FxNode {
     std::atomic<float> loudest{-1.0f};       // highest level since the main thread took it (-1: nothing mixed since then)
     std::atomic<bool> echoOn{false};
     std::atomic<float> echo[3] = {};         // time, feedback, mix
+    std::atomic<SpectrumTap*> spectrum{nullptr}; // the mixer owns it until shutdown
     uint32_t rate = 48000;
     // audio thread only
     Equalizer equalizer;
@@ -151,6 +180,7 @@ struct MusicTrack {
     uint64_t from = 0;         // frame of the stems it starts at (playMusicFrom)
     int64_t origin = 0;        // engine frame of beat 0 (start + offset - from: before 0 for a track that began in its middle)
     uint64_t end = UINT64_MAX; // engine frame it's silent after (stopping)
+    float heard = 1.0f;        // as Voice::heard
 };
 
 struct Clip {
@@ -204,7 +234,7 @@ struct PartVoice {
     Slice slice;
     ClipCut cut;       // how the slice was opened
     bool cutFades = false; // Impl::fadeCuts: a short fade ends at its cut
-    bool whole = false;    // it needs none: its loop comes out whole there
+    bool whole = false;    // it needs none: its loop comes out whole there, and what follows is its beginning
     uint32_t pick = 0; // which of Instance::picks
 };
 
@@ -295,6 +325,7 @@ struct Voice {
     double from = 0.0;     // point of the clip it starts at (seek before it is mixed), seconds
     Vec3 lastPosition, velocity; // m/s, eased (Doppler)
     std::unique_ptr<Instance> live; // the event has a Program
+    float heard = 1.0f; // 0 while Mixer::setAudition silences it. It doesn't count as less audible
 };
 
 // A dialogue line that waits for its turn
@@ -341,13 +372,26 @@ inline bool together(Container c) { return c == Container::Blend || c == Contain
 
 inline bool repeats(const EventDef& d) { return !d.loop && (d.repeatMin > 0.0f || d.repeatMax > 0.0f); }
 
-struct PcmStream; // Mixer.cpp
+// A mono float PCM stream played through a miniaudio data source (voice chat): one writer (game thread), one reader (audio thread)
+struct PcmStream {
+    ma_data_source_base base;
+    ma_sound sound;
+    bool soundOk = false;
+    uint32_t rate = 48000;
+    uint32_t id = 0;
+    uint32_t bus = 0;
+    float heard = 1.0f; // as Voice::heard
+    static constexpr uint32_t kRing = 1u << 16;
+    std::vector<float> ring = std::vector<float>(kRing, 0.0f);
+    std::atomic<uint64_t> write{0};
+    std::atomic<uint64_t> readPos{0};
+};
 
 struct Mixer::Impl {
     std::vector<std::unique_ptr<PcmStream>> streams;
     uint32_t nextStream = 1;
     ma_engine engine;
-    ReaderVfs vfs; // with Desc::readFile
+    ReaderVfs vfs;
     bool ready = false;
     bool muted = false;
     Desc desc;
@@ -355,6 +399,7 @@ struct Mixer::Impl {
     std::vector<std::unique_ptr<Clip>> clips;
     std::unordered_map<std::string, uint32_t> clipOf; // file → clips
     std::unordered_map<std::string, KnownFile> files; // openable()
+    std::vector<StreamedFile> streamed;
     std::vector<EventInfo> events;
     std::unique_ptr<Voice[]> voices;
     std::vector<GivenParam> globals;
@@ -381,6 +426,9 @@ struct Mixer::Impl {
     uint32_t linePriority = 0;
     bool lineStarted = false; // its subtitle doesn't have the line's length yet
     double lineFree = 0.0;    // the next one may start
+    std::unordered_set<std::string> muteEvents, soloEvents, muteBuses, soloBuses; // Mixer::setAudition
+    bool auditioning = false; // there are some, or a sound still comes back
+    std::unique_ptr<SpectrumTap> tap; // from the first setSpectrum on
 
     void log(LogLevel level, const std::string& text) const;
 
@@ -395,6 +443,10 @@ struct Mixer::Impl {
     uint32_t clip(const std::string& file, bool stream);
     // Disk files bigger than Desc::maxFileBytes are refused (files from a pack are checked when they are read)
     bool tooBig(const std::string& path);
+    bool inWhole() const { return desc.readFile || desc.streamFromMemory; } // files are read whole, also for streams
+    bool readWhole(const std::string& path, std::vector<uint8_t>& out) const; // any thread. false: missing, or bigger than Desc::maxFileBytes
+    // In the very way the resource manager does. miniaudio's other ways to open an OGG take one that ends just after its headers, and this one doesn't
+    bool opens(const std::string& path);
     // Whether a decoder can open the file as it is now. Every file is asked before miniaudio's resource manager sees it: opening one it can't read
     // leaves it writing to freed memory (0.11.25). A file is tried again when its stamp changed
     bool openable(const std::string& path);
@@ -487,6 +539,7 @@ struct Mixer::Impl {
     bool filtered(const Voice& v, const Instance::Pick& p) const; // it needs a lowpass
     // How the clip is cut and faded
     ClipCut cutOf(const EventDef& d, const Program& p, const Instance::Pick& pick) const;
+    void turn(const EventInfo& e, Instance::Pick& p); // counts the cursor of a loop from its last time round, before its length changes
     // After setEvents: `was` is the voice's old event, v.event the new one
     void rebind(Voice& v, const EventInfo& was);
     bool loops(const Voice& v) const; // goes on until it is stopped
@@ -530,6 +583,14 @@ struct Mixer::Impl {
     // ---------------------------------------------------------------- Mix: snapshots, ducking, reverb
     void updateMix(double dt);
 
+    // ---------------------------------------------------------------- For tools (MixerTools.cpp)
+    bool silences() const { return !muteEvents.empty() || !soloEvents.empty() || !muteBuses.empty() || !soloBuses.empty(); }
+    bool heard(const std::string* event, uint32_t bus) const; // by setAudition. event null: music or a stream
+    void audition(double dt); // eases Voice::heard and the others
+    bool reload(const std::string& file);
+    bool letGo(Voice& v, uint32_t clip); // closes a voice that plays the clip and keeps its place. false: it isn't to be opened again
+    void restartMusic(const std::string& file, uint64_t length); // the tracks with this stem, whose new length that is
+
     // ---------------------------------------------------------------- Music
     uint64_t engineFrame() const { return ma_engine_get_time_in_pcm_frames(&engine); }
     uint64_t lookahead() const { return static_cast<uint64_t>(kLookahead * ma_engine_get_sample_rate(&engine)); }
@@ -542,11 +603,13 @@ struct Mixer::Impl {
     float stemWeight(const MusicDef& d, uint32_t stem, uint32_t count) const;
     void stopTrack(MusicTrack& t, uint64_t at, uint64_t fade);
     void freeTrack(MusicTrack& t);
-    void startTrack(const MusicDef& d, uint64_t at, uint64_t from = 0);
+    bool startTrack(const MusicDef& d, uint64_t at, uint64_t from = 0, bool fades = true); // false: no stem of it could be opened
     void playMusic(std::string_view name, const Quantize* at);
     void playMusicFrom(std::string_view name, double seconds);
     // Position in the stems of a track that plays, from the frames it has played (a stream's own cursor runs ahead of what is heard)
     double musicSeconds(const MusicTrack& t, const MusicDef& d, uint64_t length) const;
+    // Frame of the stems after `at` frames from their beginning: a loop has gone round
+    uint64_t musicFrame(const MusicDef& d, uint64_t at, uint64_t length) const;
     void stopMusic(float fadeSeconds);
     void updateMusic(double dt);
 };

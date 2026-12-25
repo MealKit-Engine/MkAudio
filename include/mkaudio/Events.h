@@ -59,6 +59,8 @@
 // Headers are read before the lines that set their parts, wherever they stand in the block.
 // Objects of a preset are inherited by kind: "<id>.<key>" changes one in place, a header of a kind replaces all of that kind, and
 // "none parameters|modulators|curves|structure|markers" drops them. An own part wins over one of the preset with the same id. A list or text the preset has is emptied by its key alone ("clips").
+// A clip that loops can have a loop region: "<id>.loopFrom <seconds>" and "<id>.loopTo <seconds>".
+// "folder weapons/guns", "tag loud combat" and "color e06c4a" sort the tool's list. The mixer doesn't read them, and a preset doesn't hand them on.
 // An event parameter (`param`) that is also declared takes its range from the declaration.
 //
 // Versions: writing uses the lowest version that holds the contents (eventsFormatOf), so a file without the features of 3 stays a 2 and older readers
@@ -108,6 +110,11 @@ bool changePreset(EventFile& file, std::string_view name, const EventDef& preset
 // Makes an event from another preset (empty = none: its values stay as they are). What it set itself stays, the rest comes from the preset.
 // `lost`: as in changePreset. false, and nothing changes: no such preset. For a preset, do it on a copy and give that to changePreset
 bool setBase(const EventFile& file, EventDef& event, std::string_view base, std::vector<std::string>* lost = nullptr);
+
+// Gives `target` what changed from `before` to `after` (two versions of one event), and nothing else: one edit for several events. Settings that were
+// taken away go back to what the preset of `target` has. Clip lists change only where target has the same clips, and new or removed clips, groups and
+// tracks don't. `lost` gets what target has no place for, e.g. a setting of a part it doesn't have
+void applyChange(const EventFile& file, const EventDef& before, const EventDef& after, EventDef& target, std::vector<std::string>* lost = nullptr);
 
 // Every clip of an event: the plain list, clip parts and the lists of groups
 void forEachClip(EventDef& event, const std::function<void(ClipRef&)>& visit);

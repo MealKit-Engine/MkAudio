@@ -533,6 +533,150 @@ void testBigFile() {
     CHECK(f.events.size() == 10000 && f.events[9999].volume == 0.6f && read < 5.0 && write < 5.0 && change < 5.0); // far over what they take, for a slow machine
 }
 
+EventFile good(const std::string& text) {
+    EventFile f;
+    std::vector<ParseMessage> messages;
+    CHECK(parseEvents("@format audio-events 3\n\n" + text, f, &messages) && messages.empty());
+    for (const ParseMessage& m : messages) std::printf("  line %u: %s\n", m.line, m.text.c_str());
+    return f;
+}
+std::string linesOf(const EventFile& file, const EventDef& e) { // of the event alone
+    EventFile f;
+    f.presets = file.presets;
+    f.events = {e};
+    const std::string text = writeEvents(f);
+    return text.substr(text.find("\nevent ") + 1);
+}
+
+// Folder, tags and color (of one event or preset alone), and loop points
+void testListKeys() {
+    const std::string text = "preset base\nvolume 0.5\nfolder presets\ntag old\ncolor 112233\n\nevent a\nbase base\n\nevent b\nbase base\nfolder weapons/big guns\ntag loud combat\ncolor 00e06c\n"
+                             "clip x x.wav\nx.loop true\nx.loopFrom 0.1234567\nx.loopTo 2.0000002\n";
+    const EventFile f = good(text);
+    CHECK(f.presets[0].folder == "presets" && f.presets[0].tags == std::vector<std::string>{"old"} && f.presets[0].color == 0x112233);
+    CHECK(f.events[0].volume == 0.5f && f.events[0].folder.empty() && f.events[0].tags.empty() && !f.events[0].hasColor);
+    CHECK(f.events[1].folder == "weapons/big guns" && f.events[1].tags == (std::vector<std::string>{"loud", "combat"}) && f.events[1].hasColor && f.events[1].color == 0xE06C);
+    CHECK(f.events[1].nodes[0].loopFrom == 0.1234567f && f.events[1].nodes[0].loopTo == 2.0000002f);
+    const std::string written = writeEvents(f);
+    CHECK(written.substr(written.find("preset ")) == text);
+    // An event that sets the same as its preset keeps its lines: it doesn't have them from there
+    EventFile same = f;
+    same.events[0].folder = "presets";
+    CHECK(linesOf(same, same.events[0]) == "event a\nbase base\nfolder presets\n");
+    // ... also through a change of the preset
+    EventDef p = f.presets[0];
+    p.folder = "other";
+    p.volume = 0.6f;
+    CHECK(changePreset(same, "base", p) && same.events[0].folder == "presets" && same.events[1].folder == "weapons/big guns" && same.events[1].volume == 0.6f);
+    for (const char* key : {"folder x", "tag x", "color 000000"}) {
+        EventFile one = good("event a\n" + std::string(key) + "\n");
+        CHECK(eventsFormatOf(one) == 3);
+    }
+    std::vector<ParseMessage> messages;
+    EventFile bad;
+    for (const char* color : {"red", "12345", "1234567", "0x1234", "-12345"}) { // a warning: the sound is fine
+        messages.clear();
+        CHECK(parseEvents("@format audio-events 3\n\nevent a\ncolor " + std::string(color) + "\n", bad, &messages) && messages.size() == 1 && !messages[0].error && !bad.events[0].hasColor);
+    }
+}
+
+// One edit for several events
+void testApplyChange() {
+    const EventFile f = good("preset soft\nvolume 0.5\npitch 0.8\nparameter speed\nspeed.max 10\n\npreset loud\nvolume 2\npriority 9\n\n"
+                             "event a\nbase soft\nclips a.wav\nweights 1\nvolume 0.7\nfadeIn 0.2\nfolder one\ntag x\nclip boom b.wav\nboom.volume 0.3\nboom.at 1\nclip gone c.wav\n"
+                             "modulator m lfo\nm.rate 2\ncurve m volume 0:0 1:1\ncurve speed boom.pitch 0:1 1:2\n\n"
+                             "event b\nbase soft\nclips other.wav\nvolume 0.9\ncooldown 3\npitchRandom 0.1\nfadeIn 0.4\ntag y\nclip boom d.wav\nboom.volume 0.6\nboom.weight 5\n\n"
+                             "event c\nvolume 0.4\nclips a.wav\n");
+    std::vector<std::string> lost;
+    const auto apply = [&](const EventDef& after, size_t to) {
+        EventDef target = f.events[to];
+        lost.clear();
+        applyChange(f, f.events[0], after, target, &lost);
+        return linesOf(f, target);
+    };
+    const std::string b = linesOf(f, f.events[1]);
+    const auto with = [](std::string text, const std::string& from, const std::string& to) {
+        CHECK(text.find(from) != std::string::npos);
+        return text.replace(text.find(from), from.size(), to);
+    };
+    CHECK(apply(f.events[0], 1) == b && lost.empty()); // nothing changed
+    // Set, and set back to what each one's preset has. The rest is left alone
+    EventDef after = f.events[0];
+    after.fadeIn = 0.3f;
+    after.color = 0xFF;
+    after.hasColor = true;
+    after.nodes[0].volume = 0.25f;
+    CHECK(apply(after, 1) == with(with(with(b, "fadeIn 0.4", "fadeIn 0.3"), "tag y\n", "tag y\ncolor 0000ff\n"), "boom.volume 0.6", "boom.volume 0.25") && lost.empty());
+    CHECK(apply(after, 2) == "event c\nclips a.wav\nvolume 0.4\nfadeIn 0.3\ncolor 0000ff\n" && lost == std::vector<std::string>{"c: 'boom.volume' left out: this event has no 'boom'"});
+    after = f.events[0];
+    after.volume = 0.5f; // the preset's
+    after.fadeIn = 0.0f;
+    after.tags.clear();
+    after.nodes[0].volume = 1.0f;
+    CHECK(apply(after, 1) == with(with(with(with(b, "volume 0.9\n", ""), "fadeIn 0.4\n", ""), "tag y\n", ""), "boom.volume 0.6\n", "") && lost.empty());
+    CHECK(apply(after, 2) == "event c\nclips a.wav\n" && lost.size() == 1); // no preset: the default
+    // Clips only where they are the same
+    after = f.events[0];
+    after.clips.push_back({"new.wav", {}});
+    after.weights = {1.0f, 2.0f};
+    CHECK(apply(after, 1) == b && lost.size() == 2);
+    CHECK(apply(after, 2) == "event c\nclips a.wav new.wav\nweights 1 2\nvolume 0.4\n" && lost.empty());
+    // Another file, and parts that come and go
+    after = f.events[0];
+    after.nodes[0].clip.name = "z.wav";
+    after.nodes.pop_back();
+    CHECK(apply(after, 1) == b && lost.size() == 1);
+    after = f.events[0];
+    after.nodes.push_back(after.nodes[0]);
+    after.nodes.back().id = "more";
+    CHECK(apply(after, 1) == b && lost.size() == 1);
+    // Modulators and curves come and go with what they need
+    after = f.events[0];
+    after.modulators.push_back(defaultModulator(ModulatorKind::Adsr));
+    after.modulators.back().name = "env";
+    after.curves.push_back({"env", "boom.volume", {{0.0f, 0.0f}, {1.0f, 1.0f}}});
+    after.curves.push_back({"m", "pitch", {{0.0f, 0.0f}, {1.0f, 1.0f}}});
+    after.modulators[0].rate = 3.0f;
+    CHECK(apply(after, 1) == with(b, "clip boom", "modulator env adsr\ncurve env boom.volume 0:0 1:1\nclip boom") && lost.size() == 2); // it has no m
+    const EventFile both = [&] {
+        EventFile file = f;
+        applyChange(f, f.events[0], after, file.events[1]);
+        EventDef back = file.events[1];
+        applyChange(f, after, f.events[0], back);
+        CHECK(linesOf(f, back) == b);
+        return file;
+    }();
+    CHECK(both.events[1].modulators.size() == 1);
+    // A setting of the preset's parameter
+    after = f.events[0];
+    after.params[0].max = 20.0f;
+    after.params[0].states.push_back({"fast", 15.0f});
+    CHECK(apply(after, 1) == with(b, "cooldown 3\ntag y\n", "cooldown 3\ntag y\nspeed.max 20\nspeed.state fast 15\n") && lost.empty());
+    // Set back to the preset: an event with another preset gets what that one has
+    {
+        const EventFile two = good("preset p\nparameter speed\nspeed.max 10\n\npreset q\nparameter speed\nspeed.max 5\n\nevent a\nbase p\nspeed.max 20\n\nevent b\nbase q\nspeed.max 7\n");
+        EventDef back = two.events[0], to = two.events[1];
+        back.params[0].max = 10.0f;
+        applyChange(two, two.events[0], back, to);
+        CHECK(to.params[0].max == 5.0f && linesOf(two, to) == "event b\nbase q\n");
+    }
+    // Another preset: each keeps what it set itself
+    after = f.events[0];
+    CHECK(setBase(f, after, "loud") && after.volume == 0.7f && after.priority == 9);
+    after.priority = 4;
+    EventDef target = f.events[1];
+    lost.clear();
+    applyChange(f, f.events[0], after, target, &lost);
+    CHECK(target.base == "loud" && target.volume == 0.9f && target.pitch == 1.0f && target.priority == 4 && target.cooldown == 3.0f && target.nodes[0].volume == 0.6f);
+    // Files stay with their clips
+    EventFile found = f;
+    resolveClips(found, [](const std::string& name) { return "/" + name; });
+    after = found.events[0];
+    after.nodes[0].volume = 0.1f;
+    applyChange(found, found.events[0], after, found.events[1]);
+    CHECK(found.events[1].nodes[0].clip.file == "/d.wav" && found.events[1].clips[0].file == "/other.wav");
+}
+
 } // namespace
 
 void formatTests() {
@@ -545,6 +689,8 @@ void formatTests() {
     testStructureChecks();
     testClipParts();
     testCurveValue();
+    testListKeys();
+    testApplyChange();
     testDamagedFiles();
     testBigFile();
 }

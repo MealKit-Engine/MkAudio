@@ -292,8 +292,10 @@ void Mixer::Impl::schedule(Voice& v, PartVoice& part) {
         ma_sound_set_fade_in_pcm_frames(sound, static_cast<float>(into) / static_cast<float>(fade), 1.0f, static_cast<ma_uint64>(fade - into));
     // A loop that comes out whole meets the next round without a gap (Slice::joins: a frame later). Another one is cut in the middle of its wave
     const int64_t lasts = p.end == kForever ? 0 : events[v.event].program->rounds && p.at <= t.loopStart ? t.span() : p.end - p.start;
-    const double turns = p.length > 0.0 ? static_cast<double>(lasts) / t.rate * p.speed / p.length : 0.0;
-    part.whole = std::fabs(turns - std::round(turns)) * p.length * t.rate <= 1.0;
+    const LoopRegion& loop = part.slice.loop;
+    const double turn = loop.to < part.slice.length ? static_cast<double>(loop.to) / t.rate : p.length;
+    const double turns = turn > 0.0 ? static_cast<double>(lasts) / t.rate * p.speed / turn : 0.0;
+    part.whole = loop.from == 0 && std::fabs(turns - std::round(turns)) * turn * t.rate <= 1.0;
     ma_sound_set_stop_time_in_pcm_frames(sound, p.end == kForever ? UINT64_MAX : static_cast<ma_uint64>(part.whole ? p.end + 1 : p.end));
 }
 

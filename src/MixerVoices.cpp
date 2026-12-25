@@ -100,7 +100,13 @@ void Mixer::Impl::seek(Voice& v, double seconds) {
     }
     if (v.live) {
         for (Instance::Pick& p : v.live->picks) p.cursor = v.from;
-        for (size_t i = 0; i < v.live->mixed; ++i) place(v.live->parts[i]->layer, v.from, v.live->picks[v.live->parts[i]->pick].loop);
+        for (size_t i = 0; i < v.live->mixed; ++i) {
+            PartVoice& part = *v.live->parts[i];
+            const double rate = ma_engine_get_sample_rate(&engine);
+            const bool region = part.slice.loop.within(part.slice.length);
+            place(part.layer, region ? (static_cast<double>(part.slice.loop.turned(static_cast<uint64_t>(v.from * rate))) + 0.5) / rate : v.from,
+                  v.live->picks[part.pick].loop);
+        }
         return;
     }
     if (!v.real) return;
@@ -238,6 +244,7 @@ void Mixer::Impl::apply(Voice& v) {
     float volume = d.volume * v.volumeScale * lerpf(d.volumeAtMin, d.volumeAtMax, t) * occlusionGain(v, d);
     const float fade = v.fading ? static_cast<float>(std::clamp((v.fadeEnd - time) / std::max(v.fadeEnd - v.fadeStart, 1e-4), 0.0, 1.0)) : 1.0f;
     if (v.fading && !v.live) volume *= fade;
+    volume *= v.heard;
     if (v.spatial && d.falloff != Falloff::Linear) volume *= attenuation(d.falloff, d.minDistance, d.maxDistance, v.distance);
     const float pitch = d.pitch * v.pitchScale * lerpf(d.pitchAtMin, d.pitchAtMax, t);
     if (v.live) {
@@ -465,6 +472,7 @@ Handle Mixer::Impl::request(std::string_view name, bool spatial, Vec3 position, 
         v.paused = false;
         v.from = 0.0;
         v.lastPosition = position;
+        v.heard = auditioning && !heard(&v.eventName, e->bus) ? 0.0f : 1.0f;
         return handleOf(i);
     }
     cull(e->def.name, "voice limit");

@@ -50,6 +50,9 @@ private:
 // The part lines of an event: all of them, or what differs from its preset
 void writeItems(std::string& out, const EventDef& event, const EventDef* base);
 bool hasItems(const EventDef& event);
+// The part half of applyChange. The bases are the presets, or null
+void applyItems(const EventDef& before, const EventDef* beforeBase, const EventDef& after, const EventDef* afterBase, EventDef& target, const EventDef* targetBase,
+                const std::function<void(const std::string& text)>& lost);
 
 // A curve's target: what of the sound it moves, and the part it is of (empty: the event). "send.<bus>" is one value, whatever dots the bus has
 struct CurveTarget {

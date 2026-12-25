@@ -83,6 +83,9 @@ const char* issueText(Issue issue) {
     case Issue::PastEnd: return "starts after the end of the event: %s";
     case Issue::ScatterFlat: return "a 2D sound has no place to scatter around%s";
     case Issue::TimelineIgnored: return "its start time does nothing, it isn't on a track or in a layer: %s";
+    case Issue::ClipLoopRegion: return "all of the clip loops, its loop points are the wrong way round or outside of what plays: %s";
+    case Issue::ClipLoopIgnored: return "loop points do nothing here, the clip doesn't loop or is streamed: %s";
+    case Issue::BadColor: return "the color isn't RRGGBB: %s";
     case Issue::Memory: return "clips in memory are over the budget: %s";
     }
     return "%s";
@@ -205,6 +208,7 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
             if (param == kMissing || !stateValue(e.params[param], n.when, value)) add(Issue::UnknownState, false, "event", e.name, n.id + ".when " + n.when);
         }
         if (e.chance <= 0.0f) add(Issue::NeverPlays, false, "event", e.name, "chance");
+        if (e.hasColor && e.color > 0xFFFFFFu) add(Issue::BadColor, false, "event", e.name, std::to_string(e.color));
         if (!e.spatial && (e.scatterMin > 0.0f || e.scatterMax > 0.0f || e.scatterHeight > 0.0f)) add(Issue::ScatterFlat, false, "event", e.name);
         if (e.loop && e.length > 0.0f && e.loopStart >= e.length)
             add(Issue::LoopRegion, false, "event", e.name, text("%.2f s to %.2f s", static_cast<double>(e.loopStart), static_cast<double>(e.length)));
@@ -217,6 +221,17 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
             if (n.at > 0.0f && !usesAt(e, n)) add(Issue::TimelineIgnored, false, "event", e.name, n.id);
             const auto past = [&](const NodeDef& part) { return e.length > 0.0f && startOf(e, part) >= static_cast<double>(e.length); };
             if (usesAt(e, n) && past(n) && !(in && past(*in))) add(Issue::PastEnd, false, "event", e.name, n.id);
+            if (n.kind == NodeKind::Clip && (n.loopFrom > 0.0f || n.loopTo > 0.0f)) { // as loopRegion does it
+                const double from = n.loopFrom > 0.0f ? static_cast<double>(n.loopFrom) : static_cast<double>(std::max(n.from, 0.0f)), to = static_cast<double>(n.loopTo);
+                const double seconds = n.clip.file.empty() ? 0.0 : info(n.clip.file).seconds, trim = static_cast<double>(n.to);
+                const double end = trim > 0.0 && seconds > 0.0 ? std::min(trim, seconds) : std::max(trim, seconds); // 0: not known
+                const NodeDef* top = &n;
+                for (uint32_t depth = 0; !top->in.empty() && depth <= kMaxNesting && ids.count(top->in); ++depth) top = &e.nodes[ids[top->in] - 1];
+                if (top->part != Part::Body || (!n.loop && !(e.loop && !comesRound(e))) || e.stream)
+                    add(Issue::ClipLoopIgnored, false, "event", e.name, n.id);
+                else if (from < static_cast<double>(n.from) || (to > 0.0 && to <= from) || (end > 0.0 && (from >= end || to > end + 0.005)))
+                    add(Issue::ClipLoopRegion, true, "event", e.name, n.id + (to > 0.0 ? text(" %.2f s to %.2f s", from, to) : text(" from %.2f s", from)));
+            }
             if (n.kind != NodeKind::Clip || n.clip.file.empty() || (n.from <= 0.0f && n.to <= 0.0f)) continue;
             const double seconds = info(n.clip.file).seconds, from = static_cast<double>(n.from), to = static_cast<double>(n.to);
             if (seconds <= 0.0) continue;

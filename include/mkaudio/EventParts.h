@@ -106,6 +106,9 @@ struct NodeDef {
     float from = 0.0f, to = 0.0f;
     float fadeIn = 0.0f, fadeOut = 0.0f;
     bool loop = false;
+    // A clip that loops plays from `from` to loopTo and then loopFrom to loopTo again and again. Seconds of the file; loopTo 0 = `to`, or the end.
+    // Clips in memory only, a streamed one loops whole
+    float loopFrom = 0.0f, loopTo = 0.0f;
 };
 struct MarkerDef {
     std::string name;

@@ -258,7 +258,26 @@ ClipCut Mixer::Impl::cutOf(const EventDef& d, const Program& p, const Instance::
     if (own == 0) return {};
     const NodeDef& n = d.nodes[own - 1];
     const auto seconds = [](float value) { return static_cast<double>(std::max(value, 0.0f)); };
-    return {seconds(n.from), seconds(n.to), seconds(n.fadeIn), seconds(n.fadeOut)};
+    ClipCut cut{seconds(n.from), seconds(n.to), seconds(n.fadeIn), seconds(n.fadeOut)};
+    if (pick.loop && !d.stream) {
+        cut.loopFrom = seconds(n.loopFrom);
+        cut.loopTo = seconds(n.loopTo);
+    }
+    return cut;
+}
+
+void Mixer::Impl::turn(const EventInfo& e, Instance::Pick& p) {
+    if (!p.loop) return;
+    const uint32_t clip = e.program->holders[p.holder].children[p.child].clip;
+    if (clip == kMissing) return;
+    const double rate = ma_engine_get_sample_rate(&engine);
+    ClipCut cut = cutOf(e.def, *e.program, p);
+    if (!clips[clip]->decoded) cut.loopFrom = cut.loopTo = 0.0;
+    const LoopRegion loop = loopRegion(cut, static_cast<uint64_t>(std::llround(playedOf(e, p) * rate)), rate);
+    const double from = static_cast<double>(loop.from) / rate, to = static_cast<double>(loop.to) / rate;
+    if (to <= from || p.cursor < to) return;
+    p.cursor = from + std::fmod(p.cursor - from, to - from);
+    p.again = true;
 }
 
 void Mixer::Impl::openParts(Voice& v) {
@@ -334,6 +353,7 @@ void Mixer::Impl::rebind(Voice& v, const EventInfo& was) {
             if (v.real && !clock) keepPlace(v);
             for (size_t i = 0; i < live.picks.size(); ++i)
                 if (moved[i] != kMissing) {
+                    if (!(cutOf(was.def, *was.program, live.picks[i]) == cutOf(e.def, *e.program, picks[moved[i]]))) turn(was, live.picks[i]);
                     picks[moved[i]].cursor = live.picks[i].cursor;
                     picks[moved[i]].again = live.picks[i].again;
                 }

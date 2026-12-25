@@ -204,6 +204,13 @@ void App::drawTimeline() {
     }
     if (presetShown()) {
         editPreset([this](EventDef& e) { drawTimelineOf(e); });
+    } else if (showsA()) { // to look at; the edits are in B
+        EventDef a = m_compare->a;
+        a.name = m_compare->event;
+        m_base = baseOf(a, false);
+        ImGui::BeginDisabled();
+        drawTimelineOf(a);
+        ImGui::EndDisabled();
     } else if (eventSelected()) {
         EventDef& e = m_file.events[static_cast<size_t>(m_selected)];
         m_base = baseOf(e, false);

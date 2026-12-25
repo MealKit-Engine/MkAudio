@@ -1,0 +1,32 @@
+# Loop regions, for tests/golden/workflow.golden. The clips are those of format2.events
+@format audio-events 3
+
+event engine
+folder vehicles/car
+tag loop loud
+color e06c4a
+clip hum long.wav
+hum.from 0.1
+hum.to 0.8
+hum.fadeIn 0.15
+hum.fadeOut 0.2
+hum.loop true
+hum.loopFrom 0.3
+hum.loopTo 0.55
+
+event alarm
+loop true
+length 0.7
+track all
+clip bell mid.wav
+bell.in all
+bell.at 0.05
+bell.loop true
+bell.volume 0.5
+bell.loopFrom 0.04
+bell.loopTo 0.12
+clip low low.wav
+low.in all
+low.at 0.4
+low.fadeIn 0.05
+low.fadeOut 0.1
