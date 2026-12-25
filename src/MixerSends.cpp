@@ -122,11 +122,13 @@ void Mixer::Impl::turnWire(Voice& v) {
     const EventDef& d = events[v.event].def;
     Wire& w = *v.wire;
     const float gain = wideGain(v);
-    w.tap.want[0].store(gain, std::memory_order_relaxed);
+    const EventInfo& e = events[v.event];
+    w.tap.want[0].store(v.onlySends && !buses[e.bus]->leads ? 0.0f : gain, std::memory_order_relaxed);
     const std::vector<float> none;
     const std::vector<float>& sends = v.live ? v.live->motion.sends : none;
     for (size_t i = 0; i + 1 < w.to.size() && i < d.sends.size(); ++i) // both lists differ only until rewire
-        w.tap.want[i + 1].store(gain * std::clamp(d.sends[i].amount * (i < sends.size() ? sends[i] : 1.0f), 0.0f, kMaxSend), std::memory_order_relaxed);
+        w.tap.want[i + 1].store(v.onlySends && !buses[e.sendTo[i]]->leads ? 0.0f : gain * std::clamp(d.sends[i].amount * (i < sends.size() ? sends[i] : 1.0f), 0.0f, kMaxSend),
+                                std::memory_order_relaxed);
     if (!w.chain || !v.live) return;
     const std::vector<float>& turned = v.live->motion.effects;
     for (size_t i = 0; i < w.effects.size() && (i + 1) * kEffectSlots <= turned.size(); ++i) {

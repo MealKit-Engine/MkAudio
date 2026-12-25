@@ -175,6 +175,14 @@ void testPitch() {
     for (size_t i = 1; i < kSize / 2; ++i)
         if (std::hypot(re[i], im[i]) > std::hypot(re[best], im[best])) best = i;
     CHECK(closeTo(static_cast<double>(best) * kRate / kSize, 880.0, 5.0));
+
+    // Back at no change it is only late, by the middle of its window: no comb is left
+    const auto chain = chainOf({effect(EffectKind::Pitch, {{"semitones", 7.0f}})});
+    through(*chain, noise(10007, 0.4f));
+    setValue(*chain->slots[0], 0, 0.0f);
+    through(*chain, noise(kRate, 0.4f, 2));
+    const std::vector<float> in = noise(9600, 0.4f, 3);
+    CHECK(apart(in, through(*chain, in), 1200) <= 1e-6f);
 }
 
 void testChorus() {
@@ -310,6 +318,10 @@ void testConvolution() {
         }
     CHECK(apart(in, through(*chainOf({wet}, impulseOf({1.0f})), in), 512) < 1e-6f); // one 1 gives the input
     CHECK(loudest(through(*chainOf({wet}, impulseOf(std::vector<float>(800, 0.0f))), in), 0, frames) == 0.0f); // a silent recording
+    const auto again = chainOf({wet}, impulseOf(noise(5000, 1.0f, 7), 2)); // cleared, it is as new
+    const std::vector<float> first = through(*again, in);
+    again->clear();
+    CHECK(through(*again, in) == first);
 
     // What it costs (ROADMAP A5: spread the parts if one call takes over 1 ms on a slow machine)
     const auto chain = chainOf({wet}, impulseOf(noise(kRate * 2, 1.0f), 2));

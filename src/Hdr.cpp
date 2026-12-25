@@ -20,13 +20,18 @@ void Mixer::Impl::moveHdr(const std::vector<uint32_t>& active, double dt) {
             }
             if (p == 0) break;
         }
-    const auto level = [&](const Voice& v) { return events[v.event].def.loudness + 20.0f * std::log10(std::max(v.audibility, kFaintest)); };
+    const auto level = [&](const Voice& v, float gain = 1.0f) { return events[v.event].def.loudness + 20.0f * std::log10(std::max(v.audibility * gain, kFaintest)); };
+    const auto left = [&](const Voice& v) { // of one that is being stopped. The end part of a timeline doesn't fade
+        if (v.live && v.live->timeline && v.live->timeline->ending) return 1.0f;
+        const float fade = v.fading ? static_cast<float>(std::clamp((v.fadeEnd - time) / std::max(v.fadeEnd - v.fadeStart, 1e-4), 0.0, 1.0)) : 1.0f;
+        return v.live ? fade * v.live->motion.life : fade;
+    };
     std::vector<float> aim(buses.size(), 0.0f);
     const uint64_t frame = engineFrame();
     for (const uint32_t i : active) {
         const Voice& v = voices[i];
         const uint32_t bus = ruler[events[v.event].bus];
-        if (bus != kMissing && v.startAt <= frame && v.heard > 0.0f) aim[bus] = std::max(aim[bus], level(v));
+        if (bus != kMissing && v.startAt <= frame && v.heard > 0.0f) aim[bus] = std::max(aim[bus], level(v, left(v)));
     }
     for (uint32_t i = 0; i < buses.size(); ++i) {
         Bus& b = *buses[i];

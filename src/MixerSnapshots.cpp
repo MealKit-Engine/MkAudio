@@ -70,8 +70,8 @@ void Mixer::Impl::findTargets() {
             b->now = b->def;
             applyNumbers(*b);
             if (b->chain) setValues(*b->chain, b->def.effects);
-            for (size_t i = 0; i < b->sendOut.size(); ++i)
-                if (b->sendOut[i]) b->tap->want[b->sendOut[i]].store(std::clamp(b->def.sends[i].amount, 0.0f, kMaxSend), std::memory_order_relaxed);
+            for (size_t i = 0; i < b->sendAmount.size(); ++i) b->sendAmount[i] = std::clamp(b->def.sends[i].amount, 0.0f, kMaxSend);
+            writeSends(*b);
         }
     }
     setsWritten = false;
@@ -113,7 +113,9 @@ void Mixer::Impl::setTarget(const SetTarget& t, float value) {
     switch (t.kind) {
     case SetTarget::Kind::Number: b.now.*(t.number->value) = value; return; // applyNumbers follows
     case SetTarget::Kind::Send:
-        if (t.index < b.sendOut.size() && b.sendOut[t.index]) b.tap->want[b.sendOut[t.index]].store(value, std::memory_order_relaxed);
+        if (t.index >= b.sendAmount.size()) return;
+        b.sendAmount[t.index] = value;
+        writeSends(b);
         return;
     case SetTarget::Kind::Effect:
     case SetTarget::Kind::On: break;

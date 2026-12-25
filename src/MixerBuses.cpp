@@ -164,7 +164,9 @@ uint32_t Mixer::Impl::bus(std::string_view name) {
         b->to = {next};
     }
     buses.push_back(std::move(b));
-    return static_cast<uint32_t>(buses.size() - 1);
+    const auto index = static_cast<uint32_t>(buses.size() - 1);
+    if (silences()) findWays();
+    return index;
 }
 
 void Mixer::Impl::applyNumbers(Bus& b) {
@@ -187,6 +189,8 @@ void Mixer::Impl::applyNumbers(Bus& b) {
     hdrOn = window || (hdrOn && std::any_of(buses.begin(), buses.end(), [](const auto& o) { return o->now.hdrWindow > 0.0f; }));
     if (!hdrOn && ready)
         for (uint32_t i = 0; i < kVoiceSlots; ++i) voices[i].hdr = 1.0f;
+    if (!hdrOn)
+        for (auto& o : buses) o->top = 0.0f; // a window that comes back starts from nothing
 }
 
 void Mixer::Impl::setEffects(Bus& b, const std::vector<EffectDef>& effects) {
@@ -264,18 +268,24 @@ void Mixer::Impl::route(const std::vector<uint32_t>& parents, const std::vector<
     for (uint32_t i = 0; i < buses.size(); ++i) {
         buses[i]->parent = all[i];
         buses[i]->sendOut.clear();
+        buses[i]->sendTo.clear();
         if (i > 0) to[i].push_back(&buses[all[i]]->group);
     }
     for (size_t s = 0; s < sends.size(); ++s) {
         const auto [from, target] = sends[s];
         Bus& b = *buses[from];
+        b.sendTo.push_back(target);
         b.sendOut.push_back(plays[s] ? static_cast<uint32_t>(to[from].size()) : 0);
         if (plays[s]) to[from].push_back(&buses[target]->group);
         else tell("bus " + b.name + ": " + (from == 0 ? std::string("master can't send") : "the send to " + buses[target]->name + " leads back to it") + " - left out");
     }
     // All that changes goes away before anything new comes: no loop is there in between
-    std::vector<uint32_t> changed;
-    for (uint32_t i = 1; i < buses.size(); ++i) {
+    std::vector<uint32_t> changed, each; // each: in the order of the file, which is the order miniaudio adds them up in
+    for (const uint32_t i : order)
+        if (i > 0) each.push_back(i);
+    for (uint32_t i = 1; i < buses.size(); ++i)
+        if (std::find(order.begin(), order.end(), i) == order.end()) each.push_back(i);
+    for (const uint32_t i : each) {
         Bus& b = *buses[i];
         if (b.to == to[i]) continue;
         changed.push_back(i);
@@ -294,20 +304,27 @@ void Mixer::Impl::route(const std::vector<uint32_t>& parents, const std::vector<
         if (openTap(*b.tap, engine, b.to)) continue;
         b.tap.reset();
         b.to.resize(1);
-        b.sendOut.assign(b.sendOut.size(), 0);
+        std::fill(b.sendOut.begin(), b.sendOut.end(), 0u);
         ma_node_attach_output_bus(&b.fx, 0, b.to[0], 0);
     }
     for (const auto& b : buses) {
-        if (!b->tap) continue;
-        b->tap->want[0].store(1.0f, std::memory_order_relaxed);
-        for (size_t s = 0; s < b->sendOut.size(); ++s)
-            if (b->sendOut[s]) b->tap->want[b->sendOut[s]].store(std::clamp(b->def.sends[s].amount, 0.0f, kMaxSend), std::memory_order_relaxed);
+        b->sendAmount.clear();
+        for (size_t s = 0; s < b->sendOut.size(); ++s) b->sendAmount.push_back(std::clamp(b->def.sends[s].amount, 0.0f, kMaxSend));
     }
+    findWays(); // writes them
     for (const uint32_t i : changed)
         if (Bus& b = *buses[i]; b.tap) {
             ma_node_attach_output_bus(&b.fx, 0, &b.tap->base, 0);
             gate.start(*b.tap);
         }
+}
+
+void Mixer::Impl::writeSends(Bus& b) {
+    if (!b.tap) return;
+    const bool all = !soloing() || b.under || b.behind; // otherwise only what goes to a soloed bus
+    b.tap->want[0].store(all || buses[b.parent]->leads ? 1.0f : 0.0f, std::memory_order_relaxed);
+    for (size_t s = 0; s < b.sendOut.size() && s < b.sendAmount.size(); ++s)
+        if (b.sendOut[s]) b.tap->want[b.sendOut[s]].store(all || buses[b.sendTo[s]]->leads ? b.sendAmount[s] : 0.0f, std::memory_order_relaxed);
 }
 
 void Mixer::Impl::updateMix(double dt) {
@@ -317,12 +334,13 @@ void Mixer::Impl::updateMix(double dt) {
         s.weight = std::clamp(s.weight + (s.on ? step : -step), 0.0f, 1.0f);
         s.amount += std::clamp(s.intensity - s.amount, -step, step);
     }
-    // What snapshots of a higher priority leave of one on this bus. An output preset covers nothing and isn't covered: it is for the ears, not the game
-    const auto uncovered = [&](const SnapshotState& s, const std::string& name) {
+    // What snapshots of a higher priority leave of one on this bus, for the volume and for the low-pass: one that says nothing about it covers nothing.
+    // An output preset covers nothing and isn't covered: it is for the ears, not the game
+    const auto uncovered = [&](const SnapshotState& s, const std::string& name, bool volumes) {
         float left = 1.0f;
         for (const SnapshotState& o : snapshots)
             if (!s.def.output && !o.def.output && o.def.priority > s.def.priority && o.strength() > 0.0f &&
-                std::any_of(o.def.buses.begin(), o.def.buses.end(), [&](const SnapshotBus& sb) { return sb.bus == name; }))
+                std::any_of(o.def.buses.begin(), o.def.buses.end(), [&](const SnapshotBus& sb) { return sb.bus == name && (volumes ? sb.volume != 1.0f : sb.lowpass > 0.0f); }))
                 left *= 1.0f - o.strength();
         return left;
     };
@@ -354,9 +372,9 @@ void Mixer::Impl::updateMix(double dt) {
             if (s.strength() <= 0.0f) continue;
             for (const SnapshotBus& sb : s.def.buses) {
                 if (sb.bus != b.name) continue;
-                const float weight = s.strength() * uncovered(s, b.name);
-                volume *= lerpf(1.0f, std::max(sb.volume, 0.0f), weight);
+                volume *= lerpf(1.0f, std::max(sb.volume, 0.0f), s.strength() * uncovered(s, b.name, true));
                 if (sb.lowpass > 0.0f) {
+                    const float weight = s.strength() * uncovered(s, b.name, false);
                     const float c = kOpenCutoff * std::pow(std::min(sb.lowpass, kOpenCutoff) / kOpenCutoff, weight);
                     lowpass = lowpass > 0.0f ? std::min(lowpass, c) : c;
                 }

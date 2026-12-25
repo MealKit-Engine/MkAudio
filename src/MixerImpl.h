@@ -163,6 +163,12 @@ struct Bus {
     std::vector<ma_node*> to;     // where it goes: its parent, then the sends that play
     std::unique_ptr<Tap> tap;     // only with sends
     std::vector<uint32_t> sendOut; // by def.sends: its output of the tap, 0 = it doesn't play
+    std::vector<uint32_t> sendTo;  // and the bus it goes to
+    std::vector<float> sendAmount; // with the snapshots
+    // Mixer::setAudition (findWays). Solo: it or one above it is soloed; what goes in comes to a soloed bus, by parents or sends; soloed sound goes through it
+    bool under = false, leads = false, behind = false;
+    bool fed = false;    // something is sent to it or one below it
+    float audition = 1.0f; // as Voice::heard, of one that is fed: a muted return
     float top = 0.0f;    // HDR: dB of the loudest sound
     float volume = 1.0f; // player volume
     float mix = 1.0f;    // mix volume (BusDef)
@@ -366,6 +372,7 @@ struct Voice {
     Vec3 lastPosition, velocity; // m/s, eased (Doppler)
     std::unique_ptr<Instance> live; // the event has a Program
     float heard = 1.0f; // 0 while Mixer::setAudition silences it. It doesn't count as less audible
+    bool onlySends = false; // another bus is soloed: only what goes there is heard of it
     float hdr = 1.0f;   // gain by the HDR of its bus
     std::unique_ptr<Wire> wire; // while it is mixed, only with effects or sends. The gain of the whole sound is on it then, not on the layers
 };
@@ -488,7 +495,7 @@ struct Mixer::Impl {
 
     // ---------------------------------------------------------------- Buses
     uint32_t bus(std::string_view name);
-    void applyBusVolume(Bus& b) { ma_sound_group_set_volume(&b.group, b.volume * b.mix * b.duck * b.snapshot); }
+    void applyBusVolume(Bus& b) { ma_sound_group_set_volume(&b.group, b.volume * b.mix * b.duck * b.snapshot * b.audition); }
     void setBuses(const std::vector<BusDef>& given);
     void applyNumbers(Bus& b); // Bus::now to its effects
     void setEffects(Bus& b, const std::vector<EffectDef>& effects); // before Bus::def takes them
@@ -652,6 +659,7 @@ struct Mixer::Impl {
 
     // ---------------------------------------------------------------- Mix: snapshots, ducking, reverb
     void updateMix(double dt);
+    void writeSends(Bus& b); // their amounts, and what solo leaves of them
     void setSnapshots(std::vector<SnapshotDef> defs);
     void chooseOutput(); // turns the preset called `output` on, the others off
     void findTargets(); // after snapshots or buses changed
@@ -662,7 +670,9 @@ struct Mixer::Impl {
 
     // ---------------------------------------------------------------- For tools (MixerTools.cpp)
     bool silences() const { return !muteEvents.empty() || !soloEvents.empty() || !muteBuses.empty() || !soloBuses.empty(); }
-    bool heard(const std::string* event, uint32_t bus) const; // by setAudition. event null: music or a stream
+    bool soloing() const { return !soloEvents.empty() || !soloBuses.empty(); }
+    void findWays(); // of the buses, after the routing, the events or setAudition changed
+    bool heard(const EventInfo* event, uint32_t bus) const; // by setAudition. event null: music or a stream
     void audition(double dt); // eases Voice::heard and the others
     bool reload(const std::string& file);
     bool letGo(Voice& v, uint32_t clip); // closes a voice that plays the clip and keeps its place. false: it isn't to be opened again

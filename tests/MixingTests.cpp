@@ -105,6 +105,88 @@ void testOff() {
     std::vector<HdrInfo> hdr;
     q.mixer.hdr(hdr);
     CHECK(tapsMade() == taps && chainsBuilt() == chains && hdr.empty() && q.log.empty());
+
+    // The same samples to the bit with all of it in the file and turned off
+    const auto play = [&](bool written) {
+        Quiet m;
+        BusDef low = sfx, top = master;
+        EventDef one = curved, other = event("other", kShort);
+        one.volumeRandom = other.pitchRandom = 0.2f;
+        other.repeatMax = 0.05f;
+        SnapshotDef pause = s;
+        std::vector<SnapshotDef> snapshots{pause};
+        if (written) {
+            for (uint32_t kind = 0; kind < kEffectKinds; ++kind) {
+                if (static_cast<EffectKind>(kind) == EffectKind::Convolution) continue; // it has no recording here
+                EffectDef d = defaultEffect(static_cast<EffectKind>(kind));
+                d.id = "x" + std::to_string(kind);
+                d.on = false;
+                (low.effects.size() < kMaxBusEffects ? low : top).effects.push_back(d);
+            }
+            one.loudness = 12.0f; // no bus has a window
+            SnapshotDef high = s, night = s;
+            high.name = "high";
+            high.priority = 9;
+            high.sets = {{"sfx", "x0.on", 1.0f}};
+            night.name = "night";
+            night.output = true;
+            snapshots.push_back(high);
+            snapshots.push_back(night);
+        }
+        m.mixer.setBuses({low, top});
+        m.mixer.setSnapshots(snapshots);
+        m.mixer.setEvents({one, other});
+        m.mixer.play2D("curved");
+        m.mixer.play2D("other");
+        m.mixer.setSnapshot("pause", true);
+        return renderLeft(m.mixer, 1.0);
+    };
+    const std::vector<float> plain = play(false);
+    CHECK(peakOf(plain, 0.0, 0.5) > 0.05f && plain == play(true) && chainsBuilt() > chains);
+}
+
+// Mute and solo go by where the sound comes to: returns too
+void testReturns() {
+    const float full = 16000.0f / 32768.0f;
+    EventDef dry = event("dry", kTone), wet = event("wet", kTone);
+    dry.loop = wet.loop = true;
+    dry.volume = 0.1f;
+    dry.bus = "ui";
+    wet.sends = {{"hall", 0.5f}, {"cave", 0.25f}};
+    const auto play = [&](bool byBus) { // the sends are the event's, or its bus's
+        Quiet q;
+        BusDef sfx = busDef("sfx");
+        EventDef e = wet;
+        if (byBus) std::swap(sfx.sends, e.sends);
+        q.mixer.setBuses({sfx, busDef("fx"), busDef("hall", "fx"), busDef("cave", "fx")});
+        q.mixer.setEvents({dry, e});
+        q.mixer.play2D("dry");
+        q.mixer.play2D("wet");
+        // As gains on the left: how loud all of it is (the copies are a frame apart at most)
+        const auto level = [&](const Audition& a, double want) {
+            q.mixer.setAudition(a);
+            renderLeft(q.mixer, 0.2);
+            const float now = peakOf(renderLeft(q.mixer, 0.1), 0.0, 0.1) / full;
+            CHECK(closeTo(now, want, 0.01));
+            if (!closeTo(now, want, 0.01)) std::printf("  %s: %g, not %g\n", byBus ? "bus" : "event", static_cast<double>(now), want);
+        };
+        level({}, 1.85);
+        level({.muteBuses = {"hall"}}, 1.35);
+        level({.muteBuses = {"fx"}}, 1.1); // above both
+        level({.soloBuses = {"hall"}}, 0.5);
+        level({.soloBuses = {"cave"}}, 0.25);
+        level({.soloBuses = {"fx"}}, 0.75);
+        level({.soloBuses = {"sfx"}}, 1.75); // a source with all of its sends
+        level({.soloEvents = {"wet"}}, 1.75);
+        level({.soloBuses = {"hall", "ui"}}, 0.6);
+        level({.muteBuses = {"sfx"}, .soloBuses = {"hall"}}, 0.0);
+        q.mixer.setAudition({.soloBuses = {"hall"}});
+        q.mixer.setBuses({sfx, busDef("fx"), busDef("hall", "fx"), busDef("cave", "fx")}); // read again meanwhile
+        level({.soloBuses = {"hall"}}, 0.5);
+        level({}, 1.85);
+    };
+    play(false);
+    play(true);
 }
 
 // ---------------------------------------------------------------- Sends
@@ -389,6 +471,9 @@ void testRecording() {
     q.mixer.setBuses({sfx});
     q.mixer.setBuses({sfx});
     CHECK(heardAt("click") < 5.0 && logged(q, "cannot read mkaudio_x_gone.wav for a convolution") == 1 && !busInfo(q.mixer, "sfx").effects[0].on);
+    writeSamples("mkaudio_x_gone.wav", samples); // there it is
+    CHECK(q.mixer.reloadClip("mkaudio_x_gone.wav") && closeTo(heardAt("click"), 5312.0, 4.0) && busInfo(q.mixer, "sfx").effects[0].on);
+    std::remove("mkaudio_x_gone.wav");
 }
 
 // ---------------------------------------------------------------- HDR
@@ -439,6 +524,32 @@ void testHdr() {
     std::vector<HdrInfo> none;
     q.mixer.hdr(none);
     CHECK(none.empty() && voice("step").hdr == 0.0f);
+
+    // One that fades out lets the others come back
+    {
+        Quiet m;
+        BusDef sfx = busDef("sfx");
+        sfx.hdrWindow = 30.0f;
+        sfx.hdrRelease = 0.0f;
+        m.mixer.setBuses({sfx});
+        EventDef blast = event("blast", kTone);
+        blast.loop = true;
+        blast.loudness = 20.0f;
+        m.mixer.setEvents({blast});
+        const Handle b = m.mixer.play2D("blast");
+        renderLeft(m.mixer, 0.5);
+        m.mixer.stop(b, 2.0f);
+        renderLeft(m.mixer, 1.0); // half: 6 dB less
+        std::vector<HdrInfo> all;
+        m.mixer.hdr(all);
+        CHECK(all.size() == 1 && closeTo(all[0].top, 14.0, 0.5));
+        sfx.hdrWindow = 0.0f; // off and on again: from nothing
+        m.mixer.setBuses({sfx});
+        sfx.hdrWindow = 30.0f;
+        m.mixer.setBuses({sfx});
+        m.mixer.hdr(all);
+        CHECK(all.size() == 1 && all[0].top == 0.0f);
+    }
 
     // A window alone changes no bit
     const auto play = [](float window) {
@@ -498,6 +609,15 @@ void testSnapshots() {
     q.mixer.setSnapshotIntensity("high", 1.0f);
     for (int i = 0; i < 29; ++i) volume();
     CHECK(closeTo(volume(), 0.9, 0.002)); // half a second
+
+    // What a higher one doesn't say anything about it leaves alone
+    q.mixer.setSnapshots({snapshot("quiet", 0, {{"sfx", 0.25f, 2000.0f}}), snapshot("water", 10, {{"sfx", 1.0f, 800.0f}}), snapshot("loud", 20, {{"sfx", 0.5f}})});
+    q.mixer.setSnapshot("quiet", true);
+    q.mixer.setSnapshot("water", true);
+    CHECK(closeTo(volume(), 0.25, 1e-6) && closeTo(busInfo(q.mixer, "sfx").lowpass, 800.0, 0.1));
+    q.mixer.setSnapshot("water", false);
+    q.mixer.setSnapshot("loud", true);
+    CHECK(closeTo(volume(), 0.5, 1e-6) && closeTo(busInfo(q.mixer, "sfx").lowpass, 2000.0, 0.1));
 
     // Values: a sound's level through what they set
     Quiet v;
@@ -847,6 +967,7 @@ void mixingTests() {
     CHECK(writeWav(kTone, 0.5, 440.0) && writeWav(kShort, 0.1, 440.0));
     testSwaps();
     testOff();
+    testReturns();
     testSends();
     testSendLoops();
     testSendCurve();

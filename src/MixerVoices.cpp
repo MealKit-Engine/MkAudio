@@ -496,7 +496,7 @@ Handle Mixer::Impl::request(std::string_view name, bool spatial, Vec3 position, 
         v.from = 0.0;
         v.lastPosition = position;
         v.hdr = 1.0f;
-        v.heard = auditioning && !heard(&v.eventName, e->bus) ? 0.0f : 1.0f;
+        v.heard = auditioning && !heard(e, e->bus) ? 0.0f : 1.0f;
         return handleOf(i);
     }
     cull(e->def.name, "voice limit");

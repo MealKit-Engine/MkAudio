@@ -70,8 +70,8 @@ public:
 
     void clear() {
         for (int c = 0; c < 2; ++c)
-            for (std::vector<float>* v : {&m_in[c], &m_out[c], &m_xr[c], &m_xi[c]}) std::fill(v->begin(), v->end(), 0.0f);
-        m_at = m_newest = 0;
+            for (std::vector<float>* v : {&m_in[c], &m_out[c]}) std::fill(v->begin(), v->end(), 0.0f);
+        m_at = m_newest = m_filled = 0; // the spectra of a long recording are megabytes, and this runs on the audio thread: they just don't count
     }
 
     // One frame in, the wet one of 512 frames ago out
@@ -95,6 +95,7 @@ private:
         for (std::vector<float>& in : m_in) std::copy(in.begin() + kConvolverBlock, in.end(), in.begin());
         m_fft.run(m_re.data(), m_im.data());
         m_newest = m_newest == 0 ? parts - 1 : m_newest - 1; // older ones follow it in the ring
+        m_filled = std::min(m_filled + 1, parts);
         const size_t row = m_newest * kConvolverBins;
         for (size_t k = 0; k < kConvolverBins; ++k) {
             const size_t mirror = (kConvolverFft - k) % kConvolverFft;
@@ -110,7 +111,7 @@ private:
             float* const yi = m_yi[c].data();
             std::fill_n(yr, kConvolverBins, 0.0f);
             std::fill_n(yi, kConvolverBins, 0.0f);
-            for (size_t p = 0; p < parts; ++p) {
+            for (size_t p = 0; p < m_filled; ++p) {
                 const size_t at = (m_newest + p) % parts * kConvolverBins;
                 add(yr, yi, m_xr[c].data() + at, m_xi[c].data() + at, m_impulse->re[from].data() + p * kConvolverBins, m_impulse->im[from].data() + p * kConvolverBins);
             }
@@ -142,6 +143,7 @@ private:
     std::vector<float> m_xr[2], m_xi[2];  // spectra of the last blocks in, a ring by part
     std::vector<float> m_yr[2], m_yi[2];
     size_t m_at = 0, m_newest = 0;
+    size_t m_filled = 0; // parts of the ring that hold something
 };
 
 } // namespace mkaudio

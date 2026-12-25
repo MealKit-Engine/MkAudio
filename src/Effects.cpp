@@ -185,13 +185,18 @@ struct PitchEffect : Effect {
     double at = 0.0; // 0..1
     explicit PitchEffect(uint32_t rate) : window(0.05 * rate), line(0.05, rate) {}
     void process(float* s, uint32_t frames, const float* v) override {
-        const double step = (1.0 - std::pow(2.0, static_cast<double>(v[0]) / 12.0)) / window;
+        const double step = (1.0 - std::pow(2.0, static_cast<double>(v[0]) / 12.0)) / window, back = 0.25 / window;
         for (uint32_t f = 0; f < frames; ++f, s += 2) {
             line.write(s[0], s[1]);
             const double other = at < 0.5 ? at + 0.5 : at - 0.5, wave = std::sin(kTurn * 0.5 * at);
             const float a = static_cast<float>(wave * wave), b = 1.0f - a;
             for (uint32_t c = 0; c < 2; ++c) s[c] += v[1] * (a * line.read(at * window, c) + b * line.read(other * window, c) - s[c]);
-            at += step;
+            if (step == 0.0) { // back at no change: within 50 ms to where one tap plays alone, or the two would comb for good
+                const double rest = at < 0.25 ? 0.0 : at < 0.75 ? 0.5 : 1.0;
+                at = std::fabs(rest - at) <= back ? rest : at + std::copysign(back, rest - at);
+            } else {
+                at += step;
+            }
             at -= std::floor(at);
         }
     }
@@ -230,7 +235,7 @@ struct RadioEffect : Effect {
         if (v[0] != low || v[1] != high) {
             low = v[0];
             high = v[1];
-            for (int i = 0; i < 2; ++i) bands[i].highpass(static_cast<double>(low), rate);
+            for (int i = 0; i < 2; ++i) bands[i].highpass(std::min(static_cast<double>(low), rate * 0.45), rate);
             for (int i = 2; i < 4; ++i) bands[i].lowpass(std::min(static_cast<double>(high), rate * 0.45), rate);
         }
         drive.set(v[2]);

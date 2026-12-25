@@ -365,6 +365,7 @@ void Mixer::Impl::setEvents(std::vector<EventDef> defs) {
     std::swap(events, next); // next: the old ones
     freeUnused();
     followBuses();
+    findWays();
     // Playing sounds find their new definitions by name (vanished events stop)
     for (uint32_t i = 0; i < kVoiceSlots; ++i) {
         Voice& v = voices[i];
@@ -996,7 +997,7 @@ void Mixer::buses(std::vector<BusInfo>& out) const {
                        b.fx.limiterGain.load(std::memory_order_relaxed), b.fx.compressorOn.load(std::memory_order_relaxed),
                        b.fx.compressorGain.load(std::memory_order_relaxed), {}, {}});
         for (size_t s = 0; s < b.sendOut.size(); ++s)
-            if (b.sendOut[s]) out.back().sends.push_back({b.def.sends[s].bus, b.tap->want[b.sendOut[s]].load(std::memory_order_relaxed)});
+            if (b.sendOut[s]) out.back().sends.push_back({b.def.sends[s].bus, b.sendAmount[s]});
         for (const EffectDef& e : b.def.effects) {
             const Chain::Slot* const slot = b.chain ? b.chain->find(e.id) : nullptr; // none: more than play, or its recording is missing
             out.back().effects.push_back({e.id, e.kind, slot && slot->on.load(std::memory_order_relaxed), slot ? slot->gain.load(std::memory_order_relaxed) : 1.0f});
