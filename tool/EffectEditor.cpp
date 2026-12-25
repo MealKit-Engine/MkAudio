@@ -145,6 +145,7 @@ const char* busKeyText(std::string_view key) {
     if (key == "duckRelease") return tr("Ducking: release");
     if (key == "hdrWindow") return tr("HDR: window");
     if (key == "hdrRelease") return tr("HDR: release");
+    if (key == "sub") return tr("subwoofer");
     if (const char* text = simpleKeyText(key)) return text;
     for (const BusKey& k : busKeys())
         if (key == k.key.name) return k.key.name;
