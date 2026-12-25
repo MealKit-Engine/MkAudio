@@ -250,7 +250,6 @@ void Mixer::Impl::setLayer(Layer& l, const Voice& v, float volume, float pitch, 
     const EventDef& d = events[v.event].def;
     // miniaudio plays what has no direction twice as loud as what has one
     if (const float focus = placer(l) ? 0.0f : v.focus; focus != l.focus) ma_sound_set_directional_attenuation_factor(&l.sound, l.focus = focus);
-    if (v.earsAt > 0) volume = 0.0f;
     ma_sound_set_volume(&l.sound, l.around ? volume : volume / (2.0f - l.focus));
     ma_sound_set_pitch(&l.sound, v.detour.on ? pitch * dopplerOf(v, d) : pitch);
     if (v.spatial) { // left-handed → miniaudio right-handed
@@ -280,7 +279,7 @@ void Mixer::Impl::apply(Voice& v) {
     const EventInfo& e = events[v.event];
     const EventDef& d = e.def;
     if (v.spatial && v.eared != headphones.load(std::memory_order_relaxed)) turnEars(v);
-    else v.earsAt = 0;
+    else if (std::exchange(v.earsAt, 0) > 0) fadeBack(v, -1.0f); // on and off again at once
     const float t = curveT(v, d);
     float volume = d.volume * v.volumeScale * lerpf(d.volumeAtMin, d.volumeAtMax, t) * occlusionGain(v, d);
     const float fade = v.fading ? static_cast<float>(std::clamp((v.fadeEnd - time) / std::max(v.fadeEnd - v.fadeStart, 1e-4), 0.0, 1.0)) : 1.0f;

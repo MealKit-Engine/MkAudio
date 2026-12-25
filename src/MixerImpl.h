@@ -826,6 +826,19 @@ struct Mixer::Impl {
     float dopplerOf(const Voice& v, const EventDef& d) const; // by where it is, not by where it seems to be
     bool openEars();
     void turnEars(Voice& v); // to setHeadphones, once it is silent
+    void fadeBack(Voice& v, float from); // after that. -1: from as loud as it is
+    // Its layers that have begun: the others keep the fade they start with, a sound knows one
+    template <class Do>
+    void eachSounding(Voice& v, uint64_t frame, Do&& what) {
+        if (!v.live) {
+            if (v.startAt <= frame) eachLayer(v, what);
+            return;
+        }
+        for (size_t i = 0; i < v.live->mixed; ++i) {
+            PartVoice& part = *v.live->parts[i];
+            if (v.live->timeline ? v.live->picks[part.pick].start <= static_cast<int64_t>(frame) : v.startAt <= frame) what(part.layer);
+        }
+    }
     // Frames until the end of a sound is heard
     int64_t behind(const Voice& v) const { return v.eared ? 2 * static_cast<int64_t>(kSpatialBlock) : 0; }
     Vec3 seenBy(const Head& h, Vec3 position) const; // +x right, +y up, +z ahead of it

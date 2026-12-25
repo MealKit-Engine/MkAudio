@@ -167,7 +167,7 @@ void Mixer::Impl::runTimeline(Voice& v) {
         p.done = p.done || (!p.loop && playedOut(live.parts[i]->layer));
     }
     for (Instance::Pick& p : live.picks) p.done = p.done || (p.end != kForever && now > p.end + (p.open ? behind(v) : 0)) || (!p.open && !p.loop && now > p.start && p.cursor >= p.length);
-    if (t.ending && time >= v.fadeEnd)
+    if (t.ending && time >= v.fadeEnd + static_cast<double>(behind(v)) / t.rate)
         for (Instance::Pick& p : live.picks) p.done = p.done || p.part != Part::End;
 
     // The body comes right after the start part, wherever its pitch puts that end
@@ -301,6 +301,7 @@ void Mixer::Impl::schedule(Voice& v, PartVoice& part) {
 
 // Loops that are cut soon fade out over their last few ms
 void Mixer::Impl::fadeCuts(Voice& v) {
+    if (v.earsAt > 0) return; // it is silent, or soon
     const Timeline& t = *v.live->timeline;
     const auto now = static_cast<int64_t>(engineFrame()), fade = t.frame(kCutFade);
     for (size_t i = 0; i < v.live->mixed; ++i) {

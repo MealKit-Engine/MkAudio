@@ -357,7 +357,7 @@ struct Desc {
     uint64_t clipBudgetBytes = 0;
     Speakers speakers = Speakers::Stereo;
     uint32_t maxListeners = 1; // of setListeners, up to kMaxListeners
-    // Directions for headphones (Spatializer.h), for setHeadphones. Nothing touches it before that, and shutdown() lets it go. Only in stereo with one listener
+    // Directions for headphones (Spatializer.h), for setHeadphones. init() opens it, so give one only if it may be wanted; shutdown() lets it go. Only in stereo with one listener
     std::shared_ptr<Spatializer> spatializer;
     // The language a voice file is spoken in, for the later subtitles that fit it (Cue). Asked once when such a sound starts; the sound keeps the answer.
     // Empty, or without this: the one of setLanguage

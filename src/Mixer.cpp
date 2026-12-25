@@ -464,6 +464,7 @@ void Mixer::Impl::setEvents(std::vector<EventDef> defs) {
         const EventInfo& was = kept[v.event] == kMissing ? next[v.event] : events[kept[v.event]];
         if (const EventInfo* e = find(v.eventName)) {
             v.event = static_cast<uint32_t>(e - events.data());
+            if (otherFiles(was.def, e->def)) v.asked = false; // another language: its cues
             rebind(v, was);
             if (v.used) rewire(v, false);
             if (v.marks.state == MarkClock::State::Runs) v.marks.state = MarkClock::State::Lost;
@@ -570,6 +571,7 @@ bool Mixer::init(const Desc& desc) {
     m->rng.reseed(seed);
     m->musicRng.reseed(seed ^ 0x6d75736963ull);
     setMuted(desc.muted);
+    m->openEars(); // a spatializer may load its data beside the game, for the rate it learns here
     return true;
 }
 
