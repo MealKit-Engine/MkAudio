@@ -401,6 +401,29 @@ void testHeadphones() {
         for (size_t i = 1; i < s.right.size(); ++i) step = std::fmax(step, std::fmax(std::fabs(s.right[i] - s.right[i - 1]), std::fabs(s.left[i] - s.left[i - 1])));
         CHECK(step < 0.05f); // no click
     }
+    for (const float at : {0.405f, 0.41f, 0.415f, 0.425f}) // a part that begins just while it changes, and one where it is turned off again at once
+        for (const bool back : {false, true}) {
+            Mixer m;
+            open(m, std::make_shared<Ears>());
+            EventDef late = hum("late");
+            late.loop = false;
+            late.container = Container::Layer;
+            NodeDef part;
+            part.id = "part";
+            part.clip = late.clips[0];
+            part.at = at;
+            late.nodes = {part};
+            late.clips.clear();
+            m.setEvents({late});
+            m.play("late", {1.0f, 0.0f, 3.0f});
+            const Stereo s = run(m, 0.6, [&](int i) {
+                if (i == 40) CHECK(m.setHeadphones(true));
+                if (i == 42 && back) CHECK(m.setHeadphones(false));
+            });
+            float step = 0.0f;
+            for (size_t i = 1; i < s.right.size(); ++i) step = std::fmax(step, std::fabs(s.right[i] - s.right[i - 1]));
+            CHECK(step < 0.05f && peakOf(s.right, 0.0, 0.4) == 0.0f && peakOf(s.right, 0.5, 0.6) > 0.05f);
+        }
     Mixer m;
     open(m, std::make_shared<Ears>());
     m.setEvents(events);

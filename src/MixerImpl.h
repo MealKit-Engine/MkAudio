@@ -382,6 +382,7 @@ struct Layer {
     bool lpf_ = false;
     float cutoff = 0.0f; // the lowpass currently applied (not rebuilt if the same)
     float focus = 1.0f;  // miniaudio's directional factor now
+    bool leaves = false; // it fades out for Voice::earsAt. One that begins after that is silent until then
     std::unique_ptr<SurroundNode> around; // on more than two speakers. After the lowpass
     std::unique_ptr<SpatialNode> ears;    // with Mixer::setHeadphones, in the same place. Never both
     std::unique_ptr<Slice> measured;      // EventDef::mouth, without a Program: what the sound reads through

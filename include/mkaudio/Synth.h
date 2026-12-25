@@ -47,7 +47,8 @@ const char* synthShapeName(SynthShape shape);
 uint32_t synthKeyNamed(SynthKind kind, std::string_view name); // its number in synthKeys, 0xFFFFFFFF: none
 float synthValue(const SynthDef& def, std::string_view key);   // as it plays (in range), 0 without such a key
 
-// Wind and engines go on until they are stopped if the event loops. Without that they end after their key "length", as Ui always does
+// Wind and engines go on until they are stopped if the event loops. Without that, and in one that comes round (it loops with a "length", a track or a part
+// that begins later: comesRound), they end after their key "length", as Ui always does
 bool synthEndless(SynthKind kind);
 double synthSeconds(const SynthDef& def); // that length
 

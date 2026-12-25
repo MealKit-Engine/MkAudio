@@ -120,7 +120,10 @@ void Mixer::Impl::turnEars(Voice& v) {
     const uint64_t frame = engineFrame();
     if (v.earsAt == 0) {
         v.earsAt = frame + frames(0.03f); // the fade begins with the next block of the device
-        eachSounding(v, frame, [&](Layer& l) { ma_sound_set_fade_in_pcm_frames(&l.sound, -1.0f, 0.0f, frames(0.02f)); });
+        eachSounding(v, frame, [&](Layer& l) {
+            ma_sound_set_fade_in_pcm_frames(&l.sound, -1.0f, 0.0f, frames(0.02f));
+            l.leaves = true;
+        });
         return;
     }
     if (frame < v.earsAt + static_cast<uint64_t>(behind(v))) return;
@@ -145,7 +148,8 @@ void Mixer::Impl::fadeBack(Voice& v, float from) {
     const double begun = v.startAt > 0 ? static_cast<double>(v.startAt) : static_cast<double>(frame) - (time - v.startTime) * ma_engine_get_sample_rate(&engine);
     const double rest = begun + static_cast<double>(frames(events[v.event].def.fadeIn)) - static_cast<double>(frame);
     const uint64_t length = std::max<uint64_t>(frames(0.02f), rest > 0.0 ? static_cast<uint64_t>(rest) : 0);
-    eachSounding(v, frame, [&](Layer& l) { ma_sound_set_fade_in_pcm_frames(&l.sound, from, 1.0f, length); });
+    eachSounding(v, frame, [&](Layer& l) { ma_sound_set_fade_in_pcm_frames(&l.sound, l.leaves ? from : 0.0f, 1.0f, length); });
+    eachLayer(v, [](Layer& l) { l.leaves = false; });
 }
 
 uint32_t Mixer::Impl::nearestHead(Vec3 position) const {

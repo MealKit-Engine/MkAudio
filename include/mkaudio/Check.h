@@ -92,6 +92,7 @@ enum class Issue : uint8_t {
     SynthRange,      // a value of one is outside of its range
     SynthEndless,    // one without an end in a sequence of an event that loops: the next part never comes
     SynthTwoCurves,  // two curves turn one value of it
+    SynthRounds,     // one without an end in an event that comes round: it plays for its length in each round
     Memory,          // all clips together are over the budget (stays the last one)
 };
 inline constexpr uint32_t kMaxNesting = 8; // groups and tracks inside each other

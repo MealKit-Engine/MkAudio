@@ -58,6 +58,7 @@ void Mixer::Impl::closeLayer(Layer& l) {
     l.around.reset();
     l.ears.reset();
     l.focus = 1.0f;
+    l.leaves = false;
     l.sound_ = l.lpf_ = false;
 }
 
@@ -260,6 +261,7 @@ void Mixer::Impl::setLayer(Layer& l, const Voice& v, float volume, float pitch, 
     const EventDef& d = events[v.event].def;
     // miniaudio plays what has no direction twice as loud as what has one
     if (const float focus = placer(l) ? 0.0f : v.focus; focus != l.focus) ma_sound_set_directional_attenuation_factor(&l.sound, l.focus = focus);
+    if (v.earsAt > 0 && !l.leaves) volume = 0.0f; // it hadn't begun, or begins now
     ma_sound_set_volume(&l.sound, l.around ? volume : volume / (2.0f - l.focus));
     ma_sound_set_pitch(&l.sound, v.detour.on ? pitch * dopplerOf(v, d) : pitch);
     if (v.spatial) { // left-handed → miniaudio right-handed

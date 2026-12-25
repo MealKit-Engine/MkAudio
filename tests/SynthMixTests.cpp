@@ -211,7 +211,8 @@ void testChecks() {
     CHECK(parseEvents("event fine\nloop true\nparameter p\nsynth a wind\ncurve p a.tone 0:100 1:900\n\nevent newer\nsynth a rain\n\nevent far\nsynth a wind\na.tone 9000\n\n"
                       "event never\nloop true\ncontainer sequence\nsynth a wind\nsynth b ui\n\n"
                       "event two\nloop true\nparameter p\nparameter q\nsynth a wind\ncurve p a.tone 0:100 1:900\ncurve q a.tone 0:100 1:900\n\n"
-                      "event target\nloop true\nparameter p\nsynth a engine\ncurve p a.cylinders 0:1 1:8\n\nevent empty\n", file));
+                      "event target\nloop true\nparameter p\nsynth a engine\ncurve p a.cylinders 0:1 1:8\n\n"
+                      "event round\nloop true\nlength 4\ncontainer sequence\nsynth a wind\nsynth b ui\nsynth c engine\nc.part end\n\nevent empty\n", file));
     const auto found = [&](Issue issue) {
         std::string out;
         for (const Problem& p : checkEvents(file, {}))
@@ -220,6 +221,7 @@ void testChecks() {
     };
     CHECK(found(Issue::UnknownSynth) == "newer/a rain! " && found(Issue::SynthRange) == "far/a.tone 9000 (50 to 5000) ");
     CHECK(found(Issue::SynthEndless) == "never/a " && found(Issue::SynthTwoCurves) == "two/a.tone " && found(Issue::UnknownTarget) == "target/a.cylinders ");
+    CHECK(found(Issue::SynthRounds) == "round/a ");
     CHECK(found(Issue::NoClips) == "empty/! " && found(Issue::EmptyGroup).empty());
 }
 

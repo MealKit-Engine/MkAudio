@@ -132,6 +132,7 @@ const char* issueText(Issue issue) {
     case Issue::UnknownSynth: return "no such kind of sound without a file: %s";
     case Issue::SynthRange: return "a value out of range plays as the nearest one: %s";
     case Issue::SynthEndless: return "it never ends, so what comes after it is never heard: %s";
+    case Issue::SynthRounds: return "it plays for its length and stops, as the event comes round: %s";
     case Issue::SynthTwoCurves: return "two curves turn the same value, the last one counts: %s";
     case Issue::Memory: return "clips in memory are over the budget: %s";
     }
@@ -416,6 +417,9 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
                 for (const std::string& s : synthTwoCurves(e.curves, n.id, n.synth)) add(Issue::SynthTwoCurves, false, "event", e.name, s);
                 if (picked && container == Container::Sequence && holders[in ? at->second : 0].children > 1 && e.loop && !comesRound(e) && n.synth.other.empty() && synthEndless(n.synth.kind))
                     add(Issue::SynthEndless, false, "event", e.name, n.id);
+                const NodeDef* top = &n;
+                for (uint32_t depth = 0; !top->in.empty() && depth <= kMaxNesting && ids.count(top->in); ++depth) top = &e.nodes[ids[top->in] - 1];
+                if (top->part == Part::Body && comesRound(e) && n.synth.other.empty() && synthEndless(n.synth.kind)) add(Issue::SynthRounds, false, "event", e.name, n.id);
             }
             const auto past = [&](const NodeDef& part) { return e.length > 0.0f && startOf(e, part) >= static_cast<double>(e.length); };
             if (usesAt(e, n) && past(n) && !(in && past(*in))) add(Issue::PastEnd, false, "event", e.name, n.id);

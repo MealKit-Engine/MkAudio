@@ -1357,6 +1357,7 @@ constexpr mkkit::Translation kKorean[] = {
     {"Keep it as it is", "그대로 두기"},
     {"no such kind of sound without a file: %s", "파일 없는 소리에 그런 종류가 없어요: %s"},
     {"a value out of range plays as the nearest one: %s", "범위를 벗어난 값은 가장 가까운 값으로 재생돼요: %s"},
+    {"it plays for its length and stops, as the event comes round: %s", "이벤트가 처음으로 돌아가며 반복되어서, 정해진 길이만큼만 나고 멈춰요: %s"},
     {"it never ends, so what comes after it is never heard: %s", "끝나지 않아서 그다음 소리가 들리지 않아요: %s"},
     {"two curves turn the same value, the last one counts: %s", "두 곡선이 같은 값을 움직여서 마지막 것만 쓰여요: %s"},
     {"Create this track", "이 음악 만들기"},
