@@ -98,6 +98,10 @@ void App::toggleMusic(const std::string& name) {
 }
 
 void App::togglePlay() {
+    if (m_sessionFocused && m_session && m_sessionShown) {
+        playSession(!m_sessionPlays);
+        return;
+    }
     if (m_musicFocused && m_musicSelected >= 0 && m_musicSelected < static_cast<int>(m_file.music.size()))
         toggleMusic(std::string(m_file.music[static_cast<size_t>(m_musicSelected)].name));
     else toggleSound();

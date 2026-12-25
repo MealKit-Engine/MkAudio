@@ -4,6 +4,9 @@
 #ifdef MKAUDIO_TOOL_STEAM
 #include "mkaudio/SteamSpatializer.h"
 #endif
+#ifdef MKAUDIO_TOOL_OPUS
+#include "mkaudio/Opus.h"
+#endif
 
 #include <mkkit/Style.h>
 #include <mkkit/Controls.h>
@@ -106,7 +109,11 @@ void App::startAudio(const std::string& projectDir) {
     }
     m_ears = d.spatializer != nullptr;
 #endif
+#ifdef MKAUDIO_TOOL_OPUS
+    d.decoders = opusDecoders();
+#endif
     m_audio = m_mixer.init(d);
+    m_cpuOn = false;
     if (!m_audio) notify(tr("No audio output device: preview is off"), true);
     m_canHeadphones = m_audio && m_mixer.setHeadphones(true); // whether it can: it stays off until asked for
     if (m_canHeadphones) m_mixer.setHeadphones(false);
@@ -136,6 +143,9 @@ void App::shutdown() {
     m_livePreview.stop(); // the games go back to the saved file
     stopCallbacks();
     stopVoices();
+    dropSession();
+    std::error_code ec;
+    if (!m_encodedFile.empty()) std::filesystem::remove(pathOf(m_encodedFile), ec);
     m_mixer.shutdown();
     m_icons.clear();
 }
@@ -185,6 +195,10 @@ bool App::openProject(const std::string& dir) {
     }
     m_mixer.stopAll();
     m_mixer.stopMusic(0.1f);
+    dropSession();
+    m_banksOff.clear();
+    m_encoded = {};
+    m_settingsRead = 0.0;
 #ifdef MKAUDIO_TOOL_STEAM
     if (const std::vector<std::filesystem::path> files = earFiles(dir); m_audio && !m_ears && std::any_of(files.begin(), files.end(), [](const auto& f) { std::error_code no; return std::filesystem::exists(f, no); })) {
         // The mixer takes them only when it starts. Two workers read through it
@@ -427,7 +441,8 @@ void App::applyToMixer() {
         parseEvents(text, resolved);
     }
     resolveClips(resolved, [this](const std::string& name) { return resolveClip(name); });
-    for (const EventDef& e : resolved.events) m_mixer.loadBank(e.bank); // here every event is heard as if its bank were loaded
+    for (const EventDef& e : resolved.events)
+        if (!m_banksOff.contains(e.bank)) m_mixer.loadBank(e.bank); // here every event is heard as if its bank were loaded
     m_mixer.setBuses(resolved.buses);
     addRowEvents(resolved.events);
     m_mixer.setEvents(resolved.events);
@@ -515,6 +530,8 @@ void App::frame(double dt) {
         m_mixer.update(dt);
         updateDecks();
     }
+    updateSession();
+    updateEncoded();
     checkExternalChange();
     updateWaves();
     updateMeasures();
@@ -559,7 +576,9 @@ void App::frame(double dt) {
         m_spectrumShown = false;
         drawLoudness();
         if (const std::string of = m_spectrumShown ? m_spectrumBus : std::string(); m_audio && of != m_spectrumOf) m_mixer.setSpectrum(m_spectrumOf = of);
+        m_cpuShown = false;
         drawProfiler();
+        if (const bool on = m_audio && m_cpuShown && !m_profileGame; on != m_cpuOn) m_mixer.setProfiling(m_cpuOn = on);
         drawProblems();
         drawLive();
         drawPreview(); // last: a new window takes the focus, and in the strip at the bottom that would bring its tab to the front
@@ -644,7 +663,7 @@ void App::buildCommands(const std::string& userDir) {
     };
     // Not while a menu or a list is open: Esc closes that, Space picks in it
     const auto noPopup = [] { return !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup); };
-    const auto playable = [this] { return m_audio && (eventSelected() || m_sound.active || (m_musicFocused && m_musicSelected >= 0)); };
+    const auto playable = [this] { return m_audio && (m_sessionFocused || eventSelected() || m_sound.active || (m_musicFocused && m_musicSelected >= 0)); };
     using namespace mkkit::keys;
     m_shell.setup(&tr, userDir, iconFont, {
         {.name = trn("Open Project Folder..."), .chord = kOpen, .run = [this] { openProjectDialog(); }, .section = trn("File")},
@@ -1150,6 +1169,7 @@ void App::drawEventRules(EventDef& e) {
         if (ImGui::InputTextWithHint("##bank", tr("always in memory"), bank, sizeof(bank)) && (!bank[0] || validName(bank))) e.bank = bank;
         form::label("");
         check(tr("Stream from disk (music)"), &EventDef::stream);
+        drawCompression(e);
     }
 
     drawLine(e);

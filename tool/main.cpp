@@ -5,8 +5,9 @@
 //     (<project>/tests/audio/<event>.golden, mkaudio/Golden.h): "GOLDEN ok|new|updated|FAIL <event> ...", exit code 1 on a failure
 //   MkAudio --loudness --project <folder> [--event <name>] [--max-peak <dB>]   how loud every event and music track is, without a window:
 //     "LOUDNESS <event|music> <name>: loudest <LUFS>, integrated <LUFS>, peak <dBTP>", exit code 1 if one can't be played or peaks over --max-peak
-//   MkAudio --check --project <folder> [--max-memory <MB>] [--strict]   missing clips, undefined buses, settings that do nothing, unused files:
-//     "CHECK error|warning <event|music|...> <name>: ...", exit code 1 on an error (--strict: also on a warning)
+//   MkAudio --check --project <folder> [--max-memory <MB>] [--strict] [--code <folder>]...   missing clips, undefined buses, settings that do nothing, unused files:
+//     names the code plays that nobody defined, and events nothing plays (--code: where to look, else app, src, sim, view and modules of a project
+//     with a CMakeLists.txt): "CHECK error|warning <event|music|...> <name>: ...", exit code 1 on an error (--strict: also on a warning)
 //   MkAudio --recordings --project <folder> [--language <code>]   lines without a voice: "RECORDINGS missing|placeholder <language> <file> <event>".
 //     Exit code 1 only when the project can't be read
 //   MkAudio --import-dialogue <file.csv> --project <folder>   a dialogue table into the events and assets/strings: "DIALOGUE new|changed|gone <event>".
@@ -18,6 +19,7 @@
 #include "App.h"
 #include "Dialogue.h"
 #include "Markers.h"
+#include "Shipping.h"
 #include "Space.h"
 #include "mkaudio/Check.h"
 #include "mkaudio/Golden.h"
@@ -78,7 +80,7 @@ std::vector<std::string> audioFiles(const std::string& project) {
     return out;
 }
 
-int runCheck(const std::string& project, float maxMemory, bool strict, const std::string& header) {
+int runCheck(const std::string& project, float maxMemory, bool strict, const std::string& header, const std::vector<std::string>& code) {
     mkaudio::EventFile file;
     if (!loadProject(project, file)) {
         std::printf("CHECK FAIL cannot read %s/assets/sounds.events\n", project.c_str());
@@ -88,6 +90,9 @@ int runCheck(const std::string& project, float maxMemory, bool strict, const std
     options.audioFiles = audioFiles(project);
     options.surfaces = mkaudio::tool::sceneSurfaces(pathOf(project) / "assets");
     mkaudio::tool::voiceOptions(pathOf(project) / "assets", mkaudio::tool::textsIn(pathOf(project) / "assets"), options);
+    std::vector<std::filesystem::path> folders;
+    for (const std::string& f : code) folders.push_back(pathOf(f));
+    mkaudio::tool::codeOptions(pathOf(project), folders.empty() ? mkaudio::tool::codeFolders(pathOf(project)) : folders, file, options);
     options.maxClipBytes = static_cast<uint64_t>(std::max(maxMemory, 0.0f) * 1048576.0f);
     int errors = 0, warnings = 0;
     std::vector<mkaudio::ParseMessage> messages; // lines the reader skipped
@@ -360,6 +365,7 @@ int runGolden(const std::string& project, bool update, const std::string& only, 
 
 int main(int argc, char** argv) {
     std::string project, onlyEvent, renderTo, header, dialogue;
+    std::vector<std::string> code;
     bool recordings = false, golden = false, music = false, update = false, loudness = false, check = false, strict = false;
     float maxPeak = 1000.0f, maxMemory = 0.0f;
     mkkit::CommonArgs common; // --frames, --capture, --lang, --select (mkkit/AppFrame.h)
@@ -373,6 +379,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--recordings") == 0) recordings = true;
         else if (std::strcmp(argv[i], "--import-dialogue") == 0 && i + 1 < argc) dialogue = argv[++i];
         else if (std::strcmp(argv[i], "--language") == 0 && i + 1 < argc) voiceLanguage = argv[++i];
+        else if (std::strcmp(argv[i], "--code") == 0 && i + 1 < argc) code.emplace_back(argv[++i]);
         else if (std::strcmp(argv[i], "--strict") == 0) strict = true;
         else if (std::strcmp(argv[i], "--max-memory") == 0 && i + 1 < argc) maxMemory = static_cast<float>(std::atof(argv[++i]));
         else if (std::strcmp(argv[i], "--render") == 0 && i + 1 < argc) renderTo = argv[++i];
@@ -402,7 +409,7 @@ int main(int argc, char** argv) {
             std::printf("--%s needs --project <folder>\n", golden ? "golden" : loudness ? "loudness" : check ? "check" : !renderTo.empty() ? "render" : "header");
             return 1;
         }
-        if (check) return runCheck(project, maxMemory, strict, header);
+        if (check) return runCheck(project, maxMemory, strict, header, code);
         if (!renderTo.empty()) return runRender(project, renderTo, onlyEvent);
         if (!golden && !loudness) return runHeader(project, header);
         return golden ? runGolden(project, update, onlyEvent, music) : runLoudness(project, onlyEvent, maxPeak);

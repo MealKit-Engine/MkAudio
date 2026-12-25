@@ -26,7 +26,6 @@ namespace {
 
 constexpr double kProfileSeconds = 30.0;
 
-float mib(uint64_t bytes) { return static_cast<float>(bytes) / 1048576.0f; }
 
 } // namespace
 
@@ -89,7 +88,8 @@ void App::updateProblems() {
     resolveClips(resolved, [this](const std::string& name) { return resolveClip(name); });
     CheckOptions options;
     options.audioFiles = m_clipFiles;
-    m_checkJob = std::async(std::launch::async, [text = writeEvents(m_file), file = std::move(resolved), options = std::move(options), assets = pathOf(assetsDir()), texts = m_allTexts]() mutable {
+    m_checkJob = std::async(std::launch::async, [text = writeEvents(m_file), file = std::move(resolved), options = std::move(options), assets = pathOf(assetsDir()), texts = m_allTexts, project = pathOf(m_project)]() mutable {
+        codeOptions(project, codeFolders(project), file, options);
         voiceOptions(assets, texts, options);
         options.surfaces = sceneSurfaces(assets);
         return CheckJob{text, checkEvents(file, options), options.surfaces};
@@ -135,6 +135,7 @@ void App::drawProblems() {
     const bool busy = m_checkAsked || m_checkJob.valid();
     const bool current = !m_checkedText.empty() && m_checkedText == writeEvents(m_file);
     if (!busy && !current && !ImGui::IsAnyItemActive()) checkProblems(); // checked again after every edit
+    std::string create;
     ImGui::AlignTextToFramePadding();
     const int errors = static_cast<int>(std::count_if(m_problems.begin(), m_problems.end(), [](const Problem& p) { return p.error; }));
     if (m_checkedText.empty()) ImGui::TextDisabled("%s", tr("Checking..."));
@@ -151,7 +152,13 @@ void App::drawProblems() {
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
             if (ImGui::Selectable(p.name.empty() ? tr("whole project") : p.name.c_str(), false, ImGuiSelectableFlags_SpanAllColumns)) goTo(p);
-            ImGui::SetItemTooltip("%s", p.kind == "clip" ? tr("Click to hear this clip alone") : p.name.empty() ? tr("The sum of all clips") : tr("Click to show it"));
+            const std::string played = p.issue == Issue::UnknownPlayed ? playedIn(p.detail) : std::string();
+            if (!played.empty() && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) create = played;
+            if (!played.empty() && ImGui::BeginPopupContextItem("##create")) {
+                if (ImGui::MenuItem(tr("Create this event"))) create = played;
+                ImGui::EndPopup();
+            }
+            ImGui::SetItemTooltip("%s", !played.empty() ? tr("Double-click to create this event") : p.kind == "clip" ? tr("Click to hear this clip alone") : p.name.empty() ? tr("The sum of all clips") : tr("Click to show it"));
             ImGui::TableNextColumn();
             ImGui::PushStyleColor(ImGuiCol_Text, p.error ? mkkit::danger() : mkkit::warning());
             ImGui::TextWrapped("%s", trf(issueText(p.issue), p.detail.c_str()).c_str());
@@ -161,6 +168,7 @@ void App::drawProblems() {
         ImGui::EndTable();
     }
     ImGui::End();
+    if (!create.empty()) createPlayed(create);
 }
 
 // ---------------------------------------------------------------- Profiler
@@ -204,7 +212,7 @@ void App::sampleProfile() {
 }
 
 void App::drawProfiler() {
-    m_profiling = false;
+    m_profiling = m_sessionFocused = false;
     bool* open = m_shell.dock.panel("Profiler"); // nullptr: closed
     const bool wasGame = m_profileGame;
     if (open) dockWithEvent();
@@ -212,6 +220,7 @@ void App::drawProfiler() {
     if (!shown) {
         if (open) ImGui::End();
         m_samples.clear(); // recorded only while someone can look
+        if (m_sessionPlays) playSession(false);
         return;
     }
     m_profiling = true;
@@ -222,6 +231,14 @@ void App::drawProfiler() {
     if (m_profileGame != wasGame) m_samples.clear();
     ImGui::SameLine();
     if (iconButton(kIconPause, tr("Pause"), false, tr("Keeps the picture still; the sound goes on"), m_profilePaused)) m_profilePaused = !m_profilePaused;
+    form::sameLineIfFits(100.0f * form::dpi());
+    drawSessionButtons();
+    if (m_session && m_sessionShown) {
+        m_sessionFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
+        drawSession();
+        ImGui::End();
+        return;
+    }
     if (m_profileGame && m_live.empty()) {
         mkkit::emptyState(tr("No running game or editor for this project."));
         ImGui::End();
@@ -339,28 +356,8 @@ void App::drawProfiler() {
 
     drawProfilerSpace();
 
-    const Json& live = m_liveJson;
-    if (!m_profileGame || live["banks"].type == Json::Type::Array) { // an older game doesn't say
-        form::section(tr("Clips in memory"));
-        std::vector<BankInfo> banks;
-        uint64_t together = 0;
-        if (m_profileGame) {
-            for (const Json& b : live["banks"].array)
-                banks.push_back({b["name"].str(), b["loaded"].flag(), static_cast<uint32_t>(b["events"].num()), static_cast<uint64_t>(b["bytes"].num())});
-            together = static_cast<uint64_t>(live["stats"]["clipBytes"].num());
-        } else {
-            m_mixer.banks(banks);
-            together = m_mixer.stats().clipBytes;
-        }
-        for (const BankInfo& b : banks) {
-            form::label(b.name.empty() ? tr("Always loaded") : b.name.c_str());
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextUnformatted(trf("%.1f MB, %d event(s)", static_cast<double>(mib(b.bytes)), static_cast<int>(b.events)).c_str());
-        }
-        form::label(tr("Together"));
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(mkkit::format("%.1f MB", static_cast<double>(mib(together))).c_str());
-    }
+    drawCpu();
+    drawBanks();
     ImGui::End();
 }
 

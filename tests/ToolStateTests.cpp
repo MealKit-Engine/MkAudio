@@ -5,6 +5,7 @@
 #include "../tool/Markers.h"
 #include "../tool/Mixing.h"
 #include "../tool/MusicEdit.h"
+#include "../tool/Shipping.h"
 #include "../tool/Space.h"
 #include "../tool/ToolState.h"
 #include "../tool/UserStore.h"
@@ -748,6 +749,31 @@ void testVoiceProgram() {
     std::filesystem::remove_all(folder, ec);
 }
 
+void testShipping() {
+    ShippedAs s = shippedAs("name Game\n", "");
+    CHECK(s.desktop == "vorbis 5" && s.android == "vorbis 5" && s.web == "adpcm");
+    s = shippedAs("shippedSoundQuality 0\nsoundCodecAndroid opus 64\nsoundCodecWeb none\r\n", "auto");
+    CHECK(s.desktop == "none" && s.android == "opus 64" && s.web == "none");
+    s = shippedAs("soundCodecWeb adpcm\n", "opus 32");
+    CHECK(s.desktop == "opus 32" && s.web == "opus 32");
+    std::string bytes;
+    CHECK(fromBase64("aGk=", bytes) && bytes == "hi");
+    CHECK(fromBase64("", bytes) && bytes.empty());
+    CHECK(fromBase64("AP8Q", bytes) && bytes == std::string("\x00\xFF\x10", 3));
+    CHECK(!fromBase64("a*b=", bytes) && !fromBase64("a", bytes));
+    CHECK(playedIn("push (src/Push.cpp:41)") == "push" && playedIn("push") == "push");
+}
+
+void testDataNames() {
+    std::vector<PlayedName> out;
+    feedbackNames("@format feedback 1\nreaction Push\n  sound push\n  soundParam speed\n", "assets/game.feedback", out);
+    CHECK(out.size() == 1 && out[0].name == "push" && out[0].line == 3 && out[0].call);
+    out.clear();
+    std::set<std::string> found;
+    dataNames("field sound \"door.open\" x\nfield other door.opened door.open\n", "a.scene", {"door.open", "push"}, found, out);
+    CHECK(out.size() == 1 && out[0].name == "door.open" && !out[0].call);
+}
+
 } // namespace
 
 // Called by main() of MixerTests.cpp
@@ -780,4 +806,6 @@ void toolStateTests() {
     testCandidates();
     testVoices();
     testVoiceProgram();
+    testShipping();
+    testDataNames();
 }

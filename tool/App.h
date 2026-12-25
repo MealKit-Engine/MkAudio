@@ -4,6 +4,7 @@
 #include "LiveDrops.h"
 #include "LivePreview.h"
 #include "Mixing.h"
+#include "Shipping.h"
 #include "Soundboard.h"
 #include "ToolState.h"
 #include "VoiceProgram.h"
@@ -13,6 +14,7 @@
 #include "mkaudio/Events.h"
 #include "mkaudio/Golden.h"
 #include "mkaudio/Mixer.h"
+#include "mkaudio/Session.h"
 
 #include <imgui.h> // ImVec2
 #include <mkkit/ProjectIcons.h>
@@ -35,6 +37,7 @@
 #include <future>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -76,7 +79,7 @@ public:
     // Project passed from another thread (folder picker dialog)
     void setPendingProject(const std::string& dir);
     void select(const std::string& event); // selects the event with this name (command line --select)
-    enum class FileAsk : uint8_t { ImportTable, ExportTable, ExportMissing };
+    enum class FileAsk : uint8_t { ImportTable, ExportTable, ExportMissing, OpenSession, SaveSession };
     void answerFile(FileAsk what, const std::string& path); // of a file dialog, from another thread
     void* window = nullptr; // SDL_Window* (dialog parent)
     SDL_Renderer* renderer = nullptr;
@@ -826,6 +829,55 @@ private:
     std::deque<Sample> m_samples;
     std::vector<std::string> m_sampleNames;
     bool m_profiling = false, m_profileGame = false, m_profilePaused = false, m_liveFresh = false;
+    // Recorded sessions, CPU, banks, how clips are shipped (SessionPanel.cpp)
+    enum class SessionState : uint8_t { None, Preview, Game, Fetching }; // Fetching: stopped, the rest is still coming from the game
+    struct SessionPart {
+        bool ok = false;
+        uint64_t first = 0, next = 0;
+        std::string head, data;
+    };
+    struct Encoded {
+        std::string clip, codec, bytes, error;
+        double before = 0.0, after = 0.0;
+        bool ok = false, old = false;
+    };
+    const Instance* watchedGame() const; // the first that is ticked
+    void startSession();
+    void stopSession();
+    void updateSession();
+    void finishSession();
+    void openSession();
+    void dropSession();
+    void playSession(bool on);
+    void tookSession(FileAsk what, const std::string& path);
+    void drawSessionButtons();
+    void drawSession();
+    void drawCpu();
+    void drawBanks();
+    void drawCompression(EventDef& e);
+    void encodeClip(const std::string& clip, const std::string& codec);
+    void updateEncoded();
+    void createPlayed(const std::string& name);
+    SessionState m_sessionState = SessionState::None;
+    std::unique_ptr<SessionRecorder> m_recorder;
+    std::unique_ptr<SessionReader> m_session; // that is looked at
+    std::string m_sessionBytes, m_sessionHead;
+    uint64_t m_sessionChunk = 0;  // to ask the game for next
+    uint32_t m_sessionPid = 0, m_sessionStream = 0;
+    size_t m_sessionPushed = 0;   // samples of the sound given to the stream
+    double m_sessionAt = 0.0, m_sessionPoll = 0.0, m_sessionAnswer = 0.0;
+    std::vector<float> m_sessionVoices; // over the time bar
+    std::future<SessionPart> m_sessionJob;
+    bool m_sessionShown = false, m_sessionSaved = true, m_sessionSound = false, m_sessionPlays = false, m_sessionLost = false, m_sessionRecordNext = false, m_sessionFocused = false;
+    bool m_cpuShown = false, m_cpuOn = false, m_cpuOld = false;
+    uint32_t m_cpuPid = 0;
+    double m_cpuAsk = 0.0;
+    std::set<std::string> m_banksOff; // unloaded here
+    std::string m_settingsText; // mealkit.project
+    double m_settingsRead = 0.0;
+    std::future<Encoded> m_encodeJob;
+    Encoded m_encoded;
+    std::string m_encodedFile;
     // Export Event to WAV
     void exportDialog();
     void exportWav(const std::string& path);

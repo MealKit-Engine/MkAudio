@@ -603,16 +603,23 @@ void App::answerFile(FileAsk what, const std::string& path) {
 void App::askFile(FileAsk what) {
     if (m_project.empty()) return;
     static const SDL_DialogFileFilter filters[] = {{"CSV", "csv;tsv;txt"}};
+    static const SDL_DialogFileFilter sessions[] = {{"MKAS", "mkas"}};
     SDL_Window* parent = static_cast<SDL_Window*>(window);
     switch (what) {
     case FileAsk::ImportTable: SDL_ShowOpenFileDialog(tookAnswer<FileAsk::ImportTable>, this, parent, filters, 1, nullptr, false); break;
     case FileAsk::ExportTable: SDL_ShowSaveFileDialog(tookAnswer<FileAsk::ExportTable>, this, parent, filters, 1, "dialogue.csv"); break;
     case FileAsk::ExportMissing: SDL_ShowSaveFileDialog(tookAnswer<FileAsk::ExportMissing>, this, parent, filters, 1, "missing.csv"); break;
+    case FileAsk::OpenSession: SDL_ShowOpenFileDialog(tookAnswer<FileAsk::OpenSession>, this, parent, sessions, 1, nullptr, false); break;
+    case FileAsk::SaveSession: SDL_ShowSaveFileDialog(tookAnswer<FileAsk::SaveSession>, this, parent, sessions, 1, "session.mkas"); break;
     }
 }
 
 void App::tookFile(FileAsk what, const std::string& path) {
     if (m_project.empty()) return;
+    if (what == FileAsk::OpenSession || what == FileAsk::SaveSession) {
+        tookSession(what, path);
+        return;
+    }
     refreshVoices();
     if (what == FileAsk::ImportTable) {
         const std::optional<std::string> text = fileText(pathOf(path));
