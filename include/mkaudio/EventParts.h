@@ -142,6 +142,7 @@ struct FillDef { // an event that plays over a change: the old part stops, and t
     float beats = 0.0f;
 };
 // Where a track goes on. Of the lines that fit at the earliest point, the first in the file wins
+// A line from `*` doesn't count in the section it goes to, unless it is at `end`; one at `immediate` never goes from a section to itself
 struct JumpDef {
     std::string from = "*"; // a section, or "*" (every one)
     std::string to;   // a section, or "stop": the track is over there

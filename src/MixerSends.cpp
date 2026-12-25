@@ -32,7 +32,7 @@ std::shared_ptr<const Impulse> Mixer::Impl::impulse(const std::string& file) {
     std::shared_ptr<const Impulse> made;
     if (!tooBig(file) && openable(file)) {
         const uint32_t rate = ma_engine_get_sample_rate(&engine);
-        const ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, rate);
+        const ma_decoder_config config = decoderConfig(rate);
         ma_decoder decoder;
         if (ma_decoder_init_vfs(&vfs, file.c_str(), &config, &decoder) == MA_SUCCESS) {
             const size_t channels = decoder.outputChannels, most = static_cast<size_t>(kMaxImpulse * static_cast<float>(rate));

@@ -3,6 +3,8 @@
 #include "Format2Golden.h"
 #include "TestKit.h"
 
+#include "../src/Vorbis.h"
+
 #include <algorithm>
 #include <string>
 #include <utility>
@@ -217,6 +219,20 @@ void testFills() {
         CHECK(p.is(out - 100, out, 0.1f) && p.is(out, in, there ? 0.05f : 0.0f) && p.is(in, in + kBar, 0.4f));
         CHECK(culls(p.mixer, "roll", "missing fill") == (there ? 0u : 1u));
     }
+    { // Loaded again while the fill plays: it still goes where it was about to
+        Player p;
+        p.mixer.setEvents({roll});
+        MusicDef d = song({jump("intro", "c")});
+        d.jumps[0].fill = {"roll", 2.0f};
+        p.mixer.setMusic({d});
+        p.mixer.playMusic("song");
+        const uint64_t out = kAhead + kBar, in = out + 2 * kBeat;
+        p.run(out + 960);
+        d.bus = "ui"; // all files are opened again
+        p.mixer.setMusic({d});
+        p.run(kBar + 2 * kBeat);
+        CHECK(p.is(out + 960, in, 0.05f) && p.is(in, in + kBar - 1000, 0.4f) && p.mixer.music().section == "c");
+    }
     { // Another word before the jump takes it back, and its fill
         Player p;
         p.mixer.setEvents({roll});
@@ -404,6 +420,25 @@ void testPlaylists() {
         CHECK(told.text() == "+list@2400 +one@2400 " + over + " =two" + at(end) + " =list" + at(end));
         CHECK(culls(p.mixer, "gone", "missing music") == 1 && p.mixer.music().track.empty() && p.mixer.music().playlist.empty());
     }
+    for (const int way : {0, 1, 2}) { // In the gap nothing plays that has to be waited for
+        Player p;
+        list.gap = 2.0f;
+        MusicDef other = song();
+        other.name = "other";
+        other.stems = {{"other", kOther}};
+        other.sections.clear();
+        p.mixer.setMusic({one, two, list, other});
+        p.mixer.playMusic("list");
+        p.run(kAhead + 4 * kBar + 4800);
+        CHECK(p.mixer.music().playlist == "list" && p.left.back() == 0.0f);
+        const uint64_t at = p.left.size() + kAhead;
+        if (way == 0) p.mixer.playMusic("other");
+        else if (way == 1) p.mixer.musicNext();
+        else p.mixer.playMusic("other", Quantize::Bar);
+        p.run(kAhead + 4800);
+        CHECK(p.is(at - 100, at, 0.0f) && p.is(at, at + 4800, way == 1 ? 0.1f : 0.5f));
+        CHECK(p.mixer.music().track == (way == 1 ? "two" : "other") && p.mixer.music().playlist == (way == 1 ? "list" : ""));
+    }
     { // On to the next one, and out of the list
         Player p;
         list.gap = 0.0f;
@@ -446,6 +481,141 @@ void testDucking() {
         CHECK(p.is(at - 480, at, 0.1f));
         CHECK(p.is(at + 3400, at + 2 * kBeat - 480, duck == 1.0f ? 0.15f : 0.1f)); // the sound on top of the music
         CHECK(p.is(at + 2 * kBeat + 4000, at + 2 * kBeat + 4500, 0.1f));
+    }
+}
+
+// miniaudio has one fade for a sound: a stop while it still comes in doesn't make it jump to its full volume
+void testStopInFade() {
+    for (const bool sections : {false, true}) {
+        MusicDef d = song();
+        d.stems = {{"a", kStemA}};
+        d.sections.clear();
+        if (sections) d.sections = {{"all", 0.0f, 0.0f}};
+        d.crossfade = 0.8f; // 38400 frames
+        {
+            Player p;
+            p.mixer.setMusic({d});
+            p.mixer.playMusic("song");
+            p.run(kAhead + 9600);
+            const float now = p.left.back();
+            CHECK(closeTo(now, 0.025, 0.001));
+            const size_t from = p.left.size();
+            p.mixer.stopMusic(0.1f);
+            p.run(kBar);
+            float most = 0.0f;
+            for (size_t i = from; i < p.left.size(); ++i) most = std::max(most, p.left[i]);
+            CHECK(most < now + 0.001f && p.is(from + kAhead + 4800, from + kBar, 0.0f));
+        }
+        { // One that stops later comes in first
+            Player p;
+            d.crossfade = 0.2f; // 9600
+            MusicDef other = song();
+            other.name = "other";
+            other.stems = {{"other", kOther}};
+            other.sections.clear();
+            other.crossfade = 0.1f;
+            p.mixer.setMusic({d, other});
+            p.mixer.playMusic("song");
+            p.run(kAhead + 1920);
+            p.mixer.playMusic("other", Quantize::Bar); // in 17280 frames
+            p.run(kBar + 9600);
+            CHECK(closeTo(p.at(kAhead + 4800), 0.05, 0.001) && closeTo(p.at(kAhead + kBar - 10), 0.1, 0.001));
+            CHECK(closeTo(p.at(kAhead + kBar + 2400), 0.05 + 0.25, 0.002) && closeTo(p.at(kAhead + kBar + 6000), 0.5, 0.001));
+        }
+    }
+}
+
+// A plain track whose stemParam is declared, by the name of a state
+void testStemStates() {
+    Player p;
+    MusicDef d = song();
+    d.sections.clear();
+    d.stems = {{"a", kStemA}, {"b", kStemB}};
+    d.stemParam = "threat";
+    d.stemFade = 0.0f;
+    d.params = {threat()};
+    p.mixer.setMusic({d});
+    p.mixer.playMusic("song");
+    p.run(kAhead + 4800);
+    CHECK(closeTo(p.left.back(), 0.1, 0.001));
+    p.mixer.setGlobalParam("threat", "boss");
+    p.run(4800);
+    CHECK(closeTo(p.left.back(), 0.3, 0.001));
+}
+
+// tone.ogg: a second of 440 Hz
+void testOgg() {
+    const std::string tone = std::string(MKAUDIO_TESTS_DIR) + "/tone.ogg";
+    { // It knows its length, and a jump lands where decoding from the start comes to
+        ma_decoding_backend_vtable* backends[] = {&g_vorbisDecoder};
+        ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 1, 48000);
+        config.ppCustomBackendVTables = backends;
+        config.customBackendCount = 1;
+        ma_decoder decoder;
+        CHECK(ma_decoder_init_file(tone.c_str(), &config, &decoder) == MA_SUCCESS);
+        CHECK(decoder.pBackendVTable == &g_vorbisDecoder);
+        ma_uint64 length = 0, got = 0;
+        CHECK(ma_decoder_get_length_in_pcm_frames(&decoder, &length) == MA_SUCCESS && length == 48000);
+        std::vector<float> all(50000), part(500);
+        CHECK(ma_decoder_read_pcm_frames(&decoder, all.data(), all.size(), &got) == MA_SUCCESS && got == length);
+        for (const ma_uint64 at : {ma_uint64{30000}, ma_uint64{0}, ma_uint64{1}, ma_uint64{12345}, ma_uint64{47800}}) {
+            CHECK(ma_decoder_seek_to_pcm_frame(&decoder, at) == MA_SUCCESS);
+            ma_decoder_read_pcm_frames(&decoder, part.data(), part.size(), &got);
+            CHECK(got == std::min<ma_uint64>(part.size(), length - at));
+            float off = 0.0f;
+            for (size_t i = 0; i < got; ++i) off = std::max(off, std::fabs(part[i] - all[static_cast<size_t>(at) + i]));
+            CHECK(off < 1e-4f);
+        }
+        ma_decoder_uninit(&decoder);
+        const std::string wav = kStemA; // others are left to miniaudio
+        CHECK(ma_decoder_init_file(wav.c_str(), &config, &decoder) == MA_SUCCESS && decoder.pBackendVTable != &g_vorbisDecoder);
+        ma_decoder_uninit(&decoder);
+    }
+    for (const bool packed : {false, true}) {
+        const auto start = [&](Mixer& mixer) {
+            Desc desc;
+            desc.noDevice = true;
+            if (packed)
+                desc.readFile = [](const std::string& path, std::vector<uint8_t>& out) {
+                    std::ifstream in(path, std::ios::binary);
+                    out.assign(std::istreambuf_iterator<char>(in), {});
+                    return !out.empty();
+                };
+            CHECK(mixer.init(desc));
+        };
+        MusicDef d;
+        d.name = "song";
+        d.stems = {{"tone", tone}};
+        d.crossfade = 0.0f;
+        d.loop = false;
+        { // A plain track ends
+            Mixer mixer;
+            start(mixer);
+            mixer.setMusic({d});
+            mixer.playMusic("song");
+            renderLeft(mixer, 0.5, [](int) {}, std::chrono::milliseconds(3));
+            CHECK(closeTo(mixer.music().length, 1.0, 0.001) && mixer.music().track == "song");
+            renderLeft(mixer, 0.7, [](int) {}, std::chrono::milliseconds(3));
+            CHECK(mixer.music().track.empty());
+        }
+        d.sections = {{"a", 0.0f, 0.4f}, {"b", 0.4f, 0.0f}};
+        d.jumps = {jump("a", "a")};
+        std::vector<std::string> names;
+        const std::vector<float> s = steady(0.06, [&](std::chrono::milliseconds wait) { // sections by the file's length: a goes round, and on into b by the game
+            Mixer mixer;
+            start(mixer);
+            mixer.setMusic({d});
+            mixer.playMusic("song");
+            names.clear();
+            std::vector<float> left = renderLeft(mixer, 1.0, [&](int i) {
+                if (i == 30 || i == 50) names.push_back(mixer.music().section);
+                if (i == 40) CHECK(mixer.musicGoTo("b", Quantize::Immediate));
+            }, wait);
+            CHECK(closeTo(mixer.music().length, 1.0, 0.001));
+            return left;
+        });
+        CHECK(names == std::vector<std::string>({"a", "b"}) && peakOf(s, 0.1, 1.0) > 0.05f);
+        CHECK(closeTo(hzOf(s, 0.1, 0.4), 440.0, 5.0) && closeTo(hzOf(s, 0.8, 1.0), 440.0, 5.0));
     }
 }
 
@@ -603,6 +773,9 @@ void musicTests() {
     testStems();
     testPlaylists();
     testDucking();
+    testStopInFade();
+    testStemStates();
+    testOgg();
     testChanges();
     testFinished();
     testOrder();

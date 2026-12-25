@@ -136,6 +136,16 @@ void testPoints() {
     CHECK(predict(compileMusic(d, kRate, 768000, true), d, 0, 10, nothing).section == kNoSection);
 }
 
+// What brings the others to a section doesn't start it anew all the time
+void testSelfJumps() {
+    MusicDef d = song({{"a", 0.0f, 8.0f}, {"boss", 8.0f, 0.0f}},
+                      {jump("*", "boss", "bar"), jump("*", "boss", "immediate"), jump("*", "boss"), jump("boss", "boss", "immediate"), jump("boss", "boss", "beat"), jump("*", "stop", "immediate")});
+    const MusicProgram p = compileMusic(d, kRate, 768000, true);
+    CHECK(p.sections[0].jumps == std::vector<uint32_t>({0, 1, 2, 5}));
+    CHECK(p.sections[1].jumps == std::vector<uint32_t>({2, 4, 5})); // at its end, and what names it at a beat
+    CHECK(p.sections[1].way.kind == MusicWay::Kind::Loop && p.sections[1].way.land == 384000);
+}
+
 void testLanding() {
     const MusicDef d = song({{"a", 0.0f, 8.0f}, {"b", 8.0f, 12.0f}, {"c", 12.0f, 16.0f}});
     const MusicProgram p = compileMusic(d, kRate, 768000, true);
@@ -288,6 +298,7 @@ void musicGraphTests() {
     testTempo();
     testProgram();
     testPoints();
+    testSelfJumps();
     testLanding();
     testTable();
     testPicks();

@@ -64,13 +64,6 @@ void Mixer::Impl::addRun(MusicState& g, uint64_t start, uint64_t left, uint32_t 
 // ---------------------------------------------------------------- Stems
 bool Mixer::Impl::openStem(MusicTrack& t, const MusicDef& d, uint32_t index, uint64_t at, uint32_t section, int64_t from, uint64_t fade) {
     MusicState& g = *t.graph;
-    if (const uint64_t frame = engineFrame(); at < frame + frames(kLate)) { // too late: it joins in where it would be by then
-        const uint64_t soon = frame + lookahead();
-        from += static_cast<int64_t>(soon - at);
-        at = soon;
-        tell("music " + d.name + ": a jump came late, there was a long time between two updates");
-        if (!g.program.follow(section, from)) return true; // this section is over by then
-    }
     while (g.stems.size() >= kMusicSounds) { // the oldest that goes anyway
         const auto oldest = std::find_if(g.stems.begin(), g.stems.end(), [](const auto& s) { return s->stop != UINT64_MAX; });
         if (oldest == g.stems.end()) return false;
@@ -78,16 +71,32 @@ bool Mixer::Impl::openStem(MusicTrack& t, const MusicDef& d, uint32_t index, uin
         g.stems.erase(oldest);
     }
     const ClipRef& clip = index < d.stems.size() ? d.stems[index] : d.stemItems[index - d.stems.size()].clip;
-    int64_t loopFrom = 0, loopTo = 0;
-    const bool loop = g.program.region(section, loopFrom, loopTo);
     auto s = std::make_unique<MusicStem>();
-    if (!openMusic(s->sound, d.name, clip, bus(t.bus), static_cast<uint64_t>(from), loop, static_cast<uint64_t>(loopFrom), static_cast<uint64_t>(loopTo))) return false;
+    uint64_t ahead = lookahead();
+    for (int tries = 0;; ++tries) {
+        const uint64_t frame = engineFrame();
+        if (at < frame + frames(kLate)) { // too late: it joins in where it would be by then, in step with the others
+            const uint64_t soon = frame + ahead;
+            from += static_cast<int64_t>(soon - at);
+            at = soon;
+            tell("music " + d.name + ": a jump came late, there was a long time between two updates or a file took long to open");
+            if (!g.program.follow(section, from)) return true; // this section is over by then
+        }
+        int64_t loopFrom = 0, loopTo = 0;
+        const bool loop = g.program.region(section, loopFrom, loopTo);
+        if (!openMusic(s->sound, d.name, clip, bus(t.bus), static_cast<uint64_t>(from), loop, static_cast<uint64_t>(loopFrom), static_cast<uint64_t>(loopTo))) return false;
+        const uint64_t after = engineFrame(); // a device goes on while the file is opened
+        if (at >= after + frames(kLate) || tries == 3) break;
+        ma_sound_uninit(&s->sound); // once more, further on: a stream that seeks now wouldn't be in step
+        ahead = lookahead() + (after - frame) * 2;
+    }
     s->index = index;
     s->start = at;
     s->gain = stemGain(d, index);
     ma_sound_set_volume(&s->sound, d.volume * s->gain * t.heard * t.duck);
     ma_sound_set_start_time_in_pcm_frames(&s->sound, at);
     if (fade > 0) ma_sound_set_fade_start_in_pcm_frames(&s->sound, 0.0f, 1.0f, fade, at);
+    if (fade > 0) s->risen = at + fade;
     ma_sound_start(&s->sound);
     g.stems.push_back(std::move(s));
     return true;
@@ -97,11 +106,12 @@ void Mixer::Impl::stopStem(MusicStem& s, uint64_t at, uint64_t fade) {
     if (at >= s.stop) return;
     s.stop = at;
     s.end = at + fade;
+    s.held = false;
     if (at <= s.start) { // it never begins
         s.end = at;
         ma_sound_stop(&s.sound);
     } else {
-        ma_sound_set_stop_time_with_fade_in_pcm_frames(&s.sound, at + fade, fade);
+        s.held = !fadeAway(s.sound, s.risen, at, fade);
     }
 }
 
@@ -115,9 +125,15 @@ void Mixer::Impl::freeStems(MusicState& g, uint64_t frame) {
 }
 
 bool Mixer::Impl::startGraph(MusicTrack& t, const MusicDef& d, uint64_t at, int64_t from, uint64_t fade, const MusicState* as) {
+    const int64_t length = musicLength(d);
+    if (length <= 0) { // no file, or nothing in it: there is no time to put sections in
+        for (const ClipRef& c : d.stems) log(LogLevel::Warn, "music " + d.name + ": cannot open stem " + c.name);
+        for (const StemDef& s : d.stemItems) log(LogLevel::Warn, "music " + d.name + ": cannot open stem " + s.clip.name);
+        return false;
+    }
     auto graph = std::make_unique<MusicState>();
     MusicState& g = *graph;
-    g.program = compileMusic(d, ma_engine_get_sample_rate(&engine), musicLength(d), d.loop && t.playlist.empty());
+    g.program = compileMusic(d, ma_engine_get_sample_rate(&engine), length, d.loop && t.playlist.empty());
     uint32_t section = g.program.at(from);
     if (!g.program.follow(section, from)) { // between two sections, or after the last one
         const MusicProgram::Section& s = g.program.sections[section];
@@ -266,8 +282,11 @@ void Mixer::Impl::undecide(MusicTrack& t, uint64_t from) {
     g.picked = 0;
     for (const auto& s : g.stems) {
         if (s->stop != UINT64_MAX && s->stop > from) {
-            ma_sound_reset_stop_time(&s->sound);
-            ma_sound_reset_fade(&s->sound);
+            if (!std::exchange(s->held, false)) {
+                ma_sound_reset_stop_time(&s->sound);
+                ma_sound_reset_fade(&s->sound);
+                s->risen = 0;
+            }
             s->stop = s->end = UINT64_MAX;
         }
         if (s->stop == UINT64_MAX) g.picked |= 1u << s->index;

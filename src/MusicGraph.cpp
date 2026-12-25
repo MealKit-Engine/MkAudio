@@ -106,8 +106,13 @@ MusicProgram compileMusic(const MusicDef& d, double rate, int64_t length, bool l
     }
     for (uint32_t i = 0; i < p.sections.size(); ++i) {
         MusicProgram::Section& s = p.sections[i];
-        for (uint32_t k = 0; k < d.jumps.size(); ++k)
-            if (!s.name.empty() && (d.jumps[k].from == "*" || d.jumps[k].from == s.name) && (d.jumps[k].to == "stop" || p.find(d.jumps[k].to) != kNoSection)) s.jumps.push_back(k);
+        for (uint32_t k = 0; k < d.jumps.size(); ++k) {
+            const JumpDef& j = d.jumps[k];
+            if (s.name.empty() || (j.from != "*" && j.from != s.name) || (j.to != "stop" && p.find(j.to) == kNoSection)) continue;
+            // "* boss if threat = boss" brings the others there, it doesn't start boss anew at every bar. At its end it may. At once nothing goes to itself
+            if (j.to == s.name && j.at != "end" && (j.from == "*" || j.at == "immediate")) continue;
+            s.jumps.push_back(k);
+        }
         if (i + 1 < p.sections.size()) {
             const MusicProgram::Section& next = p.sections[i + 1];
             s.way = {next.from == s.to ? MusicWay::Kind::Flow : MusicWay::Kind::Jump, i + 1, next.from};

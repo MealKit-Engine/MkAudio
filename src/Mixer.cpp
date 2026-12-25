@@ -73,6 +73,9 @@ ma_result vfsInfo(ma_vfs*, ma_vfs_file file, ma_file_info* info) {
     return MA_SUCCESS;
 }
 
+// The bytes a decoder of the engine's files reads, if they are in memory
+FileBytes bytesOpen(const ma_decoder& decoder) { return static_cast<const MemoryFile*>(decoder.data.vfs.file)->bytes; }
+
 GivenParam& given(std::vector<GivenParam>& params, std::string_view name) {
     for (GivenParam& p : params)
         if (p.name == name) return p;
@@ -186,8 +189,30 @@ bool Mixer::Impl::readWhole(const std::string& path, std::vector<uint8_t>& out) 
     return !out.empty();
 }
 
+ma_decoder_config Mixer::Impl::decoderConfig(uint32_t rate) {
+    ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, rate);
+    config.ppCustomBackendVTables = backends.data();
+    config.customBackendCount = static_cast<ma_uint32>(backends.size());
+    config.pCustomBackendUserData = &decoderFiles;
+    return config;
+}
+
+// ma_engine_config has no place for them, and ma_resource_manager_init fails with any (0.11.25). Nothing is loading yet
+void Mixer::Impl::addBackends() {
+    decoderFiles.bytes = bytesOpen;
+    backends = {&g_vorbisDecoder};
+    ma_resource_manager_config& to = engine.pResourceManager->config;
+    const size_t size = backends.size() * sizeof(backends[0]);
+    auto** const list = static_cast<ma_decoding_backend_vtable**>(ma_malloc(size, &to.allocationCallbacks)); // ma_resource_manager_uninit frees it
+    if (!list) return;
+    std::memcpy(list, backends.data(), size);
+    to.ppCustomDecodingBackendVTables = list;
+    to.customDecodingBackendCount = static_cast<ma_uint32>(backends.size());
+    to.pCustomDecodingBackendUserData = &decoderFiles;
+}
+
 bool Mixer::Impl::opens(const std::string& path) {
-    const ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, 0);
+    const ma_decoder_config config = decoderConfig(0);
     ma_decoder decoder;
     if (ma_decoder_init_vfs(&vfs, path.c_str(), &config, &decoder) != MA_SUCCESS) return false;
     ma_uint64 length = 0;
@@ -270,10 +295,15 @@ int64_t Mixer::Impl::clipFrames(uint32_t clip) {
     if (c.decoded) {
         ma_sound_get_length_in_pcm_frames(&c.source, &length);
     } else if (!c.file.empty() && !tooBig(c.file) && openable(c.file)) {
-        const ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, ma_engine_get_sample_rate(&engine));
+        const ma_decoder_config config = decoderConfig(ma_engine_get_sample_rate(&engine));
         ma_decoder decoder;
         if (ma_decoder_init_vfs(&vfs, c.file.c_str(), &config, &decoder) == MA_SUCCESS) {
             if (ma_decoder_get_length_in_pcm_frames(&decoder, &length) != MA_SUCCESS) length = 0;
+            if (length == 0) { // an Ogg whose last page is damaged: it is as long as what can be read of it
+                std::vector<float> part(size_t{4096} * decoder.outputChannels);
+                for (ma_uint64 got = 1; got > 0; length += got)
+                    if (got = 0; ma_decoder_read_pcm_frames(&decoder, part.data(), 4096, &got) != MA_SUCCESS && got == 0) break;
+            }
             ma_decoder_uninit(&decoder);
         }
     }
@@ -547,6 +577,7 @@ bool Mixer::init(const Desc& desc) {
         return false;
     }
     m->ready = true;
+    m->addBackends();
     m->headCount = 1;
     for (uint32_t i = 1; i < m->desc.maxListeners; ++i) ma_engine_listener_set_enabled(&m->engine, i, MA_FALSE);
     m->voices = std::make_unique<Voice[]>(kVoiceSlots);
@@ -902,13 +933,15 @@ MusicInfo Mixer::music() const {
     MusicInfo info;
     if (!m->ready) return info;
     const uint64_t frame = m->engineFrame();
-    const MusicTrack* playing = nullptr;
+    const MusicTrack *playing = nullptr, *next = nullptr;
     for (const auto& t : m->tracks) {
         if (t->start <= frame && frame < t->end) playing = t.get();
-        else if (t->start > frame && t->end == UINT64_MAX) info.next = t->name;
+        else if (t->start > frame && t->end == UINT64_MAX) next = t.get();
     }
+    if (next) info.next = next->name;
     if (!playing) {
         std::swap(info.track, info.next); // only a track about to start
+        if (next) info.playlist = next->playlist;
         return info;
     }
     info.track = playing->name;

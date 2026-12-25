@@ -18,7 +18,7 @@ MusicTrack* Mixer::Impl::current() const {
 uint64_t Mixer::Impl::boundary(const MusicTrack& t, Quantize at) const {
     const uint64_t soon = engineFrame() + lookahead();
     const MusicDef* d = findMusic(t.name);
-    if (at == Quantize::Immediate || !d) return soon;
+    if (at == Quantize::Immediate || !d || (t.start > soon && !t.filled && silentAt(soon))) return soon; // in the gap of a playlist
     if (t.graph) {
         const MusicRun& r = runAt(*t.graph, soon);
         if (soon < r.start) return r.start;
@@ -32,11 +32,31 @@ uint64_t Mixer::Impl::boundary(const MusicTrack& t, Quantize at) const {
     return static_cast<uint64_t>(t.origin + std::llround(n * unit));
 }
 
+bool Mixer::Impl::silentAt(uint64_t frame) const {
+    return std::none_of(tracks.begin(), tracks.end(), [&](const auto& t) { return t->start <= frame && t->end > frame && (t->end != UINT64_MAX || trackEnd(*t) > frame); });
+}
+
+bool Mixer::Impl::fadeAway(ma_sound& s, uint64_t risen, uint64_t at, uint64_t fade) const {
+    const uint64_t frame = engineFrame();
+    if (fade == 0 || frame >= risen) {
+        ma_sound_set_stop_time_with_fade_in_pcm_frames(&s, at + fade, fade);
+        return true;
+    }
+    if (at > frame + frames(static_cast<float>(kMusicAhead))) return false;
+    ma_sound_set_fade_in_pcm_frames(&s, -1.0f, 0.0f, at + fade - std::min(frame, at)); // from as loud as it is now: until `at` miniaudio would play it in full
+    ma_sound_set_stop_time_in_pcm_frames(&s, at + fade);
+    return true;
+}
+
 float Mixer::Impl::stemWeight(const MusicDef& d, uint32_t stem, uint32_t count) const {
     if (stem == 0 || d.stemParam.empty() || count < 2) return 1.0f;
     float p = d.paramMin;
-    for (const GivenParam& g : globals)
-        if (g.name == d.stemParam && g.state.empty()) p = g.value; // a state is a name only events know
+    if (std::any_of(d.params.begin(), d.params.end(), [&](const ParamDef& def) { return def.name == d.stemParam; })) {
+        p = musicValue(d, d.stemParam);
+    } else {
+        for (const GivenParam& g : globals)
+            if (g.name == d.stemParam && g.state.empty()) p = g.value; // nobody here knows its states
+    }
     const float range = d.paramMax - d.paramMin;
     const float t = range != 0.0f ? std::clamp((p - d.paramMin) / range, 0.0f, 1.0f) : 0.0f;
     return std::clamp(t * static_cast<float>(count - 1) - static_cast<float>(stem - 1), 0.0f, 1.0f);
@@ -49,7 +69,8 @@ void Mixer::Impl::stopTrack(MusicTrack& t, uint64_t at, uint64_t fade) {
         MusicRun& last = t.graph->runs.back();
         last.end = std::max(std::min(last.end, at), last.start);
     }
-    for (uint32_t i = 0; i < t.stemCount; ++i) ma_sound_set_stop_time_with_fade_in_pcm_frames(&t.stems[i], at + fade, fade);
+    t.held = false;
+    for (uint32_t i = 0; i < t.stemCount; ++i) t.held = !fadeAway(t.stems[i], t.risen, at, fade) || t.held;
     t.end = at + fade;
     t.until = at;
 }
@@ -92,6 +113,7 @@ bool Mixer::Impl::startTrack(const MusicDef& d, uint64_t at, uint64_t from, uint
     t->playlist = list;
     t->start = at;
     t->from = from;
+    if (fade > 0) t->risen = at + fade;
     t->origin = static_cast<int64_t>(at + frames(d.offset)) - static_cast<int64_t>(from);
     const uint32_t on = bus(t->bus);
     if (auditioning && !heard(nullptr, on)) t->heard = 0.0f;
@@ -175,7 +197,9 @@ uint64_t Mixer::Impl::exitPoint(const MusicTrack& t, std::string_view at) const 
 
 uint64_t Mixer::Impl::landingOf(const MusicDef& d, const EnterDef& row, const Spot& left, bool list) {
     if (row.land == LandKind::Start) return 0;
-    const MusicProgram p = compileMusic(d, ma_engine_get_sample_rate(&engine), musicLength(d), d.loop && !list);
+    const int64_t length = musicLength(d);
+    if (length <= 0) return 0;
+    const MusicProgram p = compileMusic(d, ma_engine_get_sample_rate(&engine), length, d.loop && !list);
     if (row.land == LandKind::Same) return static_cast<uint64_t>(p.same(left.place));
     if (row.land == LandKind::Section) {
         const uint32_t section = p.find(row.landName);
@@ -201,11 +225,13 @@ uint64_t Mixer::Impl::switchMusic(const MusicDef& d, const Quantize* at, const s
     uint64_t out = soon, when = soon;
     const bool waits = cur && cur->start > frame;
     if (waits) { // the current one hasn't started yet: this one takes its place
-        out = when = cur->start;
         left = nullptr;
-        for (const auto& t : tracks)
-            if (t.get() != cur && t->start <= frame && t->end > frame) left = t.get();
-        if (left) out = std::min({when, left->until, trackEnd(*left)});
+        if (cur->start <= soon || cur->filled || !silentAt(soon)) { // or it begins at once: a playlist is in its gap
+            out = when = cur->start;
+            for (const auto& t : tracks)
+                if (t.get() != cur && t->start <= frame && t->end > frame) left = t.get();
+            if (left) out = std::max(frame, std::min({when, left->until, trackEnd(*left)}));
+        }
         freeTrack(*cur);
         std::erase_if(tracks, [](const auto& t) { return t->freed; });
     } else if (cur) {
@@ -221,7 +247,9 @@ uint64_t Mixer::Impl::switchMusic(const MusicDef& d, const Quantize* at, const s
     }
     if (lists.empty() || lists.back().name != list) endList(out, EndReason::Stopped);
     const uint64_t from = row && left ? landingOf(d, *row, spotOf(*left, out), !list.empty()) : row ? landingOf(d, *row, {}, !list.empty()) : 0;
-    return startTrack(d, when, from, frames(row && row->in >= 0.0f ? row->in : d.crossfade), list) ? when : UINT64_MAX;
+    if (!startTrack(d, when, from, frames(row && row->in >= 0.0f ? row->in : d.crossfade), list)) return UINT64_MAX;
+    tracks.back()->filled = row && when > out;
+    return when;
 }
 
 void Mixer::Impl::playMusic(std::string_view name, const Quantize* at) {
@@ -333,7 +361,7 @@ void Mixer::Impl::runList() {
             cur->finish = at;
         }
     }
-    startTrack(*next, when, from, row && row->in > 0.0f ? frames(row->in) : 0, l.name);
+    if (startTrack(*next, when, from, row && row->in > 0.0f ? frames(row->in) : 0, l.name)) tracks.back()->filled = row && when > at;
 }
 
 void Mixer::Impl::musicNext(Quantize at) {
@@ -350,7 +378,7 @@ void Mixer::Impl::musicNext(Quantize at) {
     uint64_t out = engineFrame() + lookahead();
     if (MusicTrack* cur = current()) {
         undecide(*cur, out);
-        out = boundary(*cur, at);
+        out = boundary(*cur, at); // before the start of one that waits in the gap: it never begins
         const MusicDef* own = findMusic(cur->name);
         stopTrack(*cur, out, frames(own ? own->crossfade : 0.0f));
     }
@@ -361,12 +389,15 @@ void Mixer::Impl::musicNext(Quantize at) {
 bool Mixer::Impl::reopenMusic(MusicTrack& t, const MusicDef& d, const MusicDef& was, uint64_t length) {
     const uint64_t frame = engineFrame();
     const bool begun = t.start <= frame; // the old one plays until the new one takes over
-    const uint64_t at = begun ? frame + lookahead() : t.start;
-    uint64_t from = t.from;
+    const uint64_t soon = begun ? frame + lookahead() : t.start;
+    uint64_t at = soon, from = t.from;
     uint32_t bars = 0;
+    bool filled = t.filled;
     if (t.graph) {
         undecide(t, at);
-        const MusicRun& r = runAt(*t.graph, at);
+        const MusicRun& r = t.graph->runs.back().start > at ? t.graph->runs.back() : runAt(*t.graph, at); // during a fill: the new one begins after it
+        filled = filled || r.start > at;
+        at = std::max(at, r.start);
         const int64_t pos = posIn(r, at);
         from = static_cast<uint64_t>(std::max<int64_t>(pos, 0));
         bars = barsAt(*t.graph, r, pos);
@@ -385,10 +416,15 @@ bool Mixer::Impl::reopenMusic(MusicTrack& t, const MusicDef& d, const MusicDef& 
     now.duck = t.duck;
     now.told = begun; // for the listeners it is still the same one
     now.over = t.over;
+    now.filled = filled;
     t.goesOn = true;
     if (now.graph) {
         if (begun) now.graph->runs[0].bars = bars;
-        now.graph->runs[0].told = begun;
+        now.graph->runs[0].told = begun && at == soon;
+        if (t.graph) {
+            now.graph->fill = t.graph->fill;
+            now.graph->fillAt = t.graph->fillAt;
+        }
         for (auto& s : now.graph->stems) {
             if (t.graph)
                 for (const auto& old : t.graph->stems)
@@ -398,7 +434,7 @@ bool Mixer::Impl::reopenMusic(MusicTrack& t, const MusicDef& d, const MusicDef& 
     }
     if (now.stemCount == t.stemCount) std::copy(t.weights, t.weights + t.stemCount, now.weights);
     for (uint32_t i = 0; i < now.stemCount; ++i) ma_sound_set_volume(&now.stems[i], d.volume * now.weights[i] * now.heard * now.duck);
-    if (begun) stopTrack(t, at, 0);
+    if (begun) stopTrack(t, soon, 0);
     else freeTrack(t);
     // It stands where the old one did: the last track that doesn't stop is the current one
     const auto place = std::find_if(tracks.begin(), tracks.end(), [&](const auto& other) { return other.get() == &t; });
@@ -516,6 +552,15 @@ void Mixer::Impl::updateMusic(double dt) {
                 if (s->end != UINT64_MAX) t->end = std::max(t->end, s->end); // its fade out
     }
     if (!tracks.empty()) duckMusic(dt);
+    for (auto& t : tracks) { // fades that wait for another
+        if (t->held) {
+            t->held = false;
+            for (uint32_t i = 0; i < t->stemCount; ++i) t->held = !fadeAway(t->stems[i], t->risen, t->until, t->end - t->until) || t->held;
+        }
+        if (t->graph)
+            for (const auto& s : t->graph->stems)
+                if (s->held) s->held = !fadeAway(s->sound, s->risen, s->stop, s->end - s->stop);
+    }
     for (auto& t : tracks) {
         const MusicDef* d = findMusic(t->name);
         if (!d) { // the definition vanished

@@ -15,6 +15,7 @@
 #include "Slice.h"
 #include "Surround.h"
 #include "Tap.h"
+#include "Vorbis.h"
 
 #include <algorithm>
 #include <atomic>
@@ -210,6 +211,8 @@ struct MusicStem {
     uint64_t stop = UINT64_MAX; // its fade out begins
     uint64_t end = UINT64_MAX;  // and is over
     float gain = 1.0f;          // eased, without the volume of the track
+    uint64_t risen = 0;         // its fade in is over
+    bool held = false;          // ma_sound doesn't know of the stop yet (Impl::fadeAway)
 };
 struct MusicRun { // one time through a section, or a part of it
     uint64_t start = 0, end = UINT64_MAX; // engine frames. After a jump with a fill the next one begins later than this ends
@@ -258,6 +261,9 @@ struct MusicTrack {
     std::string playlist;      // that plays it: its loop doesn't count
     // For the listeners
     uint64_t until = UINT64_MAX; // engine frame another one takes over, or its fade out begins
+    uint64_t risen = 0;          // its fade in is over
+    bool held = false;           // as MusicStem::held, for `stems`
+    bool filled = false;         // a fill plays before it
     uint64_t noticed = 0;        // beats and markers before this frame are told
     bool told = false, over = false; // its start, its end
     bool goesOn = false;         // restartMusic: another one plays on in its place, and it has no end
@@ -517,6 +523,8 @@ struct Mixer::Impl {
     uint32_t nextStream = 1;
     ma_engine engine;
     ReaderVfs vfs;
+    DecoderFiles decoderFiles;
+    std::vector<ma_decoding_backend_vtable*> backends; // asked before miniaudio's own
     bool ready = false;
     bool muted = false;
     Desc desc;
@@ -608,6 +616,8 @@ struct Mixer::Impl {
     bool inWhole() const { return desc.readFile || desc.streamFromMemory; } // files are read whole, also for streams
     bool readWhole(const std::string& path, std::vector<uint8_t>& out) const; // any thread. false: missing, or bigger than Desc::maxFileBytes
     // In the very way the resource manager does. miniaudio's other ways to open an OGG take one that ends just after its headers, and this one doesn't
+    ma_decoder_config decoderConfig(uint32_t rate); // to open files of the vfs as the engine does. rate 0: the file's
+    void addBackends(); // to the engine
     bool opens(const std::string& path);
     // Whether a decoder can open the file as it is now. Every file is asked before miniaudio's resource manager sees it: opening one it can't read
     // leaves it writing to freed memory (0.11.25). A file is tried again when its stamp changed
@@ -835,6 +845,9 @@ struct Mixer::Impl {
     };
     Spot spotOf(const MusicTrack& t, uint64_t frame) const;
     uint64_t landingOf(const MusicDef& d, const EnterDef& row, const Spot& left, bool list); // frames of the file
+    bool silentAt(uint64_t frame) const; // no track plays then
+    // Fades a sound out from `at` on. false: too early, its fade in still runs, and miniaudio knows only one fade at a time
+    bool fadeAway(ma_sound& s, uint64_t risen, uint64_t at, uint64_t fade) const;
     uint64_t playFill(const FillDef& fill, uint64_t at, double beat, Handle& handle); // the engine frame it is over
     int64_t musicLength(const MusicDef& d); // frames
     // Seconds of the stems that play now, by its definition. length: frames of the stems

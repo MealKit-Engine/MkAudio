@@ -69,6 +69,8 @@ add_library(mkaudio STATIC
     src/EventText.h
     src/EventItems.h
     src/EventItems.cpp
+    src/Vorbis.h
+    src/Vorbis.cpp # Ogg out of memory: its length and fast seeks
     src/MusicItems.h
     src/MusicItems.cpp # lines of music blocks
     src/EffectDefs.h
@@ -82,7 +84,7 @@ target_compile_features(mkaudio PUBLIC cxx_std_20)
 target_compile_definitions(mkaudio PUBLIC MKAUDIO_VERSION="${PROJECT_VERSION}")
 if(MSVC)
     target_compile_options(mkaudio PRIVATE /permissive- /utf-8 /Zc:__cplusplus)
-    set_source_files_properties(src/Mixer.cpp src/MixerVoices.cpp src/MixerParts.cpp src/Timeline.cpp src/MixerBuses.cpp src/MixerMusic.cpp src/MixerTools.cpp src/Clips.cpp src/Program.cpp src/Slice.cpp src/Lowpass.cpp src/Events.cpp src/EventItems.cpp src/EffectDefs.cpp src/Effects.cpp src/Tap.cpp src/Hdr.cpp src/MixerSends.cpp src/MixerSnapshots.cpp src/MixerNotices.cpp src/Names.cpp src/MixerSections.cpp src/MusicGraph.cpp src/MusicItems.cpp src/CheckMusic.cpp src/MixerSpace.cpp src/Surround.cpp PROPERTIES COMPILE_OPTIONS "/W4")
+    set_source_files_properties(src/Mixer.cpp src/MixerVoices.cpp src/MixerParts.cpp src/Timeline.cpp src/MixerBuses.cpp src/MixerMusic.cpp src/MixerTools.cpp src/Clips.cpp src/Program.cpp src/Slice.cpp src/Lowpass.cpp src/Events.cpp src/EventItems.cpp src/EffectDefs.cpp src/Effects.cpp src/Tap.cpp src/Hdr.cpp src/MixerSends.cpp src/MixerSnapshots.cpp src/MixerNotices.cpp src/Names.cpp src/MixerSections.cpp src/MusicGraph.cpp src/MusicItems.cpp src/CheckMusic.cpp src/MixerSpace.cpp src/Surround.cpp src/Vorbis.cpp PROPERTIES COMPILE_OPTIONS "/W4")
     set_source_files_properties(src/MiniaudioImpl.cpp PROPERTIES COMPILE_OPTIONS "/W0") # external library implementation
 else()
     target_compile_options(mkaudio PRIVATE -Wall -Wextra)
