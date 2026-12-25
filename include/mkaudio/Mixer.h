@@ -364,9 +364,9 @@ struct Desc {
     std::function<std::string(const std::string& file)> languageOf;
     const Decoders* decoders = nullptr; // more kinds of files, for clips of events (Opus.h)
     // For loadBankAsync. runJob runs a job on another thread, at most two at a time are asked for. shutdown() waits for one that runs, and one that hasn't
-    // begun then does nothing. Without it update() decodes a little each time, for loadBudgetMs, at least 4096 frames
+    // begun then does nothing. Without it update() reads and decodes a little each time, for loadBudgetMs, at least 4096 frames
     std::function<void(std::function<void()>)> runJob;
-    bool readFileThreadSafe = false; // readFile may be called by such a job. Else update() reads the files, one each time
+    bool readFileThreadSafe = false; // readFile may be called by such a job. Else update() reads the files for the jobs, one each time
     float loadBudgetMs = 2.0f;
 };
 

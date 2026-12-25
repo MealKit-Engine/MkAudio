@@ -587,6 +587,7 @@ bool Mixer::init(const Desc& desc) {
 
 void Mixer::shutdown() {
     if (!m->ready) return;
+    setProfiling(false);
     m->dropLoads();
     unlistenAll(); // may be called by one of them
     for (uint32_t i = 0; i < kVoiceSlots; ++i)
@@ -638,6 +639,7 @@ void Mixer::shutdown() {
     m->buses.clear();
     m->events.clear();
     ma_engine_uninit(&m->engine);
+    m->cpu.runs = false; // the audio thread is gone, and may not have seen that it is off
     m->retired.clear();
     m->impulses.clear();
     m->setTargets.clear();

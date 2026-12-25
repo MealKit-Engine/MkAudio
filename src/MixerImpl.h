@@ -335,6 +335,7 @@ struct ClipLoad {
     ~ClipLoad();
     bool begin();
     bool slice(); // the next 4096 frames. true: it is over
+    void close(); // the decoder and the file
     float part() const;
 };
 struct BankLoad {

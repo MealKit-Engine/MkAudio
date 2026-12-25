@@ -51,11 +51,11 @@ struct Jobs { // those of one mixer
     std::atomic<int> reads{0}, elsewhere{0};
     std::vector<std::string> log;
     std::unique_ptr<Mixer> mixer = std::make_unique<Mixer>();
-    explicit Jobs(How h, bool pack = false, bool threadSafe = false) : how(h) {
+    explicit Jobs(How h, bool pack = false, bool threadSafe = false, float budgetMs = 0.0f) : how(h) { // budget 0: one slice each time
         Desc desc;
         desc.noDevice = true;
         desc.seed = 5;
-        desc.loadBudgetMs = 0.0f; // one slice each time
+        desc.loadBudgetMs = budgetMs;
         desc.log = [this](LogLevel, const std::string& text) { log.push_back(text); };
         if (how == How::Threads) desc.runJob = [this](std::function<void()> job) { threads.emplace_back(std::move(job)); };
         if (how == How::ByHand) desc.runJob = [this](std::function<void()> job) { waiting.push_back(std::move(job)); };
@@ -129,6 +129,12 @@ void testSlices() { // no more than one each time
     int updates = 3;
     for (; updates < 20 && !m.bankLoaded("more"); ++updates) m.update(0.01);
     CHECK(updates == 5 || updates == 6);
+
+    Jobs all(Jobs::How::Slices, true, false, 60000.0f); // with time left it goes on, to the next files too
+    all.mixer->setEvents(twoBanks());
+    all.mixer->loadBankAsync("level");
+    all.mixer->update(0.01);
+    CHECK(all.mixer->bankLoaded("level") && all.reads == 3);
 }
 
 void testMeanwhile() {
@@ -271,6 +277,22 @@ void testProfiling() {
     CHECK(out[0] == out[1]);
 }
 
+void testProfilingReopened() { // off again in the next one, and nothing left of before
+    Mixer m;
+    Desc desc;
+    desc.noDevice = true;
+    CHECK(m.init(desc));
+    m.setProfiling(true);
+    renderLeft(m, 0.2);
+    CHECK(m.cpu().load > 0.0f);
+    m.shutdown();
+    CHECK(m.init(desc));
+    renderLeft(m, 0.2);
+    CHECK(m.cpu().load == 0.0f && m.cpu().buses.empty());
+    m.setProfiling(true);
+    CHECK(m.cpu().load == 0.0f && m.cpu().loadMax == 0.0f && m.cpu().overruns == 0);
+}
+
 void testHeardAndGlobals() {
     Quiet q;
     EventDef a = event("a", kC);
@@ -301,6 +323,7 @@ void bankTests() {
     testMeanwhile();
     testRough();
     testProfiling();
+    testProfilingReopened();
     testHeardAndGlobals();
     for (const std::string& f : {kA, kB, kC}) std::remove(f.c_str());
 }

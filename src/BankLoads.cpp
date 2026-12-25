@@ -13,8 +13,14 @@ constexpr uint32_t kJobs = 2;     // at a time
 } // namespace
 
 ClipLoad::~ClipLoad() {
-    if (open) ma_decoder_uninit(&decoder);
+    close();
     ma_free(pcm, nullptr);
+}
+
+void ClipLoad::close() {
+    if (std::exchange(open, false)) ma_decoder_uninit(&decoder);
+    vfs.kept = {};
+    bytes.reset();
 }
 
 bool ClipLoad::begin() {
@@ -58,10 +64,7 @@ bool ClipLoad::slice() {
         if (pcm) std::copy(pieces.begin(), pieces.end(), pcm);
         pieces = {};
     }
-    ma_decoder_uninit(&decoder);
-    open = false;
-    vfs.kept = {};
-    bytes.reset();
+    close();
     return true;
 }
 
@@ -211,8 +214,8 @@ void Mixer::Impl::runLoads() {
         else ++i;
     }
     const bool readHere = desc.readFile && !desc.readFileThreadSafe;
-    bool read = false; // one file each time
     if (desc.runJob) {
+        bool read = false; // one file each time
         auto busy = static_cast<uint32_t>(std::count_if(loads.begin(), loads.end(), [](const auto& l) { return l->sent; }) + static_cast<std::ptrdiff_t>(leaving.size()));
         for (size_t i = 0; i < loads.size() && busy < kJobs; ++i) {
             const std::shared_ptr<ClipLoad> l = loads[i];
@@ -228,6 +231,7 @@ void Mixer::Impl::runLoads() {
                 if (!l->state.compare_exchange_strong(state, ClipLoad::Running)) return; // the mixer may be gone
                 if (!readHere) readFor(*l);
                 while (!l->dropped.load(std::memory_order_relaxed) && !l->slice()) {}
+                l->close(); // here, not after shutdown(), which waits for Done only
                 l->state.store(ClipLoad::Done, std::memory_order_release); // and from here on
             });
         }
@@ -235,10 +239,7 @@ void Mixer::Impl::runLoads() {
         const auto until = CpuMeter::Clock::now() + std::chrono::duration<double, std::milli>(static_cast<double>(std::max(desc.loadBudgetMs, 0.0f)));
         do {
             ClipLoad& l = *loads.front();
-            if (!l.open && !l.bytes) {
-                if (std::exchange(read, true)) break;
-                readFor(l);
-            }
+            if (!l.open && !l.bytes) readFor(l);
             if (l.slice()) over(0);
         } while (!loads.empty() && CpuMeter::Clock::now() < until);
     }
