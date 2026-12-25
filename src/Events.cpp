@@ -496,6 +496,18 @@ bool parseEvents(std::string_view text, EventFile& out, std::vector<ParseMessage
             continue;
         }
         const std::string key(parts.key), value(parts.value);
+        if (block == Block::Music && key == "marker") { // "marker ID SECONDS", as in an event
+            const size_t space = value.find(' ');
+            MarkerDef marker{value.substr(0, space), 0.0f};
+            std::vector<MarkerDef>& markers = out.music.back().markers;
+            if (!validId(marker.name) || space == std::string::npos || !parseFinite(std::string(trim(std::string_view(value).substr(space + 1))), marker.at))
+                note(lineNo, true, "bad value for marker: '" + value + "'");
+            else if (std::any_of(markers.begin(), markers.end(), [&](const MarkerDef& m) { return m.name == marker.name; }))
+                note(lineNo, true, "duplicate marker '" + marker.name + "' skipped: the name is taken in this track");
+            else if (markers.size() < kMaxItems) markers.push_back(std::move(marker));
+            else if (markers.size() == kMaxItems) note(lineNo, true, "too many markers in this track, the first " + std::to_string(kMaxItems) + " count");
+            continue;
+        }
         if (block == Block::None) {
             note(lineNo, true, "'" + key + "' before the first event, mixbus, snapshot or music");
             continue;
@@ -552,6 +564,8 @@ uint32_t eventsFormatOf(const EventFile& file) {
         if (!b.effects.empty() || !b.sends.empty() || b.hdrWindow != bus.hdrWindow || b.hdrRelease != bus.hdrRelease) return 3;
     for (const SnapshotDef& s : file.snapshots)
         if (s.priority != 0 || s.output || !s.sets.empty()) return 3;
+    for (const MusicDef& m : file.music)
+        if (!m.markers.empty()) return 3;
     const Key* const added = findKey("chance"); // the first key of format 3
     for (const EventDef& e : file.events) {
         if (!e.base.empty() || hasItems(e) || e.container == Container::Shuffle || e.container == Container::Layer) return 3;
@@ -629,6 +643,7 @@ std::string writeEvents(const EventFile& file) {
         if (mu.loop != d.loop) out += std::string("loop ") + (mu.loop ? "true" : "false") + "\n";
         num("loopStart", mu.loopStart, d.loopStart);
         num("loopEnd", mu.loopEnd, d.loopEnd);
+        for (const MarkerDef& m : mu.markers) out += "marker " + m.name + " " + exactNumber(m.at) + "\n";
     }
     for (const EventDef& e : file.events) out += "\nevent " + e.name + "\n" + eventLines(e, graph.baseOf(e));
     return out;

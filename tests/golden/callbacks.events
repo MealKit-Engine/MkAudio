@@ -1,0 +1,19 @@
+# A listener of the marker "hit" plays click (NoticeTests.cpp). The scene is in callbacks.golden
+@format audio-events 3
+
+event click
+clips high.wav
+volume 0.8
+bus ui
+spatial false
+
+event march
+volume 0.3
+loop true
+spatial false
+length 0.5
+loopStart 0.1
+track t
+clip a long.wav
+a.in t
+marker hit 0.3

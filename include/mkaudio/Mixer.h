@@ -20,6 +20,7 @@
 // Mix: ducking (bus A lowers bus B while it sounds), snapshots (sets of bus volume/lowpass turned on and off with a fade).
 // Interactive music: tracks with BPM/time signature, transitions at the next beat/bar scheduled to the PCM frame, stingers, stems faded by a parameter.
 // This library doesn't depend on the engine (only miniaudio/stb_vorbis/the standard library. The MealKit engine checks with tools\check_libs.ps1).
+// Callbacks: listen() tells the game when a sound starts, ends or reaches a marker, and when the music reaches a beat, a bar or a marker.
 // Where event definitions are read from (assets/sounds.table in MealKit), where clip files are found, and where logs go are decided by the user.
 // All functions are called from one thread (the game's main thread). The audio thread is run by miniaudio, and only bus meters are shared as atomics.
 namespace mkaudio {
@@ -171,6 +172,7 @@ struct MusicDef {
     std::string bus = "music";
     bool loop = true;
     float loopStart = 0.0f, loopEnd = 0.0f; // seconds the loop goes back to and from (loopEnd 0 = the end): what is before loopStart plays once
+    std::vector<MarkerDef> markers; // seconds from the start of the file, in any order (NoticeKind::MusicMarker)
 };
 
 // Reverb values (a reverb zone's settings). wet 0 = off
@@ -194,6 +196,36 @@ struct Handle {
     uint32_t generation = 0;
     bool valid() const { return index != 0xFFFFFFFFu; }
 };
+
+// What happened, for Mixer::listen. Things of the same frame come in the order of this list
+enum class NoticeKind : uint8_t {
+    MusicEnded,   // another track takes over, the music was stopped, or a track that doesn't loop is over. A fade out is still heard after it
+    MusicStarted, // the first frame of a track, after the MusicEnded of the one before
+    MusicBar,     // the first beat of a bar, before its MusicBeat
+    MusicBeat,    // from the first beat on: a pickup (MusicDef::offset) sends none. The numbers run on over loops, as in MusicInfo
+    MusicMarker,  // MusicDef::markers, each time it is passed
+    Started,      // the first frame of a sound, after its delay. One that never starts sends none
+    Marker,       // EventDef::markers, each time it is passed, also while the sound is virtual. It belongs to the audio: at pitch 0.5 the marker at 1 s comes after 2 s
+    Ended,        // once for every valid handle, also of a sound that never started. After a fade out, when it is over
+};
+enum class EndReason : uint8_t {
+    Finished, // it was over
+    Stopped,  // stop, stopAll, stopMusic, another track, or its definition is gone. Also when it hadn't started
+    Cut,      // the mixer ended it while it played: a limit, or it couldn't be heard
+    Dropped,  // it never started: a limit, cooldown, chance, or no clip
+};
+struct Notice {
+    NoticeKind kind = NoticeKind::Started;
+    EndReason reason = EndReason::Finished; // Ended, MusicEnded
+    Handle handle;      // of the sound. Its functions do nothing any more after Ended
+    std::string name;   // event or track. Empty for playFile
+    std::string marker; // Marker, MusicMarker
+    uint64_t frame = 0; // the engine frame it falls on. It is heard about one period of the device later
+    double late = 0.0;  // seconds between that frame and this update
+    uint32_t bar = 0, beat = 0; // MusicBar, MusicBeat: as in MusicInfo
+};
+constexpr uint32_t noticeBit(NoticeKind k) { return 1u << static_cast<uint32_t>(k); }
+using Listener = std::function<void(const Notice&)>;
 
 // Where a playing sound is (playhead), in seconds of its clip: what a transport or a waveform shows
 struct Playhead {
@@ -485,7 +517,17 @@ public:
     uint32_t streamBuffered(uint32_t stream) const;                          // frames waiting to be played
     void closeStream(uint32_t stream);
 
-    // Once per frame: handles play requests, manages voices, cleans up finished sounds (dt in seconds)
+    // Callbacks. A listener is called at the end of update(), never inside another function, with what happened since the last one, by frame. kinds:
+    // noticeBit of each kind, or ~0u. It may call everything here but update(); what that causes comes with the next update(). It hears what happens
+    // after listen, and an unlistened one is never called again. Of a long pause between updates only the last 32 beats and the last round of the
+    // markers in a loop come. Costs nothing without listeners, and never changes the sound.
+    // This is view only: time doesn't advance without a running device, so never wait for a callback to go on with the game
+    uint32_t listen(uint32_t kinds, std::string_view name, Listener f); // of the event or track `name`, empty = all. Returns its id
+    uint32_t listen(Handle h, uint32_t kinds, Listener f);              // of one sound; removed by itself after its Ended. 0: the sound is over
+    void unlisten(uint32_t id);
+    void unlistenAll(); // also by shutdown(), which drops what wasn't told yet
+
+    // Once per frame: handles play requests, manages voices, cleans up finished sounds, calls the listeners (dt in seconds)
     void update(double dt);
     // When Desc::noDevice: writes frames frames of mixed sound into out (frames × channels() floats). Returns the number of frames written
     uint64_t render(float* out, uint64_t frames);

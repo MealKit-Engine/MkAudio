@@ -187,10 +187,7 @@ void Mixer::Impl::applyNumbers(Bus& b) {
     b.fx.echoOn.store(b.def.echoTime > 0.0f && d.echoTime > 0.0f, std::memory_order_release); // a snapshot can't turn on one that the bus doesn't have
     const bool window = d.hdrWindow > 0.0f;
     hdrOn = window || (hdrOn && std::any_of(buses.begin(), buses.end(), [](const auto& o) { return o->now.hdrWindow > 0.0f; }));
-    if (!hdrOn && ready)
-        for (uint32_t i = 0; i < kVoiceSlots; ++i) voices[i].hdr = 1.0f;
-    if (!hdrOn)
-        for (auto& o : buses) o->top = 0.0f; // a window that comes back starts from nothing
+    hdrMoved = hdrMoved || hdrOn; // dropHdr() follows, when the snapshots have written theirs
 }
 
 void Mixer::Impl::setEffects(Bus& b, const std::vector<EffectDef>& effects) {

@@ -59,6 +59,8 @@ enum class Issue : uint8_t {
     HeavyEffect,     // convolution on an event: every sound that plays has its own
     LongImpulse,     // the recording of a convolution is cut at kMaxImpulse
     HdrUnused,       // loudness without HDR above the event, or a window too small to hear anything in
+    MarkerOutside,   // a marker below 0 or past the end of the event or track: never reached
+    NameClash,       // names that make the same constant, so the header of names has none of them (Names.h)
     Memory,          // all clips together are over the budget (stays the last one)
 };
 inline constexpr uint32_t kMaxNesting = 8; // groups and tracks inside each other

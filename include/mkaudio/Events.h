@@ -30,6 +30,7 @@
 //   stems music/explore_base.ogg music/explore_drums.ogg
 //   bpm 96
 //   stemParam tension
+//   marker drop 32.5              seconds from the start of the file (format 3)
 // "event <name>"/"mixbus <name>"/"snapshot <name>"/"music <name>" open a block ("bus" is the key setting an event's output bus, so bus definitions are mixbus), followed by "key value" lines. Keys not written are defaults (initial values of EventDef/BusDef).
 // Event keys are EventDef field names as is, clips are space-separated paths (relative to the user; assets-relative in MealKit), container is random/switch/blend/sequence/shuffle/layer,
 // weights are space-separated numbers next to the clips, falloff is linear/inverse/squared,
@@ -65,6 +66,7 @@
 // A mixbus has "hdrWindow DB" and "hdrRelease S", an event "loudness DB". A snapshot has "priority N", "output true" and "set BUS WHAT VALUE", where WHAT is
 // "<effect>.<key>", "send.<bus>" or a number key of the bus.
 // "folder weapons/guns", "tag loud combat" and "color e06c4a" sort the tool's list. The mixer doesn't read them, and a preset doesn't hand them on.
+// Markers call the game (Mixer::listen): "marker ID SECONDS" in an event, a preset or a music block.
 // An event parameter (`param`) that is also declared takes its range from the declaration.
 //
 // Versions: writing uses the lowest version that holds the contents (eventsFormatOf), so a file without the features of 3 stays a 2 and older readers

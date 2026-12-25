@@ -10,6 +10,13 @@ constexpr float kFaintest = 1e-4f;
 
 } // namespace
 
+void Mixer::Impl::dropHdr() {
+    if (hdrOn || !hdrMoved) return;
+    hdrMoved = false;
+    for (uint32_t i = 0; voices && i < kVoiceSlots; ++i) voices[i].hdr = 1.0f;
+    for (auto& b : buses) b->top = 0.0f; // a window that comes back starts from nothing
+}
+
 void Mixer::Impl::moveHdr(const std::vector<uint32_t>& active, double dt) {
     std::vector<uint32_t> ruler(buses.size(), kMissing); // the nearest bus with a window, the bus itself first
     for (uint32_t i = 0; i < buses.size(); ++i)

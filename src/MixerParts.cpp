@@ -405,7 +405,7 @@ void Mixer::Impl::rebind(Voice& v, const EventInfo& was) {
     // From one path to the other, at the same place
     if (v.live && v.live->timeline) {
         if (v.live->timeline->ending) { // there is nothing to go on with
-            release(v);
+            endVoice(v, EndReason::Stopped, false);
             return;
         }
         // The head, but with the event it was: a loop counts what it has been through

@@ -81,7 +81,7 @@ void Mixer::Impl::findWays() {
         }
     for (auto& b : buses) b->leads = b->behind = b->under;
     for (const EventInfo& e : events) {
-        const bool own = solo && (soloEvents.contains(e.def.name) || buses[e.bus]->under);
+        const bool own = solo && (e.def.name == kAuditionEvent || soloEvents.contains(e.def.name) || buses[e.bus]->under);
         if (own) buses[e.bus]->behind = true;
         for (const uint32_t to : e.sendTo) {
             buses[to]->fed = true;
@@ -132,7 +132,7 @@ void Mixer::Impl::audition(double dt) {
         if (!v.used) continue;
         const EventInfo& e = events[v.event];
         const bool on = heard(&e, e.bus);
-        v.onlySends = soloing() && !buses[e.bus]->under && !soloEvents.contains(v.eventName) && v.eventName != kAuditionEvent;
+        v.onlySends = sendsOnly(e);
         if (v.pending) v.heard = on ? 1.0f : 0.0f;
         ease(v.heard, on);
     }
@@ -243,14 +243,16 @@ bool Mixer::Impl::letGo(Voice& v, uint32_t clip) {
         if (!plays) return false;
     }
     if (v.eventName == kAuditionEvent) {
-        release(v);
+        endVoice(v, EndReason::Stopped);
         return false;
     }
+    if ((noticeMask & kVoiceNotices) != 0) watch(v, engineFrame());
+    if (v.marks.state == MarkClock::State::Runs) v.marks.state = MarkClock::State::Lost;
     const bool real = v.real;
     if (!v.live || !v.live->timeline) {
         if (finished(v)) {
             if (repeats(e.def)) rest(v);
-            else release(v);
+            else endVoice(v, v.fading ? EndReason::Stopped : EndReason::Finished);
             return false;
         }
         if (v.real) {
@@ -267,6 +269,7 @@ bool Mixer::Impl::letGo(Voice& v, uint32_t clip) {
 }
 
 void Mixer::Impl::restartMusic(const std::string& file, uint64_t length) {
+    watchMusic();
     std::vector<MusicTrack*> with;
     for (const auto& t : tracks) {
         const MusicDef* d = findMusic(t->name);
@@ -288,6 +291,9 @@ void Mixer::Impl::restartMusic(const std::string& file, uint64_t length) {
         MusicTrack& now = *tracks.back();
         now.origin = t->origin;
         now.heard = t->heard;
+        now.told = begun; // for the listeners it is still the same one
+        now.over = t->over;
+        t->goesOn = true;
         if (now.stemCount == t->stemCount) std::copy(t->weights, t->weights + t->stemCount, now.weights);
         for (uint32_t i = 0; i < now.stemCount; ++i) ma_sound_set_volume(&now.stems[i], d.volume * now.weights[i] * now.heard);
         if (begun) stopTrack(*t, at, 0);

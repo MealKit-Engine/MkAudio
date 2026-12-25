@@ -52,6 +52,47 @@ inline std::string renderFormat2(const std::string& events, std::vector<mkaudio:
     return text;
 }
 
+// A scene that goes on for some updates of 480 frames: what renderEnvelope doesn't do. each(update) runs before each of them
+template <class Each>
+mkaudio::Envelope renderScene(mkaudio::Mixer& mixer, const char* name, int updates, Each&& each) {
+    mkaudio::Envelope out;
+    out.event = name;
+    std::vector<float> block(480 * 2);
+    for (int i = 0; i < updates; ++i) {
+        each(i);
+        mixer.update(0.01);
+        CHECK(mixer.render(block.data(), 480) == 480);
+        double sum = 0.0, peak = 0.0;
+        for (const float s : block) {
+            sum += static_cast<double>(s) * static_cast<double>(s);
+            peak = std::fmax(peak, std::fabs(static_cast<double>(s)));
+        }
+        const auto toDb = [](double v) { return static_cast<float>(std::fmax(20.0 * std::log10(std::fmax(v, 1e-9)), static_cast<double>(mkaudio::kGoldenFloorDb))); };
+        out.rms.push_back(toDb(std::sqrt(sum / static_cast<double>(block.size()))));
+        out.peak.push_back(toDb(peak));
+    }
+    return out;
+}
+
+// Compares with a recorded file that has these one after another
+inline void checkRecorded(const std::string& path, const std::vector<mkaudio::Envelope>& now) {
+    const std::string recorded = readText(path);
+    if (recorded.empty()) std::printf("  %s isn't there: mkaudio_tests --update-golden records it\n", path.c_str());
+    size_t n = 0;
+    for (size_t at = recorded.find("@format"); at != std::string::npos; ++n) {
+        const size_t next = recorded.find("@format", at + 1);
+        mkaudio::Envelope then;
+        std::string error;
+        CHECK(mkaudio::parseEnvelope(recorded.substr(at, next - at), then, error) && n < now.size());
+        if (n >= now.size()) break;
+        const mkaudio::GoldenDiff diff = mkaudio::compareEnvelopes(then, now[n], 0.5f);
+        CHECK(then.event == now[n].event && diff.same);
+        if (!diff.same) std::printf("  %s: %s\n", then.event.c_str(), diff.reason.c_str());
+        at = next;
+    }
+    CHECK(n == now.size());
+}
+
 // The clips a seeded mixer picks, a digit per play
 inline std::string format2Picks() {
     mkaudio::EventDef random;

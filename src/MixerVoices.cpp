@@ -76,10 +76,12 @@ void Mixer::Impl::place(Layer& l, double seconds, bool loop) {
 
 void Mixer::Impl::pause(Voice& v, bool on) {
     if (v.paused == on) return;
-    v.paused = on;
     const uint64_t frame = engineFrame();
+    if (on && (noticeMask & kVoiceNotices) != 0) watch(v, frame);
+    v.paused = on;
     if (on) v.pausedAt = frame;
-    else if (v.startAt > v.pausedAt) v.startAt += frame - v.pausedAt; // the rest of its delay
+    else v.marks.frame += frame - v.pausedAt;
+    if (!on && v.startAt > v.pausedAt) v.startAt += frame - v.pausedAt; // the rest of its delay
     if (!on && v.live && v.live->timeline) resumeTimeline(v, static_cast<int64_t>(frame - v.pausedAt));
     if (!v.real) return;
     eachLayer(v, [&](Layer& l) {
@@ -437,6 +439,8 @@ uint32_t Mixer::Impl::weighted(const std::vector<float>& weights, uint32_t n, ui
 
 void Mixer::Impl::rest(Voice& v) {
     const EventDef& d = events[v.event].def;
+    if ((noticeMask & kVoiceNotices) != 0 && (v.real || v.begun)) watch(v, engineFrame()); // the clip that is over
+    v.marks = {};
     unrealize(v);
     if (v.live) {
         v.live->picks.clear();
@@ -496,6 +500,9 @@ Handle Mixer::Impl::request(std::string_view name, bool spatial, Vec3 position, 
         v.from = 0.0;
         v.lastPosition = position;
         v.hdr = 1.0f;
+        v.onlySends = sendsOnly(*e);
+        v.begun = false;
+        v.marks = {};
         v.heard = auditioning && !heard(e, e->bus) ? 0.0f : 1.0f;
         return handleOf(i);
     }
@@ -528,18 +535,18 @@ void Mixer::Impl::startPending() {
             Voice& v = voices[pending[k]];
             if (cooling) {
                 cull(d.name, "cooldown");
-                release(v);
+                endVoice(v, EndReason::Dropped);
                 continue;
             }
             if (k - at >= cap) { // more than the limit arrived in one frame: only the loudest
                 cull(d.name, "same frame");
-                release(v);
+                endVoice(v, EndReason::Dropped);
                 continue;
             }
             const bool sounds = lucky(d.chance);
             if (!sounds && !repeats(d)) {
                 cull(d.name, "chance");
-                release(v);
+                endVoice(v, EndReason::Dropped);
                 continue;
             }
             if (active >= cap) {
@@ -554,11 +561,11 @@ void Mixer::Impl::startPending() {
                     }
                 if (!victim) {
                     cull(d.name, "max instances");
-                    release(v);
+                    endVoice(v, EndReason::Dropped);
                     continue;
                 }
                 cull(d.name, "max instances (stolen)");
-                release(*victim);
+                endVoice(*victim, taken(*victim));
                 --active;
             }
             start(v, sounds);
@@ -582,7 +589,7 @@ void Mixer::Impl::manageVoices(double dt) {
         }
         const bool done = finished(v), ending = v.live && v.live->timeline && v.live->timeline->ending; // its end part goes on after the fade
         if ((v.fading && time >= v.fadeEnd && !ending) || (done && ending) || ((done || v.waiting) && !repeats(d))) {
-            release(v);
+            endVoice(v, v.fading || ending ? EndReason::Stopped : EndReason::Finished);
             continue;
         }
         if (done) rest(v);
@@ -618,7 +625,7 @@ void Mixer::Impl::manageVoices(double dt) {
             if (!nothing) advance(v, dt);
             if (nothing || (clock && clock->over && clock->failed && !clock->heard)) {
                 cull(v.eventName, nothing && v.live->unmatched ? "nothing picked" : "missing clip");
-                release(v);
+                endVoice(v, taken(v));
                 continue;
             }
         }
@@ -646,7 +653,7 @@ void Mixer::Impl::manageVoices(double dt) {
                 // First start, or returning from virtual (short sounds come here only on first start)
                 if (!realize(v, loop ? v.virtualCursor : v.from)) {
                     cull(v.eventName, "missing clip");
-                    release(v);
+                    endVoice(v, taken(v));
                     continue;
                 }
             } else {
@@ -663,7 +670,7 @@ void Mixer::Impl::manageVoices(double dt) {
         }
         if (!loop && !(v.live && v.live->timeline && !v.live->timeline->ending)) { // short sounds aren't kept virtual. A timeline is: its clock costs nothing
             cull(v.eventName, v.audibility < kInaudible ? "inaudible" : "voice limit");
-            release(v);
+            endVoice(v, taken(v));
             continue;
         }
         if (v.real) {
@@ -694,11 +701,11 @@ void Mixer::Impl::stop(Handle h, float fadeSeconds) {
     Voice* v = voiceOf(h);
     if (!v) return;
     if (v->startAt > engineFrame()) { // still in its delay: there is nothing to fade
-        release(*v);
+        endVoice(*v, EndReason::Stopped);
         return;
     }
     if (v->live && v->live->timeline && v->live->timeline->ending) { // stopped once more
-        release(*v);
+        endVoice(*v, EndReason::Stopped);
         return;
     }
     const bool ending = v->live && v->live->timeline && v->real && !v->paused && endTimeline(*v);
@@ -718,7 +725,7 @@ void Mixer::Impl::stop(Handle h, float fadeSeconds) {
         return;
     }
     if (fade <= 0.0f || !v->real || v->paused) {
-        release(*v);
+        endVoice(*v, EndReason::Stopped);
         return;
     }
     if (v->live) releaseModulators(v->live->motion);

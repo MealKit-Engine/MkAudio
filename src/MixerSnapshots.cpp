@@ -131,7 +131,10 @@ void Mixer::Impl::writeSets() {
     if (!setTargets.empty())
         for (const SnapshotState& s : snapshots)
             if (s.strength() > 0.0f && !s.targets.empty()) order.push_back(&s);
-    if (order.empty() && !setsWritten) return;
+    if (order.empty() && !setsWritten) {
+        dropHdr();
+        return;
+    }
     setsWritten = !order.empty();
     std::stable_sort(order.begin(), order.end(), [](const SnapshotState* a, const SnapshotState* b) {
         return a->def.output != b->def.output ? b->def.output : a->def.priority < b->def.priority;
@@ -159,6 +162,7 @@ void Mixer::Impl::writeSets() {
     }
     for (size_t i = 0; i < buses.size(); ++i)
         if (numbers[i]) applyNumbers(*buses[i]);
+    dropHdr();
 }
 
 void Mixer::Impl::setEffect(std::string_view busName, std::string_view effect, std::string_view key, float value) {

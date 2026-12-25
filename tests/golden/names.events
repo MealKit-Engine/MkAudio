@@ -1,0 +1,36 @@
+# Every rule of the header of names (NamesTests.cpp): names_sounds.h is what comes of it
+@format audio-events 3
+
+mixbus sfx
+
+mixbus delete
+
+snapshot 2nd-half
+fade 0.5
+
+music boss.fight
+stems boss.ogg
+stemParam tension
+marker drop 12.5
+marker hit 4
+
+event ui.click
+clips click.wav
+
+event ui_click
+clips click.wav
+
+event weapon..gun--fire
+clips gun.wav
+param distance
+parameter strength
+marker hit 0.1
+
+event ERROR
+clips no.wav
+
+event _Alarm
+clips alarm.wav
+
+event near
+clips near.wav

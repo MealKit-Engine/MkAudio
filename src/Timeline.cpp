@@ -376,6 +376,7 @@ bool Mixer::Impl::endTimeline(Voice& v) {
     if (!t.placed || v.fading) return false;
     if (now < t.origin || !e.program->rounds) { // what hasn't begun never does. Only a loop goes on coming round while it fades
         t.noBody = true;
+        t.unborn = now < t.origin;
         t.bodyLater = false;
         for (Instance::Pick& p : live.picks) p.done = p.done || p.start > now;
     }

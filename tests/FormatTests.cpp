@@ -819,6 +819,41 @@ void testApplyMixing() {
     CHECK(lost.empty() && t.effects.size() == 1 && t.effects[0].id == "shake");
 }
 
+void testMusicMarkers() {
+    const std::string head = "@format audio-events 3\n\n";
+    const EventFile f = clean(head + "music song\nstems a.ogg\nmarker drop 32.5\nbpm 96\nmarker again-2 0.1\nmarker late -1\n");
+    const MusicDef& m = f.music[0];
+    CHECK(m.markers.size() == 3 && m.markers[0].name == "drop" && m.markers[0].at == 32.5f && m.markers[1].name == "again-2" && m.markers[1].at == 0.1f && m.markers[2].at == -1.0f);
+    const std::string text = writeEvents(f);
+    CHECK(eventsFormatOf(f) == 3 && contains(text, "@format audio-events 3\n"));
+    CHECK(blockOf(text + "\n", "music song") == "music song\nstems a.ogg\nbpm 96\nmarker drop 32.5\nmarker again-2 0.1\nmarker late -1\n"); // the old keys as ever, then these in the order of the file
+    CHECK(writeEvents(clean(text)) == text);
+    // Without one it stays what older readers know
+    EventFile plain = f;
+    plain.music[0].markers.clear();
+    CHECK(eventsFormatOf(plain) == 2 && contains(writeEvents(plain), "@format audio-events 2\n"));
+
+    std::vector<ParseMessage> messages;
+    const EventFile bad = parsed("music song\nmarker a 1\nmarker a 2\nmarker b\nmarker send 1\nmarker c soon\nmarker x.y 1\nmarker d 3\n", &messages);
+    CHECK(messages.size() == 5 && bad.music[0].markers.size() == 2 && bad.music[0].markers[0].at == 1.0f && bad.music[0].markers[1].name == "d");
+    for (const ParseMessage& p : messages) CHECK(p.error);
+    CHECK(!messages.empty() && contains(messages[0].text, "duplicate marker 'a'") && messages[0].line == 3);
+
+    // Markers nothing reaches
+    const std::string file = "mkaudio_f_second.wav";
+    CHECK(writeWav(file, 1.0, 440.0));
+    EventFile check = clean("music song\nstems x\nmarker in 0.9\nmarker out 1.5\nmarker before -0.1\n\n"
+                            "event plain\nclips x\npitch 0.5\nmarker in 0.9\nmarker out 1\n\n"                          // it goes by the audio, whatever the pitch
+                            "event cut\nclip c x\nc.from 0.25\nc.to 0.5\nmarker in 0.2\nmarker out 0.25\n\n"
+                            "event timed\nlength 3\ntrack t\nclip c x\nc.in t\nmarker in 2.9\nmarker out 3.1\n");
+    resolveClips(check, [&](const std::string&) { return file; });
+    std::vector<std::string> outside;
+    for (const Problem& p : checkEvents(check))
+        if (p.issue == Issue::MarkerOutside && !p.error) outside.push_back(p.kind + " " + p.name + ": " + p.detail);
+    CHECK(outside == std::vector<std::string>({"music song: out at 1.50 s", "music song: before at -0.10 s", "event plain: out at 1.00 s", "event cut: out at 0.25 s", "event timed: out at 3.10 s"}));
+    std::remove(file.c_str());
+}
+
 } // namespace
 
 void formatTests() {
@@ -837,6 +872,7 @@ void formatTests() {
     testMixingBad();
     testMixingChecks();
     testApplyMixing();
+    testMusicMarkers();
     testDamagedFiles();
     testBigFile();
 }

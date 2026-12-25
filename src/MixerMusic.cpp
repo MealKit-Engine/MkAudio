@@ -39,6 +39,7 @@ float Mixer::Impl::stemWeight(const MusicDef& d, uint32_t stem, uint32_t count) 
 void Mixer::Impl::stopTrack(MusicTrack& t, uint64_t at, uint64_t fade) {
     for (uint32_t i = 0; i < t.stemCount; ++i) ma_sound_set_stop_time_with_fade_in_pcm_frames(&t.stems[i], at + fade, fade);
     t.end = at + fade;
+    t.until = at;
 }
 
 void Mixer::Impl::freeTrack(MusicTrack& t) {
@@ -161,6 +162,7 @@ void Mixer::Impl::updateMusic(double dt) {
             ma_sound_set_volume(&t->stems[i], d->volume * t->weights[i] * t->heard);
         }
     }
+    watchMusic();
     for (auto& t : tracks) // stopped tracks are freed a little after their end (the audio thread may still be mixing their last chunk)
         if (t->end != UINT64_MAX && frame > t->end + lookahead()) freeTrack(*t);
     std::erase_if(tracks, [](const auto& t) { return t->stemCount == 0; });

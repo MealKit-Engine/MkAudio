@@ -1,13 +1,14 @@
 #pragma once
 
 // The mixer's insides, shared by Mixer.cpp (public functions, clips, banks, dialogue lines), MixerVoices.cpp, MixerParts.cpp, MixerBuses.cpp
-// MixerMusic.cpp, MixerTools.cpp, MixerSends.cpp, MixerSnapshots.cpp, Hdr.cpp and Timeline.cpp
+// MixerMusic.cpp, MixerNotices.cpp, MixerTools.cpp, MixerSends.cpp, MixerSnapshots.cpp, Hdr.cpp and Timeline.cpp
 #include "mkaudio/Mixer.h"
 
 #include "BusEffects.h"
 #include "Effects.h"
 #include "Lowpass.h"
 #include "MiniaudioConfig.h"
+#include "Notices.h"
 #include "Program.h"
 #include "Slice.h"
 #include "Tap.h"
@@ -225,6 +226,11 @@ struct MusicTrack {
     int64_t origin = 0;        // engine frame of beat 0 (start + offset - from: before 0 for a track that began in its middle)
     uint64_t end = UINT64_MAX; // engine frame it's silent after (stopping)
     float heard = 1.0f;        // as Voice::heard
+    // For the listeners
+    uint64_t until = UINT64_MAX; // engine frame another one takes over, or its fade out begins
+    uint64_t noticed = 0;        // beats and markers before this frame are told
+    bool told = false, over = false; // its start, its end
+    bool goesOn = false;         // restartMusic: another one plays on in its place, and it has no end
 };
 
 struct Clip {
@@ -296,6 +302,7 @@ struct Timeline {
     bool bodyLater = false; // the first round is picked when the start part is nearly over
     bool ending = false;  // stop() came and the end part plays
     bool noBody = false;  // stop() came during the start part
+    bool unborn = false;  // and the body hadn't begun
     double stoppedAt = 0.0; // seconds, when it came
     bool heard = false, failed = false; // a clip was opened, one couldn't be
     bool over = false;
@@ -374,6 +381,8 @@ struct Voice {
     float heard = 1.0f; // 0 while Mixer::setAudition silences it. It doesn't count as less audible
     bool onlySends = false; // another bus is soloed: only what goes there is heard of it
     float hdr = 1.0f;   // gain by the HDR of its bus
+    bool begun = false; // its Started is told, or came before anybody listened. Right while somebody does
+    MarkClock marks;
     std::unique_ptr<Wire> wire; // while it is mixed, only with effects or sends. The gain of the whole sound is on it then, not on the layers
 };
 
@@ -451,6 +460,7 @@ struct Mixer::Impl {
     std::vector<StreamedFile> streamed;
     std::vector<EventInfo> events;
     std::unique_ptr<Voice[]> voices;
+    uint32_t firstGeneration = 1; // of the voices of the next init(): a handle never points to a sound of a later one
     std::vector<GivenParam> globals;
     std::vector<std::string> told; // warnings that are logged once
     std::deque<CullInfo> culls;
@@ -470,6 +480,7 @@ struct Mixer::Impl {
     std::vector<std::pair<uint64_t, std::unique_ptr<Chain>>> retired; // chains of buses, and the round they were taken away in
     std::unordered_map<std::string, std::shared_ptr<const Impulse>> impulses; // by file. Null: it can't be read
     bool hdrOn = false; // a bus has a window
+    bool hdrMoved = false; // it was on: there are tops
     std::vector<MusicDef> music;
     std::vector<std::unique_ptr<MusicTrack>> tracks; // in start order (the last one not stopping is the current track)
     ReverbParams reverbFrom, reverbNow, reverbTarget;
@@ -487,6 +498,13 @@ struct Mixer::Impl {
     std::unordered_set<std::string> muteEvents, soloEvents, muteBuses, soloBuses; // Mixer::setAudition
     bool auditioning = false; // there are some, or a sound still comes back
     std::unique_ptr<SpectrumTap> tap; // from the first setSpectrum on
+    uint32_t noticeMask = 0; // noticeBit of what anybody listens to
+    std::vector<std::unique_ptr<Ear>> ears; // in the order they were added
+    uint32_t nextEar = 1;
+    std::vector<Noticed> noticed; // for the end of the next update
+    uint64_t noticeCount = 0;
+    uint64_t updates = 0;
+    bool telling = false; // listeners are being called
 
     void log(LogLevel level, const std::string& text) const;
     void tell(std::string text); // a warning, only the first time
@@ -647,6 +665,31 @@ struct Mixer::Impl {
     void keepTimeline(Voice& v); // its event was redefined
     Playhead timelineHead(const Voice& v) const;
 
+    // ---------------------------------------------------------------- Listeners (MixerNotices.cpp)
+    bool wants(NoticeKind k) const { return (noticeMask & noticeBit(k)) != 0; }
+    void notify(Notice notice); // nothing if nobody listens. It only goes into the queue
+    uint32_t listen(Ear ear);
+    void hear();
+    void dropEars();
+    void tellListeners();
+    // Tells the end of a voice and releases it. look: what came before that is told too, which needs its event
+    void endVoice(Voice& v, EndReason why, bool look = true);
+    // Of one the mixer takes: a voice that is new in this update was never heard
+    static EndReason taken(const Voice& v) { return v.real || v.begun ? EndReason::Cut : EndReason::Dropped; }
+    Notice noticeOf(const Voice& v, NoticeKind kind, uint64_t frame) const;
+    void watchVoices(); // notices what they did up to now: once per update, and before something changes
+    void watch(Voice& v, uint64_t now);
+    void begun(Voice& v, uint64_t now);
+    void watchTimeline(Voice& v, uint64_t now);
+    void watchClip(Voice& v, uint64_t now);
+    void moveMarks(Voice& v);
+    void tellMarker(const Voice& v, const MarkerDef& marker, uint64_t frame);
+    void tellSkipped(const char* kind, const std::string& name);
+    uint64_t trackEnd(const MusicTrack& t) const; // engine frame, of one that doesn't loop
+    void watchMusic();
+    void tellBeats(const MusicTrack& t, const MusicDef& d, uint64_t from, uint64_t to);
+    void tellMusicMarkers(const MusicTrack& t, const MusicDef& d, uint64_t from, uint64_t to);
+
     // ---------------------------------------------------------------- Dialogue lines
     void say(std::string_view name, bool spatial, Vec3 position, std::initializer_list<Param> params);
     // The waiting line that plays next: the highest priority, then the first asked for
@@ -666,11 +709,15 @@ struct Mixer::Impl {
     void writeSets();
     void setTarget(const SetTarget& target, float value);
     void setEffect(std::string_view bus, std::string_view effect, std::string_view key, float value);
+    void dropHdr(); // when no window is left
     void moveHdr(const std::vector<uint32_t>& active, double dt); // Hdr.cpp
 
     // ---------------------------------------------------------------- For tools (MixerTools.cpp)
     bool silences() const { return !muteEvents.empty() || !soloEvents.empty() || !muteBuses.empty() || !soloBuses.empty(); }
     bool soloing() const { return !soloEvents.empty() || !soloBuses.empty(); }
+    bool sendsOnly(const EventInfo& e) const { // solo is on, and only the sends of this event can lead to it
+        return soloing() && !buses[e.bus]->under && !soloEvents.contains(e.def.name) && e.def.name != kAuditionEvent;
+    }
     void findWays(); // of the buses, after the routing, the events or setAudition changed
     bool heard(const EventInfo* event, uint32_t bus) const; // by setAudition. event null: music or a stream
     void audition(double dt); // eases Voice::heard and the others

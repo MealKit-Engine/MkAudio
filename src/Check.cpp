@@ -1,4 +1,5 @@
 #include "mkaudio/Check.h"
+#include "mkaudio/Names.h"
 
 #include "EffectDefs.h"
 #include "EventItems.h"
@@ -95,6 +96,8 @@ const char* issueText(Issue issue) {
     case Issue::HeavyEffect: return "every sound of this event has its own convolution, better send it to a bus that has one: %s";
     case Issue::LongImpulse: return "the recording of a convolution is cut at 10 seconds: %s";
     case Issue::HdrUnused: return "HDR does nothing useful here, no bus above the event has it or its window is under 6 dB: %s";
+    case Issue::MarkerOutside: return "the marker is outside of the sound, so it is never reached: %s";
+    case Issue::NameClash: return "another name makes the same constant, so both are left out of the header: %s";
     case Issue::Memory: return "clips in memory are over the budget: %s";
     }
     return "%s";
@@ -239,12 +242,25 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
         if (std::fabs(bars - std::round(bars)) * 60.0 / static_cast<double>(m.bpm) * m.beatsPerBar > 0.01) add(Issue::LoopBars, false, "music", m.name, text("%.2f", bars));
     }
 
+    // Markers below 0 or past `end` seconds (0: not known)
+    const auto markers = [&](const char* kind, const std::string& name, const std::vector<MarkerDef>& list, double end) {
+        for (const MarkerDef& m : list)
+            if (const double at = static_cast<double>(m.at); at < 0.0 || (end > 0.0 && at >= end)) add(Issue::MarkerOutside, false, kind, name, m.name + text(" at %.2f s", at));
+    };
+    for (const MusicDef& m : file.music) {
+        double longest = 0.0;
+        for (const ClipRef& c : m.stems)
+            if (!c.file.empty()) longest = std::max(longest, info(c.file).seconds);
+        markers("music", m.name, m.markers, longest);
+    }
+
     const PresetGraph presets(file.presets);
     const auto base = [&](const char* kind, const EventDef& e) {
         if (!e.base.empty() && presets.find(e.base) < 0) add(Issue::UnknownPreset, false, kind, e.name, e.base);
     };
     for (size_t i = 0; i < file.presets.size(); ++i) {
         base("preset", file.presets[i]);
+        markers("preset", file.presets[i].name, file.presets[i].markers, 0.0); // which clips play is up to its events
         if (presets.loops[i]) add(Issue::PresetLoop, false, "preset", file.presets[i].name, file.presets[i].base);
     }
 
@@ -378,6 +394,22 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
         if (e.loop && (e.repeatMin > 0.0f || e.repeatMax > 0.0f)) add(Issue::RepeatIgnored, false, "event", e.name);
         if (e.spatial && e.maxDistance <= e.minDistance)
             add(Issue::Distances, false, "event", e.name, text("%g m, %g m", static_cast<double>(e.minDistance), static_cast<double>(e.maxDistance)));
+        if (!e.markers.empty()) { // seconds of its timeline, or of what plays of a clip
+            const auto seconds = [&](const ClipRef& c) { return c.file.empty() ? 0.0 : info(c.file).seconds; };
+            double end = 0.0;
+            if (hasTimeline(e)) {
+                end = lengthOf(e, seconds);
+            } else {
+                for (const ClipRef& c : e.clips) end = std::max(end, seconds(c));
+                for (const NodeDef& n : e.nodes) {
+                    for (const ClipRef& c : n.clips) end = std::max(end, seconds(c));
+                    if (n.kind != NodeKind::Clip) continue;
+                    const double whole = seconds(n.clip), to = n.to > 0.0f ? std::min(static_cast<double>(n.to), whole) : whole;
+                    end = std::max(end, to - static_cast<double>(std::max(n.from, 0.0f)));
+                }
+            }
+            markers("event", e.name, e.markers, end);
+        }
         if (e.stream) continue;
         for (const ClipRef& c : all) {
             if (c.file.empty()) continue;
@@ -386,6 +418,28 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
                 add(Issue::LongInMemory, false, "event", e.name, c.name + text(" (%.0f s, %.1f MB)", i.seconds, static_cast<double>(i.bytes) / 1048576.0));
             if (inMemory.insert(c.file).second) bytes += i.bytes;
         }
+    }
+    for (const NameClashInfo& c : nameClashes(file)) {
+        std::string all, kind = c.space == "bus" ? "mixbus" : c.space, name = c.names.back();
+        for (const std::string& n : c.names) all += (all.empty() ? "" : ", ") + n;
+        if (c.space == "param" || c.space == "marker") { // told where the last of them is
+            const auto has = [&](const auto& list) { return std::any_of(list.begin(), list.end(), [&](const auto& item) { return item.name == c.names.back(); }); };
+            const bool param = c.space == "param";
+            kind.clear();
+            for (const EventDef& e : file.events) {
+                const bool here = param ? e.param == c.names.back() || has(e.params) || std::any_of(e.nodes.begin(), e.nodes.end(), [&](const NodeDef& n) { return n.param == c.names.back(); })
+                                        : has(e.markers);
+                if (!here || !kind.empty()) continue;
+                kind = "event";
+                name = e.name;
+            }
+            for (const MusicDef& m : file.music) {
+                if (!kind.empty() || !(param ? m.stemParam == c.names.back() : has(m.markers))) continue;
+                kind = "music";
+                name = m.name;
+            }
+        }
+        out.push_back({Issue::NameClash, false, kind, name, all});
     }
     if (options.maxClipBytes > 0 && bytes > options.maxClipBytes)
         add(Issue::Memory, true, "", "", text("%.1f MB of %.1f MB", static_cast<double>(bytes) / 1048576.0, static_cast<double>(options.maxClipBytes) / 1048576.0));

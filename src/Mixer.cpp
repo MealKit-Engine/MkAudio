@@ -337,6 +337,7 @@ void Mixer::Impl::loadBank(std::string_view name) {
 }
 
 void Mixer::Impl::setEvents(std::vector<EventDef> defs) {
+    watchVoices(); // with the markers they had
     for (auto& c : clips) c->length = -1; // a streamed file may be another one now
     std::vector<EventInfo> next;
     next.reserve(defs.size() + 1);
@@ -375,8 +376,9 @@ void Mixer::Impl::setEvents(std::vector<EventDef> defs) {
             v.event = static_cast<uint32_t>(e - events.data());
             rebind(v, was);
             if (v.used) rewire(v, false);
+            if (v.marks.state == MarkClock::State::Runs) v.marks.state = MarkClock::State::Lost;
         } else {
-            release(v);
+            endVoice(v, EndReason::Stopped, false);
         }
     }
     resting.clear(); // of the old definitions
@@ -385,7 +387,7 @@ void Mixer::Impl::setEvents(std::vector<EventDef> defs) {
 
 void Mixer::Impl::setAudition(const std::string& file, float volume, bool loop) {
     for (uint32_t i = 0; i < kVoiceSlots; ++i)
-        if (voices[i].used && voices[i].eventName == kAuditionEvent) release(voices[i]);
+        if (voices[i].used && voices[i].eventName == kAuditionEvent) endVoice(voices[i], EndReason::Stopped);
     EventInfo e;
     e.def.name = kAuditionEvent;
     e.def.clips.push_back({file, file});
@@ -398,9 +400,11 @@ void Mixer::Impl::setAudition(const std::string& file, float volume, bool loop) 
     for (EventInfo& old : events)
         if (old.def.name == kAuditionEvent) {
             old = std::move(e);
+            findWays();
             return;
         }
     events.push_back(std::move(e));
+    findWays();
 }
 
 const EventInfo* Mixer::Impl::find(std::string_view name) const {
@@ -498,6 +502,7 @@ Mixer::Mixer() : m(new Impl()) {}
 
 Mixer::~Mixer() {
     shutdown();
+    unlistenAll(); // also of one that never ran
     delete m;
 }
 
@@ -525,6 +530,7 @@ bool Mixer::init(const Desc& desc) {
     }
     m->ready = true;
     m->voices = std::make_unique<Voice[]>(kVoiceSlots);
+    for (uint32_t i = 0; i < kVoiceSlots; ++i) m->voices[i].generation = m->firstGeneration;
     m->bus("master");
     for (const char* name : {"music", "sfx", "ui", "voice"}) m->bus(name);
     m->rng.reseed(desc.seed ? desc.seed : static_cast<uint64_t>(now() * 1000.0) | 1u); // cosmetic (unrelated to determinism)
@@ -534,6 +540,7 @@ bool Mixer::init(const Desc& desc) {
 
 void Mixer::shutdown() {
     if (!m->ready) return;
+    unlistenAll(); // may be called by one of them
     for (uint32_t i = 0; i < kVoiceSlots; ++i)
         if (m->voices[i].used) m->release(m->voices[i]);
     for (auto& t : m->tracks) m->freeTrack(*t);
@@ -580,11 +587,12 @@ void Mixer::shutdown() {
     m->impulses.clear();
     m->setTargets.clear();
     for (SnapshotState& s : m->snapshots) s.targets.clear(); // setBuses finds them again
-    m->setsWritten = m->hdrOn = false;
+    m->setsWritten = m->hdrOn = m->hdrMoved = false;
     m->tap.reset(); // nothing reads its bus any more
     m->vfs.held.clear();
     m->vfs.kept = {};
     m->streamed.clear();
+    for (uint32_t i = 0; i < kVoiceSlots; ++i) m->firstGeneration = std::max(m->firstGeneration, m->voices[i].generation);
     m->voices.reset();
     m->ready = false;
 }
@@ -687,7 +695,7 @@ void Mixer::stop(Handle h, float fadeSeconds) { m->stop(h, fadeSeconds); }
 void Mixer::stopAll() {
     if (!m->ready) return;
     for (uint32_t i = 0; i < kVoiceSlots; ++i)
-        if (m->voices[i].used) m->release(m->voices[i]);
+        if (m->voices[i].used) m->endVoice(m->voices[i], EndReason::Stopped);
     for (auto& w : m->tails) m->cutTail(*w);
     m->lines.clear();
 }
@@ -753,7 +761,11 @@ bool Mixer::paused(Handle h) const {
 }
 
 void Mixer::seek(Handle h, double seconds) {
-    if (Voice* v = m->voiceOf(h)) m->seek(*v, seconds);
+    Voice* const v = m->voiceOf(h);
+    if (!v) return;
+    if ((m->noticeMask & kVoiceNotices) != 0) m->watch(*v, m->engineFrame());
+    m->seek(*v, seconds);
+    m->moveMarks(*v);
 }
 
 Playhead Mixer::playhead(Handle h) const {
@@ -808,7 +820,10 @@ bool Mixer::muted() const { return m->muted; }
 
 const std::vector<Subtitle>& Mixer::subtitles() const { return m->subtitles; }
 
-void Mixer::setMusic(std::vector<MusicDef> tracks) { m->music = std::move(tracks); }
+void Mixer::setMusic(std::vector<MusicDef> tracks) {
+    if (m->ready) m->watchMusic(); // with the beats and markers they had
+    m->music = std::move(tracks);
+}
 
 void Mixer::emitters(std::vector<Emitter>& out) const {
     out.clear();
@@ -886,7 +901,12 @@ MusicInfo Mixer::music() const {
 
 void Mixer::update(double dt) {
     if (!m->ready) return;
+    if (m->telling) {
+        m->tell("update() was called by a listener, which does nothing");
+        return;
+    }
     const double begin = now();
+    ++m->updates;
     m->time += dt;
     for (Subtitle& s : m->subtitles) s.secondsLeft -= static_cast<float>(dt);
     std::erase_if(m->subtitles, [](const Subtitle& s) { return s.secondsLeft <= 0.0f; });
@@ -911,7 +931,9 @@ void Mixer::update(double dt) {
         if (b) m->stats.streamBytes += b->size();
         return !b;
     });
+    m->watchVoices();
     m->stats.updateMs = (now() - begin) * 1000.0;
+    m->tellListeners(); // last: they may do anything, even shut the mixer down
 }
 
 uint64_t Mixer::render(float* out, uint64_t frames) {

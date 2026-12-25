@@ -184,9 +184,35 @@ void testReturns() {
         q.mixer.setBuses({sfx, busDef("fx"), busDef("hall", "fx"), busDef("cave", "fx")}); // read again meanwhile
         level({.soloBuses = {"hall"}}, 0.5);
         level({}, 1.85);
+        // A sound that ends under a solo leaves nothing to the next one in its place
+        q.mixer.stopAll();
+        renderLeft(q.mixer, 0.1);
+        q.mixer.setAudition({.soloBuses = {"hall"}});
+        const Handle h = q.mixer.play2D("wet");
+        renderLeft(q.mixer, 0.2);
+        q.mixer.stop(h);
+        renderLeft(q.mixer, 0.2);
+        q.mixer.setAudition({});
+        renderLeft(q.mixer, 0.5);
+        q.mixer.play2D("wet");
+        level({}, 1.75);
     };
     play(false);
     play(true);
+
+    // A single file is heard under any solo, also when its bus has sends
+    Quiet q;
+    q.mixer.setBuses({busDef("fx"), [] {
+        BusDef ui = busDef("ui");
+        ui.sends = {{"fx", 0.5f}};
+        return ui;
+    }()});
+    q.mixer.setAudition({.soloEvents = {"other"}});
+    for (int again = 0; again < 2; ++again) {
+        q.mixer.playFile(kTone, 1.0f, true);
+        renderLeft(q.mixer, 0.2);
+        CHECK(closeTo(peakOf(renderLeft(q.mixer, 0.1), 0.0, 0.1) / full, 1.5, 0.01));
+    }
 }
 
 // ---------------------------------------------------------------- Sends
@@ -551,6 +577,38 @@ void testHdr() {
         CHECK(all.size() == 1 && all[0].top == 0.0f);
     }
 
+    // A window only a snapshot sets stays as it is when buses or snapshots are read again
+    {
+        Quiet m;
+        const std::vector<BusDef> buses{busDef("sfx")};
+        const std::vector<SnapshotDef> snapshots{snapshot("fight", 0, {}, {{"sfx", "hdrWindow", 30.0f}})};
+        m.mixer.setBuses(buses);
+        m.mixer.setSnapshots(snapshots);
+        EventDef blast = event("blast", kTone);
+        blast.loop = true;
+        blast.loudness = 20.0f;
+        m.mixer.setEvents({blast});
+        m.mixer.setSnapshot("fight", true);
+        m.mixer.play2D("blast");
+        renderLeft(m.mixer, 1.0);
+        std::vector<HdrInfo> all;
+        const auto top = [&] {
+            m.mixer.hdr(all);
+            return all.size() == 1 ? static_cast<double>(all[0].top) : -1.0;
+        };
+        CHECK(closeTo(top(), 20.0, 0.1));
+        m.mixer.setBuses(buses);
+        CHECK(closeTo(top(), 20.0, 0.1));
+        m.mixer.setSnapshots(snapshots);
+        CHECK(closeTo(top(), 20.0, 0.1));
+        m.mixer.setSnapshot("fight", false);
+        renderLeft(m.mixer, 1.0);
+        CHECK(top() == -1.0);
+        m.mixer.setSnapshot("fight", true);
+        m.mixer.update(0.0);
+        CHECK(top() <= 0.0);
+    }
+
     // A window alone changes no bit
     const auto play = [](float window) {
         Quiet m;
@@ -877,22 +935,7 @@ Envelope scene(const EventFile& file, const char* name, int updates, Each&& each
     q.mixer.setBuses(file.buses);
     q.mixer.setSnapshots(file.snapshots);
     q.mixer.setEvents(file.events);
-    Envelope out;
-    out.event = name;
-    std::vector<float> block(480 * 2);
-    for (int i = 0; i < updates; ++i) {
-        each(q.mixer, i);
-        q.mixer.update(0.01);
-        CHECK(q.mixer.render(block.data(), 480) == 480);
-        double sum = 0.0, peak = 0.0;
-        for (const float s : block) {
-            sum += static_cast<double>(s) * static_cast<double>(s);
-            peak = std::max(peak, std::fabs(static_cast<double>(s)));
-        }
-        const auto toDb = [](double v) { return static_cast<float>(std::max(20.0 * std::log10(std::max(v, 1e-9)), static_cast<double>(kGoldenFloorDb))); };
-        out.rms.push_back(toDb(std::sqrt(sum / static_cast<double>(block.size()))));
-        out.peak.push_back(toDb(peak));
-    }
+    Envelope out = renderScene(q.mixer, name, updates, [&](int i) { each(q.mixer, i); });
     CHECK(q.log.empty());
     return out;
 }
@@ -935,21 +978,7 @@ void testMixingGolden() {
     std::vector<Envelope> now;
     renderMixing(now);
     CHECK(now.size() == 22); // 19 events and 3 scenes
-    const std::string recorded = readText(kMixing + ".golden");
-    if (recorded.empty()) std::printf("  tests/golden/mixing.golden isn't there: mkaudio_tests --update-golden records it\n");
-    size_t n = 0;
-    for (size_t at = recorded.find("@format"); at != std::string::npos; ++n) {
-        const size_t next = recorded.find("@format", at + 1);
-        Envelope then;
-        std::string error;
-        CHECK(parseEnvelope(recorded.substr(at, next - at), then, error) && n < now.size());
-        if (n >= now.size()) break;
-        const GoldenDiff diff = compareEnvelopes(then, now[n], 0.5f);
-        CHECK(then.event == now[n].event && diff.same);
-        if (!diff.same) std::printf("  %s: %s\n", then.event.c_str(), diff.reason.c_str());
-        at = next;
-    }
-    CHECK(n == now.size());
+    checkRecorded(kMixing + ".golden", now);
 }
 
 } // namespace
