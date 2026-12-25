@@ -176,6 +176,10 @@ struct Playhead {
     double length = 0.0; // 0 = not known (not mixed now)
     bool paused = false;
     bool waiting = false; // its delay, or between two clips of a repeating event
+    // The event has a timeline (hasTimeline): seconds and length are of that, not of a clip, and length is always known. The body starts at 0;
+    // while the start part plays, seconds is 0, and while the end part does, it stays where stop() came
+    bool timeline = false;
+    Part part = Part::Body; // which of the three plays now
 };
 
 // What moves in a playing sound right now: its parameters (after speed and range) and its modulators (0..1), in the order the event lists them.
@@ -191,9 +195,11 @@ struct PartInfo {
     std::string node;  // NodeDef::id of the clip or of the group it was picked from; empty = the event's own clips
     std::string clip;  // ClipRef::name
     std::string track; // NodeDef::id of its track, empty = none
-    double start = 0.0; // seconds of the sound's timeline it starts at (0 without one)
-    double seconds = 0.0;
-    double length = 0.0;
+    double start = 0.0; // seconds of the sound's timeline it starts at, in the round that plays (0 without one, and for start and end parts)
+    double seconds = 0.0; // of the file: a trimmed clip begins at its `from`
+    double length = 0.0;  // of the whole file
+    Part part = Part::Body;
+    bool waiting = false; // opened, but its time hasn't come yet
 };
 
 enum class LogLevel : uint8_t { Info, Warn };
@@ -226,6 +232,7 @@ struct VoiceInfo {
     float occlusion = 0.0f; // current (smoothed) occlusion
     bool waiting = false;   // between two clips of a repeating event
     bool paused = false;
+    Handle handle; // for values(), parts(), playhead()
 };
 // A bank named by events (EventDef::bank)
 struct BankInfo {
@@ -265,7 +272,7 @@ struct SnapshotInfo {
 };
 struct CullInfo {
     std::string event;
-    const char* reason; // "cooldown", "max instances", "max instances (stolen)", "voice limit", "same frame", "missing event", "missing clip", "nothing picked" (a switch without a match), "inaudible", "line waited too long", "line interrupted", "missing music"
+    const char* reason; // "cooldown", "max instances", "max instances (stolen)", "voice limit", "same frame", "missing event", "missing clip", "nothing picked" (a switch without a match, or every part missed its chance), "chance" (EventDef::chance missed), "inaudible", "line waited too long", "line interrupted", "missing music"
     double time = 0.0;
     uint64_t number = 0; // 1, 2, 3 ... in the order they were dropped: what a poller of culls() has seen already
 };
@@ -322,17 +329,19 @@ public:
     // Play request. The actual start happens in update() (if the same event is played many times in one frame, up to the limit, loudest first)
     Handle play(std::string_view event, Vec3 position, std::initializer_list<Param> params = {});
     Handle play2D(std::string_view event, std::initializer_list<Param> params = {});
-    void setParam(Handle handle, std::string_view name, float value);
+    void setParam(Handle handle, std::string_view name, float value); // NaN and infinite values are ignored, here and in setGlobalParam
     void setParam(Handle handle, std::string_view name, std::string_view state); // by the name of a state: "wood"
     void setPosition(Handle handle, Vec3 position);
-    void stop(Handle handle, float fadeSeconds = 0.0f); // at least EventDef::fadeOut; an adsr on the volume plays its release first (still playing until then)
+    // Fades out over fadeSeconds, at least EventDef::fadeOut; an adsr on the volume plays its release first. An event with an end part (Part::End)
+    // fades the rest and plays that. The handle stays playing until all of it is over; stopping it once more cuts the end part
+    void stop(Handle handle, float fadeSeconds = 0.0f);
     void stopAll(); // sounds and dialogue lines (music goes on: stopMusic)
     bool playing(Handle handle) const;
     // Pause keeps the sound where it is until it is resumed or stopped; it still counts as playing. A paused sound stops without a fade
     void pause(Handle handle, bool on = true);
     bool paused(Handle handle) const;
     // Goes on from that point of the clip (also before the first update(): play, then seek = start from a point). Past the end, a sound ends
-    // and a loop wraps around
+    // and a loop wraps around. With a timeline it is the point of that: 0 is the very beginning, start part included, any other point is past it
     void seek(Handle handle, double seconds);
     Playhead playhead(Handle handle) const;
     void values(Handle handle, std::vector<ValueInfo>& out) const; // empty once it ended, and before the first update()

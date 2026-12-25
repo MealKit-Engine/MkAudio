@@ -26,7 +26,8 @@ struct Program {
         float when = 0.0f; // switch, blend (NaN: a state nobody knows, never picked)
         float below = 0.0f, above = 0.0f; // blend: where the neighbours are full (itself: no neighbour)
     };
-    // The event (0) and each of its parts (its number in EventDef::nodes + 1)
+    // The event (0) and each of its parts (its number in EventDef::nodes + 1). After them come three that aren't in the file: what is right in the
+    // event but beside its own container, all of it playing together
     struct Holder {
         uint32_t parent = 0, slot = 0; // which child of which holder it is
         Container container = Container::Random;
@@ -37,6 +38,8 @@ struct Program {
         float min = 0.0f, max = 1.0f; // of that parameter
         bool lowpass = false; // a curve turns its lowpass
         bool loop = false;    // a clip that loops by itself
+        double at = 0.0;      // seconds after what it is in begins (0 where NodeDef::at doesn't count)
+        uint32_t avoid = 1;
         bool placed = false;  // it is in the event or in another holder (its place may still be nowhere: a group inside itself)
     };
     enum class Target : uint8_t { Volume, Pitch, Lowpass };
@@ -47,11 +50,15 @@ struct Program {
         uint32_t holder = 0;
         Target target = Target::Volume;
         float peak = 0.0f; // its highest value
+        bool life = false; // an adsr on the event's volume
     };
     std::vector<Holder> holders;
     std::vector<Curve> curves;
     std::vector<uint32_t> buses; // by modulator: the bus a follower listens to
     std::vector<uint32_t> clips; // the mixer's clips of the parts (the event's own are in EventInfo)
+    uint32_t tracks = 0, starts = 0, ends = 0; // holders: tracks, start parts, end parts
+    bool timeline = false; // hasTimeline
+    bool rounds = false;   // comesRound
     float release = 0.0f; // the longest release of an adsr that turns the event's volume, seconds
 };
 
@@ -86,6 +93,7 @@ struct Motion {
     std::vector<float> params;
     std::vector<Modulator> modulators;
     std::vector<Gain> gains; // by holder
+    float life = 1.0f; // the event's volume by its adsr. Not in gains: an end part plays after them
     bool fresh = true;       // nothing moved yet
     bool released = false;   // stop() was called: adsr go down
 };

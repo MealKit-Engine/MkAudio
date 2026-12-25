@@ -110,3 +110,71 @@ clips low.wav high.wav
 clip hum long.wav
 hum.volume 0.3
 hum.loop true
+
+event tracked
+clips low.wav
+fadeIn 0.1
+track beat
+beat.volume 0.7
+clip one mid.wav
+one.in beat
+one.at 0.3
+group chord layer
+chord.in beat
+chord.at 0.6
+clip under low.wav
+under.in chord
+clip over high.wav
+over.in chord
+over.at 0.05
+track bed
+clip pad long.wav
+pad.in bed
+pad.at 0.2
+pad.volume 0.2
+
+event rounds
+loop true
+length 0.4
+loopStart 0.1
+track lead
+clip first high.wav
+first.in lead
+group turns sequence
+turns.in lead
+turns.at 0.15
+turns.clips low.wav mid.wav
+track drone
+clip hold long.wav
+hold.in drone
+hold.loop true
+hold.volume 0.2
+
+event held
+loop true
+clips long.wav
+clip rev low.wav
+rev.part start
+clip off high.wav
+off.part end
+
+event shaped
+clip slice long.wav
+slice.from 0.2
+slice.to 0.9
+slice.fadeIn 0.1
+slice.fadeOut 0.3
+
+event drawn
+loop true
+length 0.2
+track all
+group bag shuffle
+bag.in all
+bag.clips low.wav mid.wav high.wav
+group fresh random
+fresh.in all
+fresh.at 0.1
+fresh.avoid 2
+fresh.chance 0.7
+fresh.clips low.wav mid.wav high.wav

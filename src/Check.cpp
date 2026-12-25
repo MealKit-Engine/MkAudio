@@ -78,6 +78,11 @@ const char* issueText(Issue issue) {
     case Issue::UnknownState: return "never picked, it is no number or state of the parameter: %s";
     case Issue::UnusedModulator: return "no curve uses the modulator %s";
     case Issue::LfoFast: return "the wave is too fast to follow (at most 20 a second): %s";
+    case Issue::NeverPlays: return "never plays, its chance or weight is 0: %s";
+    case Issue::TrimOutside: return "nothing is left of the clip, or it is cut past its end: %s";
+    case Issue::PastEnd: return "starts after the end of the event: %s";
+    case Issue::ScatterFlat: return "a 2D sound has no place to scatter around%s";
+    case Issue::TimelineIgnored: return "its start time does nothing, it isn't on a track or in a layer: %s";
     case Issue::Memory: return "clips in memory are over the budget: %s";
     }
     return "%s";
@@ -178,7 +183,7 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
             for (size_t at = parent; at && depth <= kMaxNesting; ++depth) at = e.nodes[at - 1].in.empty() ? 0 : parentOf(e.nodes[at - 1]);
             if ((!n.in.empty() && !parent) || depth > kMaxNesting) add(Issue::UnknownParent, true, "event", e.name, n.id);
             if (!n.in.empty() && !parent) continue;
-            if (n.kind == NodeKind::Track || (parent == 0 && n.part != Part::Body)) continue; // these play by themselves
+            if (parent == 0 && (n.kind == NodeKind::Track || n.part != Part::Body)) continue; // these play by themselves
             ++holders[parent].children;
             holders[parent].weighted = holders[parent].weighted || n.weight != 1.0f;
         }
@@ -199,6 +204,26 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
             const uint32_t param = paramNamed(e, paramOf(e, in == ids.end() ? nullptr : &e.nodes[in->second - 1]));
             if (param == kMissing || !stateValue(e.params[param], n.when, value)) add(Issue::UnknownState, false, "event", e.name, n.id + ".when " + n.when);
         }
+        if (e.chance <= 0.0f) add(Issue::NeverPlays, false, "event", e.name, "chance");
+        if (!e.spatial && (e.scatterMin > 0.0f || e.scatterMax > 0.0f || e.scatterHeight > 0.0f)) add(Issue::ScatterFlat, false, "event", e.name);
+        if (e.loop && e.length > 0.0f && e.loopStart >= e.length)
+            add(Issue::LoopRegion, false, "event", e.name, text("%.2f s to %.2f s", static_cast<double>(e.loopStart), static_cast<double>(e.length)));
+        for (const NodeDef& n : e.nodes) {
+            const auto at = n.in.empty() ? ids.end() : ids.find(n.in);
+            const NodeDef* in = at == ids.end() ? nullptr : &e.nodes[at->second - 1];
+            const Container container = in ? in->container : e.container;
+            const bool picked = in ? in->kind == NodeKind::Group : n.kind != NodeKind::Track && n.part == Part::Body;
+            if (n.chance <= 0.0f || (n.weight <= 0.0f && picked && container == Container::Random)) add(Issue::NeverPlays, false, "event", e.name, n.id);
+            if (n.at > 0.0f && !usesAt(e, n)) add(Issue::TimelineIgnored, false, "event", e.name, n.id);
+            const auto past = [&](const NodeDef& part) { return e.length > 0.0f && startOf(e, part) >= static_cast<double>(e.length); };
+            if (usesAt(e, n) && past(n) && !(in && past(*in))) add(Issue::PastEnd, false, "event", e.name, n.id);
+            if (n.kind != NodeKind::Clip || n.clip.file.empty() || (n.from <= 0.0f && n.to <= 0.0f)) continue;
+            const double seconds = info(n.clip.file).seconds, from = static_cast<double>(n.from), to = static_cast<double>(n.to);
+            if (seconds <= 0.0) continue;
+            const bool nothing = from >= seconds || (to > 0.0 && to <= from);
+            if (nothing || to > seconds + 0.005)
+                add(Issue::TrimOutside, nothing, "event", e.name, n.id + (to > 0.0 ? text(" %.2f s to %.2f s", from, to) : text(" from %.2f s", from)) + text(" of %.2f s", seconds));
+        }
         for (const ParamDef& p : e.params) {
             const auto outside = [&](float v) { return v < p.min || v > p.max; };
             if (!(p.max > p.min) || (p.hasInitial && outside(p.initial)) || std::any_of(p.states.begin(), p.states.end(), [&](const ParamState& s) { return outside(s.value); }))
@@ -208,9 +233,8 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
             const std::string name = c.from + " -> " + c.target;
             const bool modulator = std::any_of(e.modulators.begin(), e.modulators.end(), [&](const ModulatorDef& m) { return m.name == c.from; });
             if (!modulator && paramNamed(e, c.from) == kMissing) add(Issue::UnknownSource, false, "event", e.name, c.from);
-            const size_t dot = c.target.rfind('.');
-            const std::string value = dot == std::string::npos ? c.target : c.target.substr(dot + 1);
-            if ((value != "volume" && value != "pitch" && value != "lowpass") || (dot != std::string::npos && !ids.count(c.target.substr(0, dot))))
+            const auto [part, value] = splitTarget(c.target);
+            if ((value != "volume" && value != "pitch" && value != "lowpass") || (part.data() && !ids.count(std::string(part))))
                 add(Issue::UnknownTarget, false, "event", e.name, c.target);
             for (size_t i = 1; i < c.points.size(); ++i)
                 if (c.points[i].x < c.points[i - 1].x) {
@@ -226,7 +250,7 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
         }
         if (!needsProgram(e)) {
             if ((e.container == Container::Blend || e.container == Container::Layer) && e.clips.size() > 4) add(Issue::TooManyClips, false, "event", e.name, "4");
-        } else if (std::any_of(holders.begin(), holders.end(), [](const Holder& h) {
+        } else if (!hasTimeline(e) && std::any_of(holders.begin(), holders.end(), [](const Holder& h) {
                        return (h.container == Container::Blend || h.container == Container::Layer) && h.children > kMaxParts;
                    })) {
             add(Issue::TooManyClips, false, "event", e.name, std::to_string(kMaxParts));

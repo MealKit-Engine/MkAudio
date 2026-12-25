@@ -66,7 +66,7 @@ float lfoValue(LfoShape shape, double cycles, uint32_t seed) {
     return 0.0f;
 }
 
-bool needsProgram(const EventDef& d) { return !d.params.empty() || !d.modulators.empty() || !d.curves.empty() || !d.nodes.empty(); }
+bool needsProgram(const EventDef& d) { return !d.params.empty() || !d.modulators.empty() || !d.curves.empty() || !d.nodes.empty() || d.length > 0.0f; }
 
 uint32_t programsCompiled() { return g_compiled.load(std::memory_order_relaxed); }
 
@@ -98,8 +98,18 @@ std::unique_ptr<Program> compile(const EventDef& d, const std::vector<uint32_t>&
     Program& p = *program;
     std::unordered_map<std::string, uint32_t> ids; // the first of a name, as the reader keeps it
     for (size_t i = 0; i < d.nodes.size(); ++i) ids.emplace(d.nodes[i].id, static_cast<uint32_t>(i + 1));
-    p.holders.resize(d.nodes.size() + 1);
+    p.holders.resize(d.nodes.size() + 4);
+    p.tracks = static_cast<uint32_t>(d.nodes.size() + 1);
+    p.starts = p.tracks + 1;
+    p.ends = p.tracks + 2;
+    for (const uint32_t h : {p.tracks, p.starts, p.ends}) {
+        p.holders[h].container = Container::Layer;
+        p.holders[h].placed = true;
+    }
+    p.timeline = hasTimeline(d);
+    p.rounds = comesRound(d);
     p.holders[0].container = d.container;
+    p.holders[0].avoid = d.avoid;
     setParam(p.holders[0], d, nullptr);
     // A blend and a layer leave missing clips out (what is left is spaced evenly); the others may pick one, which is dropped as a missing clip
     const auto together = [](Container c) { return c == Container::Blend || c == Container::Layer; };
@@ -122,6 +132,9 @@ std::unique_ptr<Program> compile(const EventDef& d, const std::vector<uint32_t>&
         const NodeDef& n = d.nodes[i];
         Program::Holder& h = p.holders[i + 1];
         h.loop = n.kind == NodeKind::Clip && n.loop;
+        h.at = usesAt(d, n) ? static_cast<double>(std::max(n.at, 0.0f)) : 0.0;
+        h.avoid = n.avoid;
+        if (n.kind == NodeKind::Track) h.container = Container::Layer;
         if (n.kind == NodeKind::Clip) {
             clips[i] = clip(n.clip);
             if (clips[i] != kMissing) p.clips.push_back(clips[i]);
@@ -143,18 +156,17 @@ std::unique_ptr<Program> compile(const EventDef& d, const std::vector<uint32_t>&
     };
     for (size_t i = 0; i < d.nodes.size(); ++i) {
         const NodeDef& n = d.nodes[i];
-        // Tracks and start and end parts need a timeline, which there isn't yet: they don't play
-        if (n.kind == NodeKind::Track || (n.in.empty() && n.part != Part::Body)) continue;
-        const uint32_t parent = parentOf(n);
+        uint32_t parent = parentOf(n);
         if (parent == kMissing) continue;
         uint32_t depth = 1; // of the groups it is in. One inside itself goes on forever
         for (uint32_t at = parent; at != 0 && at != kMissing && depth <= kMaxNesting + 1; ++depth) at = parentOf(d.nodes[at - 1]);
         if (depth > kMaxNesting + 1) continue;
+        if (parent == 0) parent = n.part == Part::Start ? p.starts : n.part == Part::End ? p.ends : n.kind == NodeKind::Track ? p.tracks : 0u;
         Program::Holder& h = p.holders[parent];
         if (n.kind == NodeKind::Clip && clips[i] == kMissing && together(h.container)) continue;
         Program::Child c;
         c.holder = static_cast<uint32_t>(i + 1);
-        c.group = n.kind == NodeKind::Group;
+        c.group = n.kind != NodeKind::Clip;
         c.clip = clips[i];
         c.hasWhen = !n.when.empty();
         if (c.hasWhen && !parseFinite(n.when, c.when)) {
@@ -184,12 +196,11 @@ std::unique_ptr<Program> compile(const EventDef& d, const std::vector<uint32_t>&
                 c.modulator = true;
             }
         if (c.from == kMissing) continue;
-        std::string_view value = def.target;
-        if (const size_t dot = value.rfind('.'); dot != std::string_view::npos) {
-            const auto at = ids.find(std::string(value.substr(0, dot)));
+        const auto [part, value] = splitTarget(def.target); // sends ("send.<bus>") don't exist yet
+        if (part.data()) {
+            const auto at = ids.find(std::string(part));
             if (at == ids.end()) continue;
             c.holder = at->second;
-            value.remove_prefix(dot + 1);
         }
         if (value == "volume") c.target = Program::Target::Volume;
         else if (value == "pitch") c.target = Program::Target::Pitch;
@@ -197,8 +208,10 @@ std::unique_ptr<Program> compile(const EventDef& d, const std::vector<uint32_t>&
         else continue;
         for (const CurvePoint& point : def.points) c.peak = std::max(c.peak, point.y);
         if (c.target == Program::Target::Lowpass) p.holders[c.holder].lowpass = true;
-        if (c.modulator && c.target == Program::Target::Volume && c.holder == 0 && d.modulators[c.from].kind == ModulatorKind::Adsr)
+        if (c.modulator && c.target == Program::Target::Volume && c.holder == 0 && d.modulators[c.from].kind == ModulatorKind::Adsr) {
+            c.life = true;
             p.release = std::max(p.release, d.modulators[c.from].release);
+        }
         p.curves.push_back(c);
     }
     return program;
@@ -276,12 +289,13 @@ void moveModulators(Motion& m, const EventDef& d, const Program& p, const std::f
 
 void applyCurves(Motion& m, const Program& p) {
     std::fill(m.gains.begin(), m.gains.end(), Motion::Gain{});
+    m.life = 1.0f;
     for (const Program::Curve& c : p.curves) {
         const float y = curveValue(c.def->points, c.modulator ? m.modulators[c.from].value : m.params[c.from]);
         Motion::Gain& g = m.gains[c.holder];
         switch (c.target) {
         case Program::Target::Volume:
-            g.volume *= std::max(y, 0.0f);
+            (c.life ? m.life : g.volume) *= std::max(y, 0.0f);
             g.reach *= std::max(c.modulator ? c.peak : y, 0.0f);
             break;
         case Program::Target::Pitch: g.pitch *= std::max(y, 0.0f); break;

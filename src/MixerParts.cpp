@@ -1,4 +1,5 @@
-// Sounds of events with a Program: their parameters and modulators, which clips and groups play, and what becomes of them when the events change
+// Sounds of events with a Program: their parameters and modulators, which clips and groups play, and what becomes of them when the events change.
+// When they play is in Timeline.cpp
 #include "MixerImpl.h"
 
 namespace mkaudio {
@@ -24,7 +25,10 @@ void eachHolder(const Program& p, uint32_t holder, uint32_t child, Each&& each) 
 } // namespace
 
 bool Mixer::Impl::loops(const Voice& v) const {
-    if (events[v.event].def.loop) return true;
+    const EventDef& d = events[v.event].def;
+    if (d.loop) return true;
+    if (v.live && v.live->timeline && v.live->timeline->bodyLater) // nobody knows yet: it may
+        return std::any_of(d.nodes.begin(), d.nodes.end(), [](const NodeDef& n) { return n.loop && n.part == Part::Body; });
     return v.live && std::any_of(v.live->picks.begin(), v.live->picks.end(), [](const Instance::Pick& p) { return p.loop; });
 }
 
@@ -42,9 +46,11 @@ float Mixer::Impl::paramTarget(const Voice& v, const ParamDef& p) const {
     if (given(v.params, value)) return inRange(value);
     switch (p.source) {
     case ParamSource::Game: break;
-    case ParamSource::Distance: return inRange(v.spatial ? distanceOf(v.position, listener) : 0.0f);
-    case ParamSource::Angle:
-        return inRange(v.spatial ? angleTo(listenerForward, {v.position.x - listener.x, v.position.y - listener.y, v.position.z - listener.z}) : 0.0f);
+    case ParamSource::Distance: return inRange(v.spatial ? distanceOf(placeOf(v), listener) : 0.0f);
+    case ParamSource::Angle: {
+        const Vec3 at = placeOf(v);
+        return inRange(v.spatial ? angleTo(listenerForward, {at.x - listener.x, at.y - listener.y, at.z - listener.z}) : 0.0f);
+    }
     case ParamSource::Speed: return inRange(v.spatial ? lengthOf(v.velocity) : 0.0f);
     }
     if (given(globals, value)) return inRange(value);
@@ -63,53 +69,85 @@ void Mixer::Impl::begin(Voice& v) {
     for (const ParamDef& p : e.def.params) live.motion.params.push_back(paramTarget(v, p));
     live.motion.modulators.resize(e.def.modulators.size());
     live.motion.gains.resize(e.program->holders.size());
-    live.scales.resize(e.program->holders.size());
 }
 
 void Mixer::Impl::pickParts(Voice& v, bool keep) {
     EventInfo& e = events[v.event];
     Instance& live = *v.live;
     live.picks.clear();
-    live.unmatched = false;
-    std::fill(live.scales.begin(), live.scales.end(), Instance::Scale{});
-    e.lastPicks.resize(e.program->holders.size(), kMissing);
+    live.timeline.reset();
+    live.unmatched = live.missed = live.missing = false;
+    e.groups.resize(e.program->holders.size());
     if (!keep) v.clip = 0;
-    choose(v, 0, keep);
+    if (e.program->timeline) {
+        live.timeline = std::make_unique<Timeline>();
+        pickRound(v, 0, keep);
+    } else {
+        Path path;
+        path.keep = keep;
+        choose(v, 0, path);
+    }
+    if (!keep) scatter(v);
     for (size_t i = 0; i < live.motion.modulators.size(); ++i) {
         const ModulatorDef& m = e.def.modulators[i];
         if (m.kind == ModulatorKind::Lfo && m.shape == LfoShape::Random && live.motion.modulators[i].seed == 0) live.motion.modulators[i].seed = rng.next() | 1u;
     }
 }
 
-void Mixer::Impl::choose(Voice& v, uint32_t holder, bool keep) {
+void Mixer::Impl::choose(Voice& v, uint32_t holder, const Path& path) {
     EventInfo& e = events[v.event];
-    const Program::Holder& h = e.program->holders[holder];
+    const Program& program = *e.program;
+    const Program::Holder& h = program.holders[holder];
     Instance& live = *v.live;
     const auto take = [&](uint32_t child) {
         const Program::Child& c = h.children[child];
-        if (holder == 0 && c.holder == 0) v.clip = c.ref;
-        if (c.holder) { // random volume, then pitch, then what is inside
+        if (holder == 0 && c.holder == 0 && path.round == 0) v.clip = c.ref;
+        Path inside = path;
+        inside.keep = false;
+        if (c.holder) { // its chance, random volume, then pitch, then what is inside
             const NodeDef& n = e.def.nodes[c.holder - 1];
-            Instance::Scale& s = live.scales[c.holder];
-            s.volume = std::max(n.volume, 0.0f) * (1.0f + (n.volumeRandom > 0.0f ? rng.range(-n.volumeRandom, n.volumeRandom) : 0.0f));
-            s.pitch = std::max(n.pitch, 0.0f) * (1.0f + (n.pitchRandom > 0.0f ? rng.range(-n.pitchRandom, n.pitchRandom) : 0.0f));
+            if (!lucky(n.chance)) {
+                live.unmatched = live.missed = true;
+                return;
+            }
+            inside.volume *= 1.0f + (n.volumeRandom > 0.0f ? rng.range(-n.volumeRandom, n.volumeRandom) : 0.0f);
+            inside.pitch *= 1.0f + (n.pitchRandom > 0.0f ? rng.range(-n.pitchRandom, n.pitchRandom) : 0.0f);
+            inside.at += program.holders[c.holder].at;
+            if (n.kind == NodeKind::Track) inside.track = c.holder;
             if (c.group) {
-                choose(v, c.holder, false);
+                choose(v, c.holder, inside);
                 return;
             }
         }
-        if (c.clip == kMissing || live.picks.size() >= kMaxParts) return;
+        if (c.clip == kMissing) {
+            live.missing = true;
+            return;
+        }
+        const bool loop = path.part == Part::Body && ((e.def.loop && !program.rounds) || program.holders[c.holder].loop); // start and end parts have an end
+        // What began before the point a timeline comes back to: a loop is there again, as far as it had come; a clip that plays once isn't
+        const double into = loop ? std::max(path.from - inside.at, 0.0) : 0.0;
+        inside.at += into;
+        if (inside.at < path.from || (path.until > 0.0 && inside.at >= path.until) || live.picks.size() >= (program.timeline ? kMaxPicks : kMaxParts)) return;
         Instance::Pick p;
         p.holder = holder;
         p.child = child;
-        p.loop = e.def.loop || e.program->holders[c.holder].loop;
-        p.cursor = v.from;
+        p.loop = loop;
+        p.into = into;
+        p.again = into > 0.0;
+        p.cursor = program.timeline ? into : v.from;
+        p.volumeRandom = inside.volume;
+        p.pitchRandom = inside.pitch;
+        p.part = path.part;
+        p.track = inside.track;
+        p.round = path.round;
+        p.at = inside.at;
         live.picks.push_back(p);
     };
     const auto n = static_cast<uint32_t>(h.children.size());
     if (n == 0) return;
-    uint32_t& last = holder ? e.lastPicks[holder] : e.lastClip;
+    History& history = holder ? e.groups[holder] : e.history;
     uint32_t child = 0;
+    bool keep = path.keep;
     if (keep)
         for (uint32_t i = 0; i < n; ++i)
             if (h.children[i].holder == 0 && h.children[i].ref == v.clip) child = i;
@@ -127,20 +165,14 @@ void Mixer::Impl::choose(Voice& v, uint32_t holder, bool keep) {
         }
         break;
     case Container::Sequence:
-        if (!keep) child = last < n ? (last + 1) % n : 0;
+        if (!keep) child = history.last < n ? (history.last + 1) % n : 0;
         break;
     case Container::Random:
-    case Container::Shuffle: // as on the plain path: the last one isn't picked again
-        if (keep || n == 1) break;
-        if (h.container == Container::Random && !h.weights.empty()) {
-            child = weighted(h.weights, n, last);
-        } else {
-            child = rng.below(n - 1);
-            if (child >= last && last < n) ++child;
-        }
+    case Container::Shuffle:
+        if (!keep && n > 1) child = next(h.container, h.avoid, h.weights, n, history);
         break;
     }
-    last = child;
+    history.last = child;
     take(child);
 }
 
@@ -154,21 +186,42 @@ void Mixer::Impl::advance(Voice& v, double dt) {
         const float to = paramTarget(v, d.params[i]), step = d.params[i].speed * static_cast<float>(dt);
         m.params[i] = m.fresh || !(d.params[i].speed > 0.0f) ? to : m.params[i] + std::clamp(to - m.params[i], -step, step);
     }
+    if (live.timeline) count(v, static_cast<int64_t>(engineFrame())); // at the speeds until now
     const bool begun = v.startAt <= engineFrame(); // the attack doesn't run out during a delay
     moveModulators(m, d, program, [&](uint32_t bus) { return buses[bus]->heard; }, begun ? dt : 0.0);
     applyCurves(m, program);
-    const float t = curveT(v, d);
-    const float pitch = d.pitch * v.pitchScale * lerpf(d.pitchAtMin, d.pitchAtMax, t);
-    const bool counts = !v.real && loops(v) && (!m.fresh || d.loop); // silent: only the position moves on, as Voice::virtualCursor does
+    weigh(v);
+    if (live.timeline) {
+        runTimeline(v);
+    } else if (!v.real && loops(v) && (!m.fresh || d.loop)) { // silent: only the position moves on, as Voice::virtualCursor does
+        const float pitch = pitchOf(v, d);
+        for (Instance::Pick& p : live.picks) p.cursor += dt * static_cast<double>(m.fresh ? d.pitch : pitch * p.pitch);
+    }
+    m.fresh = false;
+}
+
+void Mixer::Impl::weigh(Voice& v) {
+    const EventDef& d = events[v.event].def;
+    const Program& program = *events[v.event].program;
+    Instance& live = *v.live;
+    const Motion& m = live.motion;
+    const auto nodes = static_cast<uint32_t>(d.nodes.size());
     for (Instance::Pick& p : live.picks) {
-        p.gain = p.reach = p.pitch = 1.0f;
+        p.gain = p.reach = p.volumeRandom;
+        if (p.part != Part::End) p.gain *= m.life;
+        p.pitch = p.pitchRandom;
         p.lowpass = 0.0f;
         eachHolder(program, p.holder, p.child, [&](uint32_t at) {
             const Motion::Gain& g = m.gains[at];
-            const Instance::Scale& s = live.scales[at];
-            p.gain *= s.volume * g.volume;
-            p.reach *= s.volume * g.reach;
-            p.pitch *= s.pitch * g.pitch;
+            if (at > 0 && at <= nodes) {
+                const NodeDef& n = d.nodes[at - 1];
+                p.gain *= std::max(n.volume, 0.0f);
+                p.reach *= std::max(n.volume, 0.0f);
+                p.pitch *= std::max(n.pitch, 0.0f);
+            }
+            p.gain *= g.volume;
+            p.reach *= g.reach;
+            p.pitch *= g.pitch;
             if (g.lowpass > 0.0f) p.lowpass = p.lowpass > 0.0f ? std::min(p.lowpass, g.lowpass) : g.lowpass;
         });
         // How full it is in the blends it is in
@@ -179,11 +232,9 @@ void Mixer::Impl::advance(Voice& v, double dt) {
                 p.gain *= weight;
                 p.reach *= weight;
             }
-            if (holder == 0) break;
+            if (holder == 0 || holder > nodes) break; // beside the event's own container
         }
-        if (counts) p.cursor += dt * static_cast<double>(m.fresh ? d.pitch : pitch * p.pitch);
     }
-    m.fresh = false;
 }
 
 bool Mixer::Impl::filtered(const Voice& v, const Instance::Pick& p) const {
@@ -195,10 +246,19 @@ bool Mixer::Impl::filtered(const Voice& v, const Instance::Pick& p) const {
 
 bool Mixer::Impl::openPart(Voice& v, PartVoice& part) {
     const EventInfo& e = events[v.event];
-    const Instance::Pick& p = v.live->picks[part.pick];
+    Instance::Pick& p = v.live->picks[part.pick];
     const bool lowpass = filtered(v, p);
+    part.cut = cutOf(e.def, *e.program, p);
     return openLayer(part.layer, v, e.program->holders[p.holder].children[p.child].clip, lowpass, lowpass ? cutoffOf(v, e.def, curveT(v, e.def), p.lowpass) : 0.0f, p.loop,
-                     p.cursor, &part.slice);
+                     v.live->timeline ? p.cursor + 1e-6 : p.cursor, &part, p.again); // counted in whole frames, which must not fall just under
+}
+
+ClipCut Mixer::Impl::cutOf(const EventDef& d, const Program& p, const Instance::Pick& pick) const {
+    const uint32_t own = p.holders[pick.holder].children[pick.child].holder;
+    if (own == 0) return {};
+    const NodeDef& n = d.nodes[own - 1];
+    const auto seconds = [](float value) { return static_cast<double>(std::max(value, 0.0f)); };
+    return {seconds(n.from), seconds(n.to), seconds(n.fadeIn), seconds(n.fadeOut)};
 }
 
 void Mixer::Impl::openParts(Voice& v) {
@@ -219,7 +279,6 @@ void Mixer::Impl::rebind(Voice& v, const EventInfo& was) {
         // What moves goes on where it was, by name
         Instance& live = *v.live;
         const Motion old = std::move(live.motion);
-        const std::vector<Instance::Scale> scales = std::move(live.scales);
         live.motion = {};
         live.motion.released = old.released;
         live.motion.fresh = old.fresh;
@@ -238,19 +297,10 @@ void Mixer::Impl::rebind(Voice& v, const EventInfo& was) {
             live.motion.modulators.push_back(now);
         }
         live.motion.gains.resize(e.program->holders.size());
-        live.scales.assign(e.program->holders.size(), {});
-        for (size_t i = 0; i < e.def.nodes.size(); ++i) { // the same random volume and pitch, times what the part has now
-            const NodeDef& n = e.def.nodes[i];
-            live.scales[i + 1] = {std::max(n.volume, 0.0f), std::max(n.pitch, 0.0f)};
-            const uint32_t at = partNamed(was.def, n.id);
-            if (at == kMissing) continue;
-            const NodeDef& before = was.def.nodes[at - 1];
-            if (before.volume > 0.0f) live.scales[i + 1].volume *= scales[at].volume / before.volume;
-            if (before.pitch > 0.0f) live.scales[i + 1].pitch *= scales[at].pitch / before.pitch;
-        }
         // The same clips, by part and file
         const auto find = [&](const Instance::Pick& p, uint32_t& holder, uint32_t& child) {
-            holder = p.holder ? partNamed(e.def, was.def.nodes[p.holder - 1].id) : 0;
+            if (p.holder > was.def.nodes.size()) holder = p.holder == was.program->starts ? e.program->starts : e.program->ends;
+            else holder = p.holder ? partNamed(e.def, was.def.nodes[p.holder - 1].id) : 0;
             if (holder == kMissing) return false;
             for (uint32_t at = holder; at != 0; at = e.program->holders[at].parent)
                 if (!e.program->holders[at].placed) return false;
@@ -267,38 +317,54 @@ void Mixer::Impl::rebind(Voice& v, const EventInfo& was) {
             }
             return found;
         };
+        const bool clock = live.timeline != nullptr, same = clock ? e.program->timeline : !e.program->timeline || v.waiting;
+        if (clock) count(v, static_cast<int64_t>(v.paused ? v.pausedAt : engineFrame())); // resumeTimeline moves it on
         std::vector<Instance::Pick> picks;
         std::vector<uint32_t> moved(live.picks.size(), kMissing);
-        for (size_t i = 0; i < live.picks.size(); ++i) {
+        for (size_t i = 0; same && i < live.picks.size(); ++i) {
             Instance::Pick p = live.picks[i];
             if (!find(live.picks[i], p.holder, p.child)) continue;
-            p.loop = e.def.loop || e.program->holders[e.program->holders[p.holder].children[p.child].holder].loop;
+            p.loop = p.part == Part::Body && ((e.def.loop && !e.program->rounds) || e.program->holders[e.program->holders[p.holder].children[p.child].holder].loop);
+            if (p.track) p.track = partNamed(e.def, was.def.nodes[p.track - 1].id);
+            if (p.track == kMissing) p.track = 0;
             moved[i] = static_cast<uint32_t>(picks.size());
             picks.push_back(p);
         }
-        if (!picks.empty() || live.picks.empty()) {
-            if (v.real) keepPlace(v);
+        if (same && (!picks.empty() || live.picks.empty())) {
+            if (v.real && !clock) keepPlace(v);
             for (size_t i = 0; i < live.picks.size(); ++i)
-                if (moved[i] != kMissing) picks[moved[i]].cursor = live.picks[i].cursor;
+                if (moved[i] != kMissing) {
+                    picks[moved[i]].cursor = live.picks[i].cursor;
+                    picks[moved[i]].again = live.picks[i].again;
+                }
             live.picks = std::move(picks);
+            if (clock) keepTimeline(v);
             std::vector<PartVoice*> again;
             for (size_t i = 0; i < live.mixed;) {
                 PartVoice& part = *live.parts[i];
                 part.pick = moved[part.pick];
                 const bool gone = part.pick == kMissing;
-                if (!gone && filtered(v, live.picks[part.pick]) == part.layer.lpf_) {
+                if (!gone && filtered(v, live.picks[part.pick]) == part.layer.lpf_ && cutOf(e.def, *e.program, live.picks[part.pick]) == part.cut) {
                     ma_sound_set_looping(&part.layer.sound, live.picks[part.pick].loop);
                     ++i;
                     continue;
                 }
                 closeLayer(part.layer);
                 closeSlice(part.slice);
-                if (!gone && openPart(v, part)) { // with a lowpass now, or without
+                if (!gone && openPart(v, part)) { // with a lowpass now, or without, or cut elsewhere
                     again.push_back(&part);
                     ++i;
                     continue;
                 }
+                if (!gone) live.picks[part.pick].open = false;
                 std::swap(live.parts[i], live.parts[--live.mixed]);
+            }
+            if (clock) {
+                apply(v);
+                for (size_t i = 0; i < live.mixed; ++i) schedule(v, *live.parts[i]);
+                for (PartVoice* part : again)
+                    if (!v.paused) ma_sound_start(&part->layer.sound);
+                return;
             }
             if (again.empty()) return;
             apply(v);
@@ -308,11 +374,19 @@ void Mixer::Impl::rebind(Voice& v, const EventInfo& was) {
             }
             return;
         }
-        // None of its clips is left: it goes on with what a new play would pick
-        if (v.real) keepPlace(v);
+        // None of its clips is left, or it has a timeline now, or none any more: it goes on with what a new play would pick
+        if (v.real && !clock) keepPlace(v);
         live.motion.fresh = true;
     }
     // From one path to the other, at the same place
+    if (v.live && v.live->timeline) {
+        if (v.live->timeline->ending) { // there is nothing to go on with
+            release(v);
+            return;
+        }
+        // The head, but with the event it was: a loop counts what it has been through
+        v.virtualCursor = was.program && v.live->timeline->placed ? headSeconds(*v.live->timeline, was.def.loop, static_cast<int64_t>(v.paused ? v.pausedAt : engineFrame())) : v.from;
+    }
     if (v.real && !v.live) keepPlace(v);
     unrealize(v);
     v.from = v.virtualCursor;
@@ -323,7 +397,10 @@ void Mixer::Impl::rebind(Voice& v, const EventInfo& was) {
     }
     if (!v.live) begin(v);
     if (v.fading) releaseModulators(v.live->motion);
-    if (v.waiting) v.live->picks.clear(); // it picks when its next clip starts; the old picks are of the old event
+    if (v.waiting) {
+        v.live->picks.clear();
+        v.live->timeline.reset();
+    } // it picks when its next clip starts; the old picks are of the old event
     else pickParts(v, true);
 }
 
@@ -347,18 +424,29 @@ void Mixer::Impl::parts(const Voice& v, std::vector<PartInfo>& out) const {
     if (!v.real) return;
     const EventInfo& e = events[v.event];
     const double rate = ma_engine_get_sample_rate(&engine);
-    const auto add = [&](const Layer& l, std::string node, const std::string& clip) {
+    const auto add = [&](const Layer& l, std::string node, const std::string& clip, uint64_t from = 0, uint64_t whole = 0) {
         ma_uint64 cursor = 0, length = 0;
         ma_sound_get_cursor_in_pcm_frames(&l.sound, &cursor);
         ma_sound_get_length_in_pcm_frames(&l.sound, &length);
-        out.push_back({std::move(node), clip, {}, 0.0, static_cast<double>(cursor) / rate, static_cast<double>(length) / rate});
+        PartInfo info;
+        info.node = std::move(node);
+        info.clip = clip;
+        info.seconds = static_cast<double>(from + cursor) / rate;
+        info.length = static_cast<double>(whole ? whole : length) / rate;
+        out.push_back(std::move(info));
     };
     if (v.live) {
         for (size_t i = 0; i < v.live->mixed; ++i) {
             const PartVoice& part = *v.live->parts[i];
             const Instance::Pick& p = v.live->picks[part.pick];
             const uint32_t own = e.program->holders[p.holder].children[p.child].holder, node = own ? own : p.holder;
-            add(part.layer, node ? e.def.nodes[node - 1].id : std::string(), clipRef(e.def, *e.program, p).name);
+            add(part.layer, node ? e.def.nodes[node - 1].id : std::string(), clipRef(e.def, *e.program, p).name, part.slice.from, part.slice.whole);
+            if (!v.live->timeline) continue;
+            PartInfo& info = out.back();
+            if (p.track) info.track = e.def.nodes[p.track - 1].id;
+            if (p.part == Part::Body) info.start = p.at;
+            info.part = p.part;
+            info.waiting = p.start > static_cast<int64_t>(v.paused ? v.pausedAt : engineFrame());
         }
         return;
     }

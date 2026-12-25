@@ -46,6 +46,7 @@ void Mixer::Impl::unrealize(Voice& v) {
     if (v.live) {
         for (size_t i = 0; i < v.live->mixed; ++i) closeSlice(v.live->parts[i]->slice);
         v.live->mixed = 0;
+        for (Instance::Pick& p : v.live->picks) p.open = false;
     }
     v.real = false;
 }
@@ -78,6 +79,7 @@ void Mixer::Impl::pause(Voice& v, bool on) {
     const uint64_t frame = engineFrame();
     if (on) v.pausedAt = frame;
     else if (v.startAt > v.pausedAt) v.startAt += frame - v.pausedAt; // the rest of its delay
+    if (!on && v.live && v.live->timeline) resumeTimeline(v, static_cast<int64_t>(frame - v.pausedAt));
     if (!v.real) return;
     eachLayer(v, [&](Layer& l) {
         ma_sound& s = l.sound;
@@ -85,13 +87,17 @@ void Mixer::Impl::pause(Voice& v, bool on) {
             ma_sound_stop(&s);
             return;
         }
-        if (v.startAt > frame) ma_sound_set_start_time_in_pcm_frames(&s, v.startAt);
+        if (v.startAt > frame && !(v.live && v.live->timeline)) ma_sound_set_start_time_in_pcm_frames(&s, v.startAt);
         if (!ma_sound_at_end(&s)) ma_sound_start(&s); // starting an ended layer would play it again
     });
 }
 
 void Mixer::Impl::seek(Voice& v, double seconds) {
     v.from = v.virtualCursor = std::max(seconds, 0.0);
+    if (v.live && v.live->timeline) {
+        seekTimeline(v, v.from);
+        return;
+    }
     if (v.live) {
         for (Instance::Pick& p : v.live->picks) p.cursor = v.from;
         for (size_t i = 0; i < v.live->mixed; ++i) place(v.live->parts[i]->layer, v.from, v.live->picks[v.live->parts[i]->pick].loop);
@@ -102,6 +108,7 @@ void Mixer::Impl::seek(Voice& v, double seconds) {
 }
 
 Playhead Mixer::Impl::playhead(const Voice& v) const {
+    if (v.live && v.live->timeline) return timelineHead(v);
     Playhead p;
     p.valid = true;
     p.clip = together(events[v.event].def.container) ? 0 : v.clip;
@@ -126,7 +133,7 @@ Playhead Mixer::Impl::playhead(const Voice& v) const {
     return p;
 }
 
-bool Mixer::Impl::openLayer(Layer& l, const Voice& v, uint32_t clip, bool lowpass, float cutoff, bool loop, double cursor, Slice* slice) {
+bool Mixer::Impl::openLayer(Layer& l, const Voice& v, uint32_t clip, bool lowpass, float cutoff, bool loop, double cursor, PartVoice* part, bool again) {
     const EventInfo& e = events[v.event];
     const Clip& c = *clips[clip];
     ma_node* target = &buses[e.bus]->group;
@@ -142,10 +149,13 @@ bool Mixer::Impl::openLayer(Layer& l, const Voice& v, uint32_t clip, bool lowpas
     const bool decoded = c.decoded && !e.def.stream;
     if (!decoded && (tooBig(c.file) || !openable(c.file))) {
         r = MA_INVALID_FILE;
-    } else if (slice) {
-        r = openSlice(*slice, engine, decoded ? &c.source : nullptr, c.file);
-        if (r == MA_SUCCESS) r = ma_sound_init_from_data_source(&engine, &slice->base, flags, nullptr, &l.sound);
-        if (r != MA_SUCCESS) closeSlice(*slice);
+    } else if (part) {
+        // A stream needs its length only to start in its middle, or to loop a part of it
+        const bool measure = !decoded && (cursor > 0.0 || part->cut.from > 0.0 || part->cut.to > 0.0);
+        part->slice.joins = v.live->timeline != nullptr;
+        r = openSlice(part->slice, engine, decoded ? &c.source : nullptr, c.file, measure ? static_cast<uint64_t>(clipFrames(clip)) : 0, part->cut, loop, cursor, again);
+        if (r == MA_SUCCESS) r = ma_sound_init_from_data_source(&engine, &part->slice.base, flags, nullptr, &l.sound);
+        if (r != MA_SUCCESS) closeSlice(part->slice);
     } else if (decoded) {
         r = ma_sound_init_copy(&engine, &c.source, flags, nullptr, &l.sound);
     } else {
@@ -159,15 +169,20 @@ bool Mixer::Impl::openLayer(Layer& l, const Voice& v, uint32_t clip, bool lowpas
     }
     l.sound_ = true;
     ma_node_attach_output_bus(&l.sound, 0, l.lpf_ ? static_cast<ma_node*>(&l.lpf.base) : target, 0);
-    ma_sound_set_looping(&l.sound, loop);
+    ma_sound_set_looping(&l.sound, loop); // a new ma_sound also turns off what its slice was opened with
     if (v.spatial) ma_sound_set_attenuation_model(&l.sound, ma_attenuation_model_linear);
-    if (cursor > 0.0) place(l, cursor, loop); // a loop returning from virtual, or a start from a point
+    if (cursor > 0.0 && !part) place(l, cursor, loop); // a loop returning from virtual, or a start from a point
     return true;
 }
 
 bool Mixer::Impl::realize(Voice& v, double cursor) {
     const EventInfo& e = events[v.event];
     const EventDef& d = e.def;
+    if (v.live && v.live->timeline) {
+        v.real = true;
+        openDue(v);
+        return true;
+    }
     if (v.live) {
         openParts(v);
         if (v.live->mixed == 0) return false;
@@ -202,7 +217,8 @@ void Mixer::Impl::setLayer(Layer& l, const Voice& v, float volume, float pitch, 
     ma_sound_set_volume(&l.sound, volume);
     ma_sound_set_pitch(&l.sound, pitch);
     if (v.spatial) { // left-handed → miniaudio right-handed
-        ma_sound_set_position(&l.sound, v.position.x, v.position.y, -v.position.z);
+        const Vec3 at = placeOf(v);
+        ma_sound_set_position(&l.sound, at.x, at.y, -at.z);
         ma_sound_set_min_distance(&l.sound, d.minDistance);
         ma_sound_set_max_distance(&l.sound, std::max(d.maxDistance, d.minDistance + 0.01f));
         ma_sound_set_rolloff(&l.sound, d.falloff == Falloff::Linear ? 1.0f : 0.0f); // the others are in volume
@@ -220,15 +236,16 @@ void Mixer::Impl::apply(Voice& v) {
     const EventDef& d = e.def;
     const float t = curveT(v, d);
     float volume = d.volume * v.volumeScale * lerpf(d.volumeAtMin, d.volumeAtMax, t) * occlusionGain(v, d);
-    if (v.fading)
-        volume *= static_cast<float>(std::clamp((v.fadeEnd - time) / std::max(v.fadeEnd - v.fadeStart, 1e-4), 0.0, 1.0));
+    const float fade = v.fading ? static_cast<float>(std::clamp((v.fadeEnd - time) / std::max(v.fadeEnd - v.fadeStart, 1e-4), 0.0, 1.0)) : 1.0f;
+    if (v.fading && !v.live) volume *= fade;
     if (v.spatial && d.falloff != Falloff::Linear) volume *= attenuation(d.falloff, d.minDistance, d.maxDistance, v.distance);
     const float pitch = d.pitch * v.pitchScale * lerpf(d.pitchAtMin, d.pitchAtMax, t);
     if (v.live) {
+        const bool ending = v.live->timeline && v.live->timeline->ending; // the end part doesn't fade
         for (size_t i = 0; i < v.live->mixed; ++i) {
             PartVoice& part = *v.live->parts[i];
             const Instance::Pick& p = v.live->picks[part.pick];
-            part.slice.gain.store(volume * p.gain, std::memory_order_relaxed);
+            part.slice.gain.store(volume * p.gain * (ending && p.part == Part::End ? 1.0f : fade), std::memory_order_relaxed);
             setLayer(part.layer, v, 1.0f, std::max(0.01f, pitch * p.pitch), cutoffOf(v, d, t, p.lowpass));
         }
         return;
@@ -250,30 +267,42 @@ float Mixer::Impl::estimate(Voice& v) const {
     float gain = d.volume * v.volumeScale * lerpf(d.volumeAtMin, d.volumeAtMax, t) * occlusionGain(v, d);
     if (v.live) {
         float loudest = 0.0f;
-        for (const Instance::Pick& p : v.live->picks) loudest = std::max(loudest, p.reach);
-        gain *= loudest;
+        bool silent = v.live->timeline != nullptr; // between two clips of a timeline: as if one played
+        for (const Instance::Pick& p : v.live->picks) {
+            if (p.done) continue;
+            loudest = std::max(loudest, p.reach);
+            silent = false;
+        }
+        gain *= silent ? 1.0f : loudest;
     }
     v.distance = 0.0f;
     if (v.spatial) {
-        v.distance = distanceOf(v.position, listener);
+        v.distance = distanceOf(placeOf(v), listener);
         gain *= attenuation(d.falloff, d.minDistance, d.maxDistance, v.distance);
     }
     return gain;
 }
 
 bool Mixer::Impl::finished(const Voice& v) const {
+    if (v.live && v.live->timeline) return v.live->timeline->over;
     if (!v.real) return false;
     bool ended = true;
     eachLayer(v, [&](const Layer& l) { ended = ended && ma_sound_at_end(&l.sound); });
     return ended;
 }
 
-void Mixer::Impl::start(Voice& v) {
+void Mixer::Impl::start(Voice& v, bool sounds) {
     EventInfo& e = events[v.event];
     const EventDef& d = e.def;
     v.pending = false;
     v.startTime = time;
     if (e.program) begin(v);
+    if (!sounds) { // the next one may
+        rest(v);
+        e.lastPlay = time;
+        ++stats.playsThisFrame;
+        return;
+    }
     pick(v);
     const float wait = std::max(d.delay, 0.0f) + (d.delayRandom > 0.0f ? rng.range(0.0f, d.delayRandom) : 0.0f);
     if (wait > 0.0f) v.startAt = std::max<uint64_t>(v.startAt, engineFrame()) + frames(wait);
@@ -301,16 +330,62 @@ void Mixer::Impl::pick(Voice& v) {
         const float p = param(v, d.param, 0.0f);
         v.clip = static_cast<uint32_t>(std::clamp(std::lround(p), 0l, static_cast<long>(n) - 1));
     } else if (d.container == Container::Sequence && n > 0) {
-        v.clip = e.lastClip < n ? (e.lastClip + 1) % n : 0;
-    } else if (n > 1 && d.container == Container::Random && !d.weights.empty()) {
-        v.clip = weighted(d.weights, n, e.lastClip);
-    } else if (n > 1) { // random: the last clip isn't picked again
-        v.clip = rng.below(n - 1);
-        if (v.clip >= e.lastClip && e.lastClip < n) ++v.clip;
+        v.clip = e.history.last < n ? (e.history.last + 1) % n : 0;
+    } else if (n > 1) { // a blend draws one too, as it always did: what comes after it stays the same
+        static const std::vector<float> even;
+        v.clip = d.container == Container::Blend ? next(Container::Random, 1, even, n, e.history) : next(d.container, d.avoid, d.weights, n, e.history);
     } else {
         v.clip = 0;
     }
-    e.lastClip = v.clip;
+    e.history.last = v.clip;
+    scatter(v);
+}
+
+uint32_t Mixer::Impl::next(Container c, uint32_t avoid, const std::vector<float>& weights, uint32_t n, History& h) {
+    if (c == Container::Shuffle) { // a bag: every one once, then a new one, which doesn't begin with the one just played
+        if (h.bag.empty() || h.bagOf != n) {
+            h.bag.resize(n);
+            for (uint32_t i = 0; i < n; ++i) h.bag[i] = i;
+            for (uint32_t i = n - 1; i > 0; --i) std::swap(h.bag[i], h.bag[rng.below(i + 1)]);
+            if (h.bag.back() == h.last) std::swap(h.bag.back(), h.bag[rng.below(n - 1)]);
+            h.bagOf = n;
+        }
+        const uint32_t chosen = h.bag.back();
+        h.bag.pop_back();
+        return chosen;
+    }
+    if (avoid == 1) { // the last one isn't picked again
+        if (!weights.empty()) return weighted(weights, n, h.last);
+        const uint32_t chosen = rng.below(n - 1);
+        return chosen >= h.last && h.last < n ? chosen + 1 : chosen;
+    }
+    std::erase_if(h.recent, [&](uint32_t i) { return i >= n; });
+    if (h.recent.empty() && h.last < n) h.recent.push_back(h.last);
+    const size_t most = std::min(avoid, n - 1);
+    std::vector<float> left(n);
+    for (size_t barred = std::min(most, h.recent.size());; --barred) { // fewer, if nothing with a weight is left
+        float total = 0.0f;
+        for (uint32_t i = 0; i < n; ++i) {
+            const bool out = std::find(h.recent.end() - static_cast<std::ptrdiff_t>(barred), h.recent.end(), i) != h.recent.end();
+            total += left[i] = out ? 0.0f : i < weights.size() ? std::max(weights[i], 0.0f) : 1.0f;
+        }
+        if (total > 0.0f || barred == 0) break;
+    }
+    const uint32_t chosen = weighted(left, n, kMissing);
+    h.recent.push_back(chosen);
+    if (h.recent.size() > most) h.recent.erase(h.recent.begin(), h.recent.end() - static_cast<std::ptrdiff_t>(most));
+    return chosen;
+}
+
+void Mixer::Impl::scatter(Voice& v) {
+    const EventDef& d = events[v.event].def;
+    v.offset = {};
+    if (!v.spatial || !(d.scatterMax > 0.0f || d.scatterMin > 0.0f || d.scatterHeight > 0.0f)) return;
+    constexpr float kFar = 1e6f; // its square is still a number
+    const float from = std::clamp(d.scatterMin, 0.0f, kFar), to = std::clamp(d.scatterMax, from, kFar);
+    const float r = std::sqrt(lerpf(from * from, to * to, rng.range(0.0f, 1.0f))), angle = rng.range(0.0f, 6.2831853f); // even over the ring
+    const float height = std::clamp(d.scatterHeight, 0.0f, kFar);
+    v.offset = {r * std::cos(angle), rng.range(-height, height), r * std::sin(angle)};
 }
 
 uint32_t Mixer::Impl::weighted(const std::vector<float>& weights, uint32_t n, uint32_t last) {
@@ -333,6 +408,10 @@ uint32_t Mixer::Impl::weighted(const std::vector<float>& weights, uint32_t n, ui
 void Mixer::Impl::rest(Voice& v) {
     const EventDef& d = events[v.event].def;
     unrealize(v);
+    if (v.live) {
+        v.live->picks.clear();
+        v.live->timeline.reset();
+    }
     v.waiting = true;
     v.audibility = 0.0f;
     const float from = std::max(std::min(d.repeatMin, d.repeatMax), 0.0f), to = std::max(d.repeatMin, d.repeatMax);
@@ -371,9 +450,12 @@ Handle Mixer::Impl::request(std::string_view name, bool spatial, Vec3 position, 
         v.event = static_cast<uint32_t>(e - events.data());
         v.spatial = spatial && e->def.spatial;
         v.position = position;
-        v.velocity = {};
+        v.offset = v.velocity = {};
         v.params.clear();
-        for (size_t p = 0; p < count; ++p) v.params.push_back({params[p].name, params[p].value, params[p].state ? params[p].state : ""});
+        for (size_t p = 0; p < count; ++p) {
+            if (!params[p].state && !std::isfinite(params[p].value)) continue; // as in setParam
+            v.params.push_back({params[p].name, params[p].value, params[p].state ? params[p].state : ""});
+        }
         v.strength = e->def.param.empty() ? e->def.volume : param(v, e->def.param, e->def.paramMin);
         v.layerCount = 0;
         v.virtualCursor = 0.0;
@@ -422,6 +504,12 @@ void Mixer::Impl::startPending() {
                 release(v);
                 continue;
             }
+            const bool sounds = lucky(d.chance);
+            if (!sounds && !repeats(d)) {
+                cull(d.name, "chance");
+                release(v);
+                continue;
+            }
             if (active >= cap) {
                 Voice* victim = nullptr;
                 if (d.steal != Steal::None)
@@ -441,7 +529,7 @@ void Mixer::Impl::startPending() {
                 release(*victim);
                 --active;
             }
-            start(v);
+            start(v, sounds);
             ++active;
         }
         at = end;
@@ -460,8 +548,8 @@ void Mixer::Impl::manageVoices(double dt) {
             ++held;
             continue;
         }
-        const bool done = finished(v);
-        if ((v.fading && time >= v.fadeEnd) || ((done || v.waiting) && !repeats(d))) {
+        const bool done = finished(v), ending = v.live && v.live->timeline && v.live->timeline->ending; // its end part goes on after the fade
+        if ((v.fading && time >= v.fadeEnd && !ending) || (done && ending) || ((done || v.waiting) && !repeats(d))) {
             release(v);
             continue;
         }
@@ -474,6 +562,11 @@ void Mixer::Impl::manageVoices(double dt) {
             v.waiting = false;
             v.startAt = 0;
             v.from = 0.0;
+            if (!lucky(d.chance)) {
+                rest(v);
+                if (v.live) advance(v, dt);
+                continue;
+            }
             pick(v);
         }
         follow(v.velocity, v.lastPosition, v.position, dt);
@@ -482,10 +575,17 @@ void Mixer::Impl::manageVoices(double dt) {
         // Its first update moves a loop on too, as it always did. One that only loops through a part starts at 0
         const bool still = v.live && v.live->motion.fresh && !events[v.event].def.loop;
         if (v.live) {
-            advance(v, dt);
-            if (v.live->picks.empty()) {
-                if (v.live->unmatched) cull(v.eventName, "nothing picked");
-                else cull(v.eventName, "missing clip");
+            const Timeline* clock = v.live->timeline.get();
+            // A timeline that comes round goes on when chance left all of a round out
+            const bool nothing = v.live->picks.empty() && (!clock || (!clock->placed && !(events[v.event].program->rounds && !v.live->missing)));
+            if (nothing && v.live->missed && !v.live->missing && repeats(d)) {
+                rest(v);
+                advance(v, dt);
+                continue;
+            }
+            if (!nothing) advance(v, dt);
+            if (nothing || (clock && clock->over && clock->failed && !clock->heard)) {
+                cull(v.eventName, nothing && v.live->unmatched ? "nothing picked" : "missing clip");
                 release(v);
                 continue;
             }
@@ -518,6 +618,7 @@ void Mixer::Impl::manageVoices(double dt) {
                 }
             } else {
                 apply(v);
+                if (v.live && v.live->timeline) openDue(v);
             }
             ++real;
             ++stats.realVoices;
@@ -527,13 +628,13 @@ void Mixer::Impl::manageVoices(double dt) {
             rest(v);
             continue;
         }
-        if (!loop) { // short sounds aren't kept virtual
+        if (!loop && !(v.live && v.live->timeline && !v.live->timeline->ending)) { // short sounds aren't kept virtual. A timeline is: its clock costs nothing
             cull(v.eventName, v.audibility < kInaudible ? "inaudible" : "voice limit");
             release(v);
             continue;
         }
         if (v.real) {
-            keepPlace(v);
+            if (!v.live || !v.live->timeline) keepPlace(v);
             unrealize(v);
         }
         ++stats.virtualVoices;
@@ -550,7 +651,9 @@ void Mixer::Impl::keepPlace(Voice& v) {
     }
     for (size_t i = v.live->mixed; i-- > 0;) {
         ma_sound_get_cursor_in_pcm_frames(&v.live->parts[i]->layer.sound, &cursor);
-        v.virtualCursor = v.live->picks[v.live->parts[i]->pick].cursor = static_cast<double>(cursor) / rate;
+        Instance::Pick& p = v.live->picks[v.live->parts[i]->pick];
+        v.virtualCursor = p.cursor = static_cast<double>(cursor) / rate;
+        p.again = p.again || v.live->parts[i]->slice.again.load(std::memory_order_relaxed);
     }
 }
 
@@ -561,7 +664,12 @@ void Mixer::Impl::stop(Handle h, float fadeSeconds) {
         release(*v);
         return;
     }
-    const float fade = std::max(fadeSeconds, events[v->event].def.fadeOut);
+    if (v->live && v->live->timeline && v->live->timeline->ending) { // stopped once more
+        release(*v);
+        return;
+    }
+    const bool ending = v->live && v->live->timeline && v->real && !v->paused && endTimeline(*v);
+    const float fade = std::max({fadeSeconds, events[v->event].def.fadeOut, ending ? 0.01f : 0.0f});
     // An adsr that turns the volume has its release first; the fade is the end of it
     if (const float release_ = v->live ? events[v->event].program->release : 0.0f; release_ > 0.0f && v->real && !v->paused) {
         const float tail = std::max(fade, 0.01f), life = std::max(release_, tail);

@@ -421,6 +421,7 @@ void App::frame(double dt) {
         if (!m_layoutDone || m_resetLayout) layoutDocks(dock);
         drawEventList();
         drawEventEditor();
+        drawTimeline();
         drawBuses();
         drawMusic();
         drawMix();
@@ -463,7 +464,7 @@ void App::layoutDocks(unsigned dockspace) {
     ImGui::DockBuilderDockWindow("###Events", left);
     ImGui::DockBuilderDockWindow("###Preview", leftBottom);
     for (const char* name : {"###Event", "###Music", "###Mix"}) ImGui::DockBuilderDockWindow(name, center);
-    for (const char* name : {"###Buses", "###Loudness", "###Profiler", "###Problems", "###Live"}) ImGui::DockBuilderDockWindow(name, bottom);
+    for (const char* name : {"###Buses", "###Timeline", "###Loudness", "###Profiler", "###Problems", "###Live"}) ImGui::DockBuilderDockWindow(name, bottom);
     // The first tab in front, not the last one docked
     if (ImGuiDockNode* node = ImGui::DockBuilderGetNode(center)) node->SelectedTabId = ImHashStr("#TAB", 0, ImHashStr("###Event"));
     if (ImGuiDockNode* node = ImGui::DockBuilderGetNode(bottom)) node->SelectedTabId = ImHashStr("#TAB", 0, ImHashStr("###Buses"));
@@ -530,6 +531,7 @@ void App::buildCommands(const std::string& userDir) {
         window(trn("Events")),
         window(trn("Event")),
         window(trn("Preview")),
+        window(trn("Timeline")),
         window(trn("Buses")),
         window(trn("Music")),
         window(trn("Mix")),
@@ -635,7 +637,7 @@ void App::drawMenu() {
         c.menuItem("Command Palette");
         c.menuItem("Keyboard Shortcuts");
         ImGui::Separator();
-        m_shell.panelItems({"Events", "Event", "Preview", "Buses", "Music", "Mix", "Loudness", "Profiler", "Problems", "Live"});
+        m_shell.panelItems({"Events", "Event", "Preview", "Timeline", "Buses", "Music", "Mix", "Loudness", "Profiler", "Problems", "Live"});
         ImGui::Separator();
         c.menuItem("Maximize Panel", m_shell.dock.maximized());
         c.menuItem("Reset layout");
@@ -836,84 +838,7 @@ void App::drawEventSound(EventDef& e) {
 
     drawPresetRow(e, preset);
 
-    // ---- Clips
-    {
-        const auto same = [](const ClipRef& a, const ClipRef& b) { return a.name == b.name; };
-        const bool ownClips = m_base && (e.weights != m_base->weights || !std::equal(e.clips.begin(), e.clips.end(), m_base->clips.begin(), m_base->clips.end(), same));
-        const OwnFont font(ownClips);
-        ImGui::BeginGroup();
-        form::section(tr("Clips"));
-        ImGui::EndGroup();
-        if (backMenu("clips", ownClips, true)) {
-            e.clips = m_base->clips;
-            e.weights = m_base->weights;
-        }
-    }
-    if (e.clips.size() > 1 || e.container != Container::Random) { // with one clip there is nothing to choose
-        setting(e, tr("Container"), nullptr, &EventDef::container);
-        if (ImGui::BeginCombo("##container", containerText(e.container))) {
-            for (const Container c : {Container::Random, Container::Switch, Container::Blend, Container::Sequence, Container::Shuffle, Container::Layer})
-                if ((c < Container::Shuffle || c == e.container) && ImGui::Selectable(containerText(c), c == e.container)) e.container = c; // the mixer doesn't play the last two yet
-            ImGui::EndCombo();
-        }
-        ImGui::SetItemTooltip("%s", e.container == Container::Random     ? tr("one clip at random, never the same twice")
-                                    : e.container == Container::Switch   ? tr("the parameter picks clip 0, 1, 2...")
-                                    : e.container == Container::Blend    ? tr("all clips crossfaded along the parameter")
-                                    : e.container == Container::Sequence ? tr("the clips in order, one each time it plays")
-                                    : e.container == Container::Shuffle  ? tr("every clip once in random order, then again")
-                                                                         : tr("every clip at the same time"));
-    }
-    int removeAt = -1, moveUp = -1;
-    const float gap = ImGui::GetStyle().ItemSpacing.x, square = ImGui::GetFrameHeight();
-    for (size_t i = 0; i < e.clips.size(); ++i) {
-        ImGui::PushID(static_cast<int>(i));
-        const bool missing = resolveClip(e.clips[i].name).empty();
-        const bool weighted = e.container == Container::Random && e.clips.size() > 1, several = e.clips.size() > 1;
-        const float weightWidth = 64.0f * form::dpi();
-        clipButton(e.clips[i].name);
-        ImGui::SameLine();
-        // The name takes what the row's actions leave
-        const std::string text = (e.container == Container::Switch ? std::to_string(i) + "  " : std::string()) + (missing ? trf("%s (missing)", e.clips[i].name.c_str()) : e.clips[i].name);
-        const float actions = (square + gap) * (several ? 2.0f : 1.0f) + (weighted ? weightWidth + gap : 0.0f);
-        if (missing) ImGui::PushStyleColor(ImGuiCol_Text, mkkit::danger());
-        form::fitText(text.c_str(), ImGui::GetContentRegionAvail().x - actions);
-        if (missing) ImGui::PopStyleColor();
-        if (weighted) {
-            float weight = i < e.weights.size() ? e.weights[i] : 1.0f;
-            ImGui::SameLine();
-            ImGui::SetNextItemWidth(weightWidth);
-            if (ImGui::DragFloat("##weight", &weight, 0.01f, 0.0f, 100.0f, "x %.2f", ImGuiSliderFlags_AlwaysClamp)) {
-                e.weights.resize(e.clips.size(), 1.0f);
-                e.weights[i] = weight;
-            }
-            ImGui::SetItemTooltip("%s", tr("How often this clip is picked, next to the others (0 = never)"));
-        }
-        if (several) {
-            ImGui::SameLine();
-            ImGui::BeginDisabled(i == 0);
-            if (iconButton(kIconUp, tr("Move up"))) moveUp = static_cast<int>(i);
-            ImGui::EndDisabled();
-        }
-        ImGui::SameLine();
-        if (iconButton(kIconRemove, tr("Remove"))) removeAt = static_cast<int>(i);
-        clipWave(e.clips[i].name, 36.0f, static_cast<int>(i));
-        ImGui::PopID();
-    }
-    if ((removeAt >= 0 || moveUp > 0) && !e.weights.empty()) e.weights.resize(e.clips.size(), 1.0f); // each clip keeps its weight
-    if (removeAt >= 0) {
-        e.clips.erase(e.clips.begin() + removeAt);
-        if (!e.weights.empty()) e.weights.erase(e.weights.begin() + removeAt);
-    }
-    if (moveUp > 0) {
-        const size_t at = static_cast<size_t>(moveUp);
-        std::swap(e.clips[at], e.clips[at - 1]);
-        if (!e.weights.empty()) std::swap(e.weights[at], e.weights[at - 1]);
-    }
-    drawParts(e);
-    if (e.nodes.empty() || !e.clips.empty()) { // an event of parts gets no plain clip beside them
-        ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x, form::kValueWidth * form::dpi()));
-        if (const std::string file = clipCombo("##addclip", tr("+ Add clip from assets/")); !file.empty()) e.clips.push_back({file, {}});
-    }
+    drawClips(e);
 
     // ---- Volume/pitch: the value, then its +/- random beside it
     form::section(tr("Sound"));
@@ -970,7 +895,7 @@ void App::drawEventRules(EventDef& e) {
     // ---- 3D
     if (fold("3D", e.spatial ? trf("%.0f to %.0f m", static_cast<double>(e.minDistance), static_cast<double>(e.maxDistance)).c_str() : tr("off"),
              own(e, &EventDef::spatial, &EventDef::minDistance, &EventDef::maxDistance, &EventDef::falloff, &EventDef::doppler, &EventDef::occlusionVolume,
-                 &EventDef::occlusionLowpass),
+                 &EventDef::occlusionLowpass, &EventDef::scatterMin, &EventDef::scatterMax, &EventDef::scatterHeight),
              true)) {
         form::label("");
         check(tr("Positioned in the world"), &EventDef::spatial);
@@ -998,6 +923,16 @@ void App::drawEventRules(EventDef& e) {
             form::slider("##occlusionLowpass", &e.occlusionLowpass, 0.0f, 20000.0f, e.occlusionLowpass > 0.0f ? tr("%.0f Hz") : tr("off"),
                          ImGuiSliderFlags_Logarithmic);
             ImGui::SetItemTooltip("%s", tr("Behind a wall: low-pass"));
+            setting(e, tr("Scatter around"), tr("Each time it plays from a random place around where the game put it, this far away: leaves, birds, creaks. A repeating event moves each time."),
+                    &EventDef::scatterMin, &EventDef::scatterMax);
+            if (ImGui::DragFloatRange2("##scatter", &e.scatterMin, &e.scatterMax, 0.05f, 0.0f, 1000.0f, "%.1f m", "%.1f m", ImGuiSliderFlags_AlwaysClamp)) {
+                dragged(e.scatterMin, 10.0f);
+                dragged(e.scatterMax, 10.0f);
+            }
+            if (e.scatterMax > 0.0f || e.scatterHeight > 0.0f) {
+                setting(e, tr("Up and down"), tr("Up to this much higher or lower"), &EventDef::scatterHeight);
+                if (ImGui::DragFloat("##scatterHeight", &e.scatterHeight, 0.05f, 0.0f, 1000.0f, "\xC2\xB1 %.1f m", ImGuiSliderFlags_AlwaysClamp)) dragged(e.scatterHeight, 10.0f);
+            }
         }
     }
 
@@ -1005,12 +940,18 @@ void App::drawEventRules(EventDef& e) {
 
     // ---- When it starts, ends and comes again
     summary.clear();
+    if (e.chance != 1.0f) part(trf("%.0f%% of the time", static_cast<double>(e.chance) * 100.0));
+    if (e.length > 0.0f) part(trf("%.2f s long", static_cast<double>(e.length)));
     if (e.delay > 0.0f || e.delayRandom > 0.0f) part(trf("delay %.2f s", static_cast<double>(e.delay)));
     if (e.fadeIn > 0.0f) part(trf("fade in %.2f s", static_cast<double>(e.fadeIn)));
     if (e.fadeOut > 0.0f) part(trf("fade out %.2f s", static_cast<double>(e.fadeOut)));
     if (!e.loop && e.repeatMax > 0.0f) part(tr("plays again"));
     if (fold(tr("Timing"), summary.empty() ? tr("right away") : summary.c_str(),
-             own(e, &EventDef::delay, &EventDef::delayRandom, &EventDef::fadeIn, &EventDef::fadeOut, &EventDef::repeatMin, &EventDef::repeatMax))) {
+             own(e, &EventDef::delay, &EventDef::delayRandom, &EventDef::fadeIn, &EventDef::fadeOut, &EventDef::repeatMin, &EventDef::repeatMax,
+                 &EventDef::chance, &EventDef::length, &EventDef::loopStart))) {
+        setting(e, tr("Chance"), tr("How often it plays when the game asks for it"), &EventDef::chance);
+        float chance = e.chance * 100.0f;
+        if (form::slider("##chance", &chance, 0.0f, 100.0f, "%.0f%%", ImGuiSliderFlags_AlwaysClamp)) e.chance = chance / 100.0f;
         const float width = setting(e, tr("Delay"), nullptr, &EventDef::delay, &EventDef::delayRandom), extra = std::min(110.0f * form::dpi(), width * 0.38f);
         ImGui::SetNextItemWidth(width - extra - ImGui::GetStyle().ItemSpacing.x);
         ImGui::DragFloat("##delay", &e.delay, 0.005f, 0.0f, 30.0f, "%.2f s", ImGuiSliderFlags_AlwaysClamp);
@@ -1022,6 +963,14 @@ void App::drawEventRules(EventDef& e) {
         ImGui::DragFloat("##fadeIn", &e.fadeIn, 0.005f, 0.0f, 30.0f, "%.2f s", ImGuiSliderFlags_AlwaysClamp);
         setting(e, tr("Fade out"), tr("When the game stops it"), &EventDef::fadeOut);
         ImGui::DragFloat("##fadeOut", &e.fadeOut, 0.005f, 0.0f, 30.0f, "%.2f s", ImGuiSliderFlags_AlwaysClamp);
+        if (hasTimeline(e)) {
+            setting(e, tr("Length"), tr("Where the timeline ends, or its loop turns. 0: when the last clip ends"), &EventDef::length);
+            if (ImGui::DragFloat("##length", &e.length, 0.01f, 0.0f, 3600.0f, e.length > 0.0f ? "%.3f s" : tr("until the last clip ends"), ImGuiSliderFlags_AlwaysClamp)) dragged(e.length, 1.0f);
+            if (e.loop) {
+                setting(e, tr("Loop from"), tr("Each further round starts here, not at the beginning"), &EventDef::loopStart);
+                if (ImGui::DragFloat("##loopStart", &e.loopStart, 0.01f, 0.0f, 3600.0f, "%.3f s", ImGuiSliderFlags_AlwaysClamp)) dragged(e.loopStart, 1.0f);
+            }
+        }
         if (!e.loop) {
             bool again = e.repeatMin > 0.0f || e.repeatMax > 0.0f;
             form::label("");
@@ -1087,21 +1036,31 @@ void App::drawEventRules(EventDef& e) {
 
 // The project's audio files with a filter; the picked one, or empty. The caller sets the width
 std::string App::clipCombo(const char* id, const char* preview) {
-    std::string picked;
-    if (!ImGui::BeginCombo(id, preview, ImGuiComboFlags_HeightLarge)) return picked;
+    if (!ImGui::BeginCombo(id, preview, ImGuiComboFlags_HeightLarge)) return {};
+    const std::string picked = clipList();
+    ImGui::EndCombo();
+    return picked;
+}
+
+std::string App::clipList() {
     static char filter[64] = {};
     if (ImGui::IsWindowAppearing()) {
         filter[0] = 0;
         ImGui::SetKeyboardFocusHere();
     }
-    ImGui::SetNextItemWidth(-FLT_MIN);
+    std::string picked;
+    ImGui::SetNextItemWidth(std::max(ImGui::GetContentRegionAvail().x, 180.0f * form::dpi()));
     ImGui::InputTextWithHint("##filter", tr("Filter"), filter, sizeof(filter));
+    int shown = 0;
     for (const std::string& f : m_clipFiles) {
         if (filter[0] && f.find(filter) == std::string::npos) continue;
+        if (++shown > 200) { // a menu of thousands would not fit the screen
+            ImGui::TextDisabled("%s", tr("More: type a part of the name"));
+            break;
+        }
         if (ImGui::Selectable(f.c_str())) picked = f;
     }
     if (m_clipFiles.empty()) ImGui::TextDisabled("%s", tr("No .wav or .ogg files under assets/"));
-    ImGui::EndCombo();
     return picked;
 }
 

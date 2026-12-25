@@ -1,7 +1,7 @@
 #pragma once
 
 // The mixer's insides, shared by Mixer.cpp (public functions, clips, banks, dialogue lines), MixerVoices.cpp, MixerParts.cpp, MixerBuses.cpp
-// and MixerMusic.cpp
+// MixerMusic.cpp and Timeline.cpp
 #include "mkaudio/Mixer.h"
 
 #include "BusEffects.h"
@@ -28,6 +28,9 @@ constexpr float kOcclusionEase = 0.12f;  // seconds occlusion takes to follow a 
 constexpr float kOpenCutoff = 20000.0f;  // lowpass "open" (Hz)
 constexpr double kLineGap = 0.2;         // seconds between two dialogue lines
 constexpr float kTeleport = 150.0f;      // m/s: a faster move is a jump, not a movement to hear (Doppler)
+constexpr double kOpenAhead = 0.2;       // seconds before its time a clip of a timeline is opened
+constexpr uint32_t kMaxPicks = 1024;     // clips one round of a timeline has in all
+constexpr int64_t kForever = INT64_MAX;  // engine frame that never comes
 constexpr double kLookahead = 0.05;      // seconds ahead music/stinger times are scheduled (the audio thread mixes in chunks)
 
 // Reads clip files through Desc::readFile (Mixer.cpp)
@@ -154,19 +157,29 @@ struct Clip {
     std::string file;
     bool decoded = false;
     uint64_t bytes = 0; // decoded
+    int64_t length = -1; // frames at the engine's rate, -1: not asked yet (Impl::clipFrames)
     ma_sound source; // pre-decoded source (copied to play, only when decoded)
 };
 
 constexpr const char* kAuditionEvent = "\x01" "audition"; // Mixer::playFile
+
+// What was picked before, for the next pick of an event or group
+struct History {
+    uint32_t last = kMissing;
+    std::vector<uint32_t> recent; // the last ones, newest at the end (avoid over 1)
+    std::vector<uint32_t> bag;    // shuffle: what hasn't played yet
+    uint32_t bagOf = 0;           // out of how many the bag was filled
+};
 
 struct EventInfo {
     EventDef def;
     std::vector<uint32_t> clips; // m->clips indices (kMissing for missing clips)
     uint32_t bus = 0;
     double lastPlay = -1e9;
-    uint32_t lastClip = 0xFFFFFFFFu;
+    History history;
     std::unique_ptr<Program> program; // only with parameters, modulators, curves or parts
-    std::vector<uint32_t> lastPicks;  // with a program: what each holder picked last, for its next pick
+    std::vector<History> groups; // with a program: of each holder ([0] is unused, the event has `history`)
+    double length = -1.0; // of its timeline, seconds; -1: not worked out yet
     bool warned = false; // played while its bank wasn't loaded
 };
 
@@ -189,27 +202,66 @@ struct Layer {
 struct PartVoice {
     Layer layer;
     Slice slice;
+    ClipCut cut;       // how the slice was opened
+    bool cutFades = false; // Impl::fadeCuts: a short fade ends at its cut
+    bool whole = false;    // it needs none: its loop comes out whole there
     uint32_t pick = 0; // which of Instance::picks
 };
+
+// The clock of a sound whose event has a timeline (Timeline.cpp). Second s of the round that plays is engine frame origin + s * rate
+struct Timeline {
+    bool placed = false;  // the frames below are known (from its first update on)
+    double rate = 48000.0;
+    double length = 0.0, loopStart = 0.0; // seconds
+    int64_t begin = 0;    // engine frame all of it begins at: its start part, or the body
+    int64_t origin = 0;
+    int64_t endAt = 0;    // its end part
+    int64_t round = 0;    // which one plays, 0 = the first
+    int64_t picked = 0;   // the last one whose clips are picked
+    bool bodyLater = false; // the first round is picked when the start part is nearly over
+    bool ending = false;  // stop() came and the end part plays
+    bool noBody = false;  // stop() came during the start part
+    double stoppedAt = 0.0; // seconds, when it came
+    bool heard = false, failed = false; // a clip was opened, one couldn't be
+    bool over = false;
+    int64_t frame(double seconds) const { return std::llround(std::clamp(seconds, -1e7, 1e7) * rate); } // no file means more, and nothing overflows
+    int64_t span() const { return std::max(frame(length) - frame(loopStart), frame(0.02)); } // from one round to the next
+};
+
+// Where in the timeline an engine frame is
+double headSeconds(const Timeline& t, bool loop, int64_t frame);
 
 // What a playing sound of an event with a Program has besides its Voice
 struct Instance {
     struct Pick { // a clip chosen for this play. It stays chosen while the sound is virtual
         uint32_t holder = 0, child = 0;
         bool loop = false;
-        double cursor = 0.0; // where to open it (seconds of the clip)
+        bool again = false;  // its loop came round: its fade in is over
+        double cursor = 0.0; // where to open it (seconds of the clip, from where it is cut)
+        float volumeRandom = 1.0f, pitchRandom = 1.0f; // of the clip and all it is in, for this play
         // of this update: what the curves, the parts it is in and their blends make of it
         float gain = 1.0f, reach = 1.0f, pitch = 1.0f, lowpass = 0.0f;
-    };
-    struct Scale { // random volume and pitch of a part in this play, times the part's own
-        float volume = 1.0f, pitch = 1.0f;
+        // With a timeline
+        Part part = Part::Body;
+        uint32_t track = 0;  // its number in EventDef::nodes + 1
+        int64_t round = 0;   // Timeline::round it belongs to
+        double at = 0.0;     // seconds after its round (start and end parts: after they) begin
+        double into = 0.0;   // seconds of the clip it starts at (a loop that began before Timeline::loopStart)
+        double length = 0.0; // of the clip, as it is cut (seconds)
+        int64_t start = 0, end = kForever; // engine frames. end: only where it is cut
+        int64_t counted = 0; // the engine frame `cursor` is of
+        double speed = 1.0;  // since then
+        bool open = false;   // it has a PartVoice
+        bool done = false;   // played, or never will. It stays for a seek until its round is over
     };
     Motion motion;
-    std::vector<Scale> scales; // by holder
     std::vector<Pick> picks;
+    std::unique_ptr<Timeline> timeline; // while one plays
     std::vector<std::unique_ptr<PartVoice>> parts; // the first `mixed` are open. miniaudio needs them to stay where they are
     size_t mixed = 0;
-    bool unmatched = false; // a switch had nothing for the value
+    bool unmatched = false; // a switch had nothing for the value, or a part missed its chance
+    bool missed = false;    // it was the chance
+    bool missing = false;   // a clip isn't there
 };
 
 struct Voice {
@@ -221,6 +273,7 @@ struct Voice {
     uint32_t event = 0;
     bool spatial = false;
     Vec3 position;
+    Vec3 offset; // scatter: from there to where it sounds
     std::vector<GivenParam> params;
     float strength = 0.0f; // strength for same-frame grouping (curve parameter, volume if none)
     float volumeScale = 1.0f, pitchScale = 1.0f;
@@ -255,6 +308,8 @@ struct Line {
 };
 
 inline float lerpf(float a, float b, float t) { return a + (b - a) * t; }
+
+inline Vec3 placeOf(const Voice& v) { return {v.position.x + v.offset.x, v.position.y + v.offset.y, v.position.z + v.offset.z}; }
 
 inline float distanceOf(Vec3 a, Vec3 b) {
     const float x = a.x - b.x, y = a.y - b.y, z = a.z - b.z;
@@ -303,6 +358,7 @@ struct Mixer::Impl {
     std::vector<EventInfo> events;
     std::unique_ptr<Voice[]> voices;
     std::vector<GivenParam> globals;
+    std::vector<std::string> told; // warnings that are logged once
     std::deque<CullInfo> culls;
     uint64_t cullCount = 0;
     Stats stats;
@@ -342,6 +398,7 @@ struct Mixer::Impl {
     // Whether a decoder can open the file as it is now. Every file is asked before miniaudio's resource manager sees it: opening one it can't read
     // leaves it writing to freed memory (0.11.25). A file is tried again when its stamp changed
     bool openable(const std::string& path);
+    int64_t clipFrames(uint32_t clip); // its length at the engine's rate, 0 = it can't be read
     // Sound effects are decoded into memory when definitions are received (no disk reads at playback)
     void decode(Clip& c);
 
@@ -352,6 +409,8 @@ struct Mixer::Impl {
     void freeUnused();
     void loadBank(std::string_view name);
     void setEvents(std::vector<EventDef> defs);
+    void give(Voice* v, std::string_view name, float value); // v null: for all sounds
+    void giveState(Voice* v, std::string_view name, std::string_view state);
     // Defines (or redefines) the hidden audition event for one file and stops what it was playing
     void setAudition(const std::string& file, float volume, bool loop);
     const EventInfo* find(std::string_view name) const;
@@ -371,8 +430,9 @@ struct Mixer::Impl {
     void seek(Voice& v, double seconds);
     Playhead playhead(const Voice& v) const;
     bool realize(Voice& v, double cursor);
-    // Opens a clip on a layer, silent until it is started: through a lowpass if needed, and through a slice if given
-    bool openLayer(Layer& l, const Voice& v, uint32_t clip, bool lowpass, float cutoff, bool loop, double cursor, Slice* slice = nullptr);
+    // Opens a clip on a layer, silent until it is started: through a lowpass if needed, and through the slice of a part if given
+    bool openLayer(Layer& l, const Voice& v, uint32_t clip, bool lowpass, float cutoff, bool loop, double cursor, PartVoice* part = nullptr,
+                   bool again = false);
     void closeLayer(Layer& l);
     void setLayer(Layer& l, const Voice& v, float volume, float pitch, float cutoff);
     // Puts parameters/position/fades into the real voice
@@ -380,9 +440,14 @@ struct Mixer::Impl {
     float estimate(Voice& v) const; // volume × distance attenuation (virtual voice/limit decisions)
     bool finished(const Voice& v) const;
     void keepPlace(Voice& v); // before it goes virtual: where its clips are
-    void start(Voice& v);
+    void start(Voice& v, bool sounds = true); // false: a repeating event whose first chance missed
     // The clip and the random volume and pitch of one play (a repeating event picks again each time)
     void pick(Voice& v);
+    // Whether it sounds this time (chance 1: nothing is drawn)
+    bool lucky(float chance) { return chance >= 1.0f || rng.range(0.0f, 1.0f) < chance; }
+    // The next of n (over 1) of a random or shuffle container
+    uint32_t next(Container c, uint32_t avoid, const std::vector<float>& weights, uint32_t n, History& h);
+    void scatter(Voice& v);
     // One of n by weight. The last one isn't picked again unless it's the only one with a weight
     uint32_t weighted(const std::vector<float>& weights, uint32_t n, uint32_t last);
     // A repeating event waits for its next clip
@@ -402,13 +467,26 @@ struct Mixer::Impl {
     void begin(Voice& v);
     // keep: the play goes on after its event was redefined, with the same clip if it still can
     void pickParts(Voice& v, bool keep = false);
-    void choose(Voice& v, uint32_t holder, bool keep);
+    struct Path { // what a pick gets from the parts it is in
+        float volume = 1.0f, pitch = 1.0f;
+        double at = 0.0;
+        uint32_t track = 0;
+        Part part = Part::Body;
+        int64_t round = 0;
+        double from = 0.0, until = 0.0; // seconds of the timeline that play (until 0: all)
+        bool keep = false;
+    };
+    void choose(Voice& v, uint32_t holder, const Path& path);
     // Moves parameters and modulators by dt and works out what the curves and parts make of them
     void advance(Voice& v, double dt);
     float holderValue(const Voice& v, const Program::Holder& h, float fallback) const;
+    void weigh(Voice& v); // of the picks: gain, pitch, lowpass
+    float pitchOf(const Voice& v, const EventDef& d) const { return d.pitch * v.pitchScale * lerpf(d.pitchAtMin, d.pitchAtMax, curveT(v, d)); }
     void openParts(Voice& v);
     bool openPart(Voice& v, PartVoice& part);
     bool filtered(const Voice& v, const Instance::Pick& p) const; // it needs a lowpass
+    // How the clip is cut and faded
+    ClipCut cutOf(const EventDef& d, const Program& p, const Instance::Pick& pick) const;
     // After setEvents: `was` is the voice's old event, v.event the new one
     void rebind(Voice& v, const EventInfo& was);
     bool loops(const Voice& v) const; // goes on until it is stopped
@@ -417,6 +495,27 @@ struct Mixer::Impl {
     void parts(const Voice& v, std::vector<PartInfo>& out) const;
     void listenToBuses(); // takes the levels followers read
     void followBuses();   // turns the metering on for buses a modulator follows
+
+    // ---------------------------------------------------------------- Timelines (Timeline.cpp)
+    double timelineSeconds(EventInfo& e); // seconds: EventDef::length, or where its last part ends at the pitches the event and its parts have
+    double playedOf(const EventInfo& e, const Instance::Pick& p); // seconds of its clip, as it is cut
+    int64_t margin(); // frames ahead that sounds are opened which have to begin together
+    void pickBody(Voice& v, int64_t round, bool keep);
+    void pickRound(Voice& v, int64_t round, bool keep = false); // round 0: also the start part
+    void placeTimeline(Voice& v);
+    void placePick(const Timeline& t, Instance::Pick& p) const; // its frames
+    void setCuts(const Voice& v); // the ends of looping clips
+    void count(Voice& v, int64_t frame); // moves the cursors of what plays
+    void runTimeline(Voice& v);
+    void openDue(Voice& v); // opens what plays, or will soon
+    void schedule(Voice& v, PartVoice& part); // start, fade in and cut of an open clip
+    void fadeCuts(Voice& v);
+    void dropDone(Voice& v);
+    void seekTimeline(Voice& v, double seconds);
+    void resumeTimeline(Voice& v, int64_t frames);
+    bool endTimeline(Voice& v); // stop(): its end part begins. false: it has none
+    void keepTimeline(Voice& v); // its event was redefined
+    Playhead timelineHead(const Voice& v) const;
 
     // ---------------------------------------------------------------- Dialogue lines
     void say(std::string_view name, bool spatial, Vec3 position, std::initializer_list<Param> params);

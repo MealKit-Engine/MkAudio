@@ -1,5 +1,4 @@
-// Presets in App (App.h): their section in the Events panel, the Preset row of the event editor, what differs from the preset, and the summary of
-// an event's parts (mkaudio/EventParts.h).
+// Presets in App (App.h): their section in the Events panel, the Preset row of the event editor, and what differs from the preset.
 #include "App.h"
 #include "AppShared.h"
 #include "Strings.h"
@@ -13,8 +12,6 @@
 
 #include <algorithm>
 #include <optional>
-#include <string_view>
-#include <unordered_map>
 #include <utility>
 
 namespace mkaudio::tool {
@@ -356,71 +353,6 @@ void App::drawPresetList() {
         if (changed) break; // the list changed under us
     }
     ImGui::Separator();
-}
-
-// ---------------------------------------------------------------- Parts
-
-// The groups, tracks and clips an event is made of, inside each other, to read and to hear
-void App::drawParts(const EventDef& e) {
-    std::vector<std::vector<size_t>> children(e.nodes.size() + 1); // 0: the event itself, and parts whose group is missing
-    std::unordered_map<std::string_view, size_t> holders;
-    for (size_t i = 0; i < e.nodes.size(); ++i)
-        if (e.nodes[i].kind != NodeKind::Clip) holders.emplace(e.nodes[i].id, i + 1);
-    for (size_t i = 0; i < e.nodes.size(); ++i) {
-        const auto at = holders.find(e.nodes[i].in);
-        children[at == holders.end() ? 0 : at->second].push_back(i);
-    }
-    std::vector<bool> drawn(e.nodes.size(), false);
-    const float step = 20.0f * form::dpi();
-    const auto clipRow = [&](const std::string& name, const std::string& detail, float indent) {
-        const bool missing = resolveClip(name).empty();
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + indent);
-        clipButton(name);
-        ImGui::SameLine();
-        if (missing) ImGui::PushStyleColor(ImGuiCol_Text, mkkit::danger());
-        form::fitText(((missing ? trf("%s (missing)", name.c_str()) : name) + detail).c_str(), ImGui::GetContentRegionAvail().x);
-        if (missing) ImGui::PopStyleColor();
-    };
-    const std::function<void(size_t, int)> row = [&](size_t index, int depth) {
-        if (drawn[index]) return;
-        drawn[index] = true;
-        const NodeDef& n = e.nodes[index];
-        const float indent = static_cast<float>(std::min(depth, static_cast<int>(kMaxNesting))) * step;
-        std::string detail;
-        const auto add = [&](const std::string& text) { detail += (detail.empty() ? "  " : ", ") + text; };
-        if (n.kind == NodeKind::Group) add(containerText(n.container));
-        if (n.part == Part::Start) add(tr("at the start"));
-        if (n.part == Part::End) add(tr("when it stops"));
-        if (!n.when.empty()) add(trf("at %s", n.when.c_str()));
-        if (n.at > 0.0f) add(trf("from %.2f s", static_cast<double>(n.at)));
-        ImGui::PushID(static_cast<int>(index));
-        if (n.kind == NodeKind::Clip) {
-            clipRow(n.clip.name, detail, indent);
-        } else {
-            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + indent);
-            form::fitText(((n.kind == NodeKind::Track ? trf("Track %s", n.id.c_str()) : n.id) + detail).c_str(), ImGui::GetContentRegionAvail().x);
-            for (size_t i = 0; i < n.clips.size(); ++i) {
-                ImGui::PushID(static_cast<int>(i));
-                clipRow(n.clips[i].name, {}, indent + step);
-                ImGui::PopID();
-            }
-        }
-        ImGui::PopID();
-        for (const size_t child : children[index + 1]) row(child, depth + 1);
-    };
-    for (const size_t i : children[0]) row(i, 0);
-    for (size_t i = 0; i < e.nodes.size(); ++i) row(i, 0); // those inside each other in a circle
-
-    std::string rest;
-    const auto count = [&](size_t n, const char* text) {
-        if (n) rest += (rest.empty() ? "" : ", ") + trf(text, static_cast<int>(n));
-    };
-    count(e.markers.size(), trn("%d marker(s)"));
-    if (e.nodes.empty() && rest.empty()) return;
-    if (!rest.empty()) form::labelText(tr("Also has"), rest.c_str());
-    ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextDisabled("%s", tr("Clips in groups and tracks are only shown here. Change them in sounds.events; what you edit in this window leaves them as they are."));
-    ImGui::PopTextWrapPos();
 }
 
 } // namespace mkaudio::tool

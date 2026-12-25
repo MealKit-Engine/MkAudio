@@ -28,26 +28,6 @@ namespace {
 
 constexpr double kTrailSeconds = 4.0;
 
-// Objects of one kind as the file has them: the same text, the same objects
-template <class T>
-std::string kindText(std::vector<T> EventDef::*kind, std::vector<T> items) {
-    EventDef e;
-    e.name = "x";
-    e.*kind = std::move(items);
-    return textOf(e);
-}
-template <class T>
-bool differs(std::vector<T> EventDef::*kind, const std::vector<T>& a, const std::vector<T>& b) {
-    return kindText(kind, a) != kindText(kind, b);
-}
-
-template <class T>
-const T* named(const std::vector<T>* items, const std::string& name) {
-    if (!items) return nullptr;
-    const auto at = std::find_if(items->begin(), items->end(), [&](const T& i) { return i.name == name; });
-    return at == items->end() ? nullptr : &*at;
-}
-
 const char* sourceText(ParamSource s) {
     switch (s) {
     case ParamSource::Game: return tr("the game");
@@ -69,11 +49,6 @@ const char* waveText(LfoShape s) {
     case LfoShape::Random: return tr("random steps");
     }
     return "";
-}
-
-// A value the mouse just changed gets a short number, a typed one stays
-void dragged(float& v, float range) {
-    if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) v = rounded(v, range);
 }
 
 // "engine.volume" → "engine: Volume"
@@ -98,6 +73,8 @@ CurveView viewOf(const std::string& target, float xMin, float xMax, float at) {
     return v;
 }
 
+} // namespace
+
 // The name of a part of an event: applied when typing ends, and only if it is free. True when it changed
 bool idField(std::string& id, const std::function<bool(const std::string&)>& free, std::string& error) {
     char text[64];
@@ -114,7 +91,10 @@ bool idField(std::string& id, const std::function<bool(const std::string&)>& fre
     return false;
 }
 
-} // namespace
+// A value the mouse just changed gets a short number, a typed one stays
+void dragged(float& v, float range) {
+    if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) v = rounded(v, range);
+}
 
 // ---------------------------------------------------------------- Pieces
 

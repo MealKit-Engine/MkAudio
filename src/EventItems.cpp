@@ -1,6 +1,7 @@
 #include "EventItems.h"
 
 #include "EventText.h"
+#include "mkaudio/Check.h" // kMaxNesting
 
 #include <algorithm>
 #include <cmath>
@@ -336,6 +337,81 @@ const std::string& whenParamOf(const EventDef& event, const NodeDef& part) {
     if (part.in.empty()) return event.param;
     const auto in = std::find_if(event.nodes.begin(), event.nodes.end(), [&](const NodeDef& n) { return n.id == part.in; });
     return in == event.nodes.end() ? none : paramOf(event, &*in);
+}
+
+namespace {
+
+// What the part is in (null: the event, or nothing there)
+const NodeDef* parentOf(const EventDef& event, const NodeDef& part) {
+    if (part.in.empty()) return nullptr;
+    const auto in = std::find_if(event.nodes.begin(), event.nodes.end(), [&](const NodeDef& n) { return n.id == part.in; });
+    return in == event.nodes.end() ? nullptr : &*in;
+}
+
+} // namespace
+
+bool usesAt(const EventDef& event, const NodeDef& part) {
+    if (part.in.empty()) return part.part == Part::Body && (part.kind == NodeKind::Track || event.container == Container::Layer);
+    const NodeDef* in = parentOf(event, part);
+    return in && (in->kind == NodeKind::Track || (in->kind == NodeKind::Group && in->container == Container::Layer));
+}
+
+bool hasTimeline(const EventDef& event) {
+    return event.length > 0.0f || std::any_of(event.nodes.begin(), event.nodes.end(), [&](const NodeDef& n) {
+        return n.kind == NodeKind::Track || (n.in.empty() && n.part != Part::Body) || (n.at > 0.0f && usesAt(event, n));
+    });
+}
+
+CurveTarget splitTarget(std::string_view target) {
+    const size_t dot = target.rfind('.');
+    if (dot == std::string_view::npos || target.starts_with("send.")) return {{}, target};
+    return {target.substr(0, dot), target.substr(dot + 1)};
+}
+
+bool comesRound(const EventDef& event) {
+    return event.loop && (event.length > 0.0f || std::any_of(event.nodes.begin(), event.nodes.end(), [&](const NodeDef& n) {
+        const NodeDef* top = &n;
+        for (uint32_t depth = 0; !top->in.empty() && depth <= kMaxNesting + 1; ++depth) {
+            top = parentOf(event, *top);
+            if (!top) return false;
+        }
+        return top->part == Part::Body && (n.kind == NodeKind::Track || (n.at > 0.0f && usesAt(event, n)));
+    }));
+}
+
+double lengthOf(const EventDef& event, const std::function<double(const ClipRef&)>& seconds) {
+    if (event.length > 0.0f) return static_cast<double>(event.length);
+    double end = 0.0;
+    const auto add = [&](double at, double length, double pitch) {
+        if (length > 0.0) end = std::max(end, at + length / std::max(pitch * static_cast<double>(event.pitch), 0.01));
+    };
+    for (const ClipRef& c : event.clips) add(0.0, seconds(c), 1.0);
+    for (const NodeDef& n : event.nodes) {
+        double pitch = 1.0;
+        const NodeDef* top = &n;
+        uint32_t depth = 0;
+        for (const NodeDef* at = &n; at && depth <= kMaxNesting + 1; ++depth, at = parentOf(event, *at)) {
+            pitch *= static_cast<double>(std::max(at->pitch, 0.0f));
+            top = at;
+        }
+        if (!top->in.empty() || depth > kMaxNesting + 1 || top->part != Part::Body) continue; // it isn't in the event, or it isn't its body
+        const double at = startOf(event, n);
+        if (n.kind == NodeKind::Clip) {
+            const double from = static_cast<double>(std::max(n.from, 0.0f)), whole = seconds(n.clip);
+            add(at, (n.to > 0.0f ? std::min(static_cast<double>(n.to), whole) : whole) - from, pitch);
+        } else {
+            for (const ClipRef& c : n.clips) add(at, seconds(c), pitch);
+        }
+    }
+    return end;
+}
+
+double startOf(const EventDef& event, const NodeDef& part) {
+    double at = 0.0;
+    const NodeDef* n = &part;
+    for (uint32_t depth = 0; n && depth <= kMaxNesting + 1; ++depth, n = parentOf(event, *n))
+        if (usesAt(event, *n)) at += static_cast<double>(std::max(n->at, 0.0f));
+    return at;
 }
 
 bool validId(std::string_view id) { return plainWord(id) && id != kReservedId; }

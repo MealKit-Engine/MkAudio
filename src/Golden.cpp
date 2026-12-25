@@ -1,6 +1,7 @@
 #include "mkaudio/Golden.h"
 
 #include "Program.h"
+#include "mkaudio/Check.h"
 
 #include <algorithm>
 #include <cmath>
@@ -44,14 +45,17 @@ bool playAlone(const EventFile& file, const std::vector<std::string>& names, uin
     }
     for (const EventDef& e : file.events) mixer.loadBank(e.bank); // all clips from memory: rendering runs faster than a stream is read
     mixer.setBuses(file.buses);
-    mixer.setEvents(file.events);
+    std::vector<EventDef> events = file.events;
+    for (EventDef& e : events) // what is asked for sounds. Between the clips of a repeating event its chance stays
+        if (!(e.repeatMin > 0.0f || e.repeatMax > 0.0f) || e.loop) e.chance = 1.0f;
+    mixer.setEvents(std::move(events));
     std::vector<Handle> handles;
     for (const std::string& name : names) handles.push_back(mixer.play2D(name));
 
     const uint32_t channels = mixer.channels();
     const uint32_t frameFrames = rate / 60;
     std::vector<float> buffer(static_cast<size_t>(frameFrames) * channels);
-    // An adsr goes on after stop(). Events without parameters or parts keep the end their goldens were recorded with
+    // An adsr or an end part goes on after stop(). Events without parameters or parts keep the end their goldens were recorded with
     const bool rings = std::any_of(file.events.begin(), file.events.end(), [&](const EventDef& e) {
         return needsProgram(e) && std::find(names.begin(), names.end(), e.name) != names.end();
     });
@@ -79,7 +83,17 @@ bool playAlone(const EventFile& file, const std::vector<std::string>& names, uin
 
 // Goes on until it is stopped: the event loops, or a clip in it
 bool endless(const EventDef& d) {
-    return d.loop || std::any_of(d.nodes.begin(), d.nodes.end(), [](const NodeDef& n) { return n.kind == NodeKind::Clip && n.loop; });
+    if (d.loop) return true;
+    if (d.length > 0.0f) return false; // it cuts them
+    return std::any_of(d.nodes.begin(), d.nodes.end(), [&](const NodeDef& n) {
+        const NodeDef* top = &n;
+        for (uint32_t depth = 0; !top->in.empty() && depth <= kMaxNesting; ++depth) {
+            const auto in = std::find_if(d.nodes.begin(), d.nodes.end(), [&](const NodeDef& other) { return other.id == top->in; });
+            if (in == d.nodes.end()) return false;
+            top = &*in;
+        }
+        return n.kind == NodeKind::Clip && n.loop && top->part == Part::Body; // start and end parts have an end
+    });
 }
 
 const EventDef* findEvent(const EventFile& file, const std::string& name, std::string& error) {

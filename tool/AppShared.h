@@ -6,8 +6,11 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 
+#include <algorithm>
 #include <filesystem>
+#include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace mkaudio::tool {
@@ -35,6 +38,11 @@ inline constexpr const char* kIconLoudness = "\xEF\x93\x87";  // the Stats glyph
 inline constexpr const char* kIconConnect = "\xEE\xA6\x99";   // plug_connected Live
 inline constexpr const char* kIconProblems = "\xEF\xA1\xA9";  // warning Problems
 inline constexpr const char* kIconProfiler = "\xEE\xB6\x83";  // timeline Profiler
+inline constexpr const char* kIconTimeline = "\xEE\xB6\x83";  // timeline Timeline
+// Parts of an event
+inline constexpr const char* kIconOptions = "\xEF\x96\x87"; // options the settings of a row
+inline constexpr const char* kIconFit = "\xEE\xBA\x8C";     // zoom_fit all of the timeline
+inline constexpr const char* kIconFlag = "\xEF\x90\x8B";    // flag marker
 
 inline std::filesystem::path pathOf(const std::string& utf8) { return std::filesystem::path(std::u8string(utf8.begin(), utf8.end())); }
 
@@ -55,6 +63,31 @@ int clipCount(const EventDef& e); // in the plain list and in the parts
 const ClipRef* clipAt(const EventDef& e, size_t index); // of the plain list, or the first of the parts; null: no clip
 
 std::string textOf(const EventDef& e); // everything an event holds: the same text, the same event (EventPresets.cpp)
+
+// Objects of one kind as the file has them: the same text, the same objects
+template <class T>
+std::string kindText(std::vector<T> EventDef::*kind, std::vector<T> items) {
+    EventDef e;
+    e.name = "x";
+    e.*kind = std::move(items);
+    return textOf(e);
+}
+template <class T>
+bool differs(std::vector<T> EventDef::*kind, const std::vector<T>& a, const std::vector<T>& b) {
+    return kindText(kind, a) != kindText(kind, b);
+}
+
+template <class T>
+const T* named(const std::vector<T>* items, const std::string& name) {
+    if (!items) return nullptr;
+    const auto at = std::find_if(items->begin(), items->end(), [&](const T& i) { return i.name == name; });
+    return at == items->end() ? nullptr : &*at;
+}
+
+// Fields of the event editor (EventParams.cpp). idField: the name of a part of an event, applied when typing ends, and only if it is free; true when
+// it changed. dragged: a value the mouse just changed gets a short number, a typed one stays
+bool idField(std::string& id, const std::function<bool(const std::string&)>& free, std::string& error);
+void dragged(float& v, float range);
 
 // The buses to choose from, with `master` also that one (App.cpp)
 bool busCombo(const char* label, std::string& bus, const EventFile& file, bool allowNone, bool master = false);

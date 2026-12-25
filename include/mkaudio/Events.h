@@ -117,6 +117,19 @@ void expandClips(EventDef& event, std::string_view group = {});
 // The way back, when no clip has more than a weight. false: nothing changed
 bool compactClips(EventDef& event, std::string_view group = {});
 
+// The event runs on a clock: it has a track, a start or end part, a length, or something that starts later in a layer
+bool hasTimeline(const EventDef& event);
+// How a looping event with a timeline loops. true: all of it comes round (EventDef::loopStart to length) and is picked again. false: it has nothing but
+// start and end parts beside its container, and each clip that was picked loops by itself, as without a timeline
+bool comesRound(const EventDef& event);
+// Seconds of the timeline: EventDef::length, or where its last part ends (the body; start and end parts are beside it). Of a group, the longest clip
+// counts, at the pitches the event and its parts have without random and curves. seconds: how long a file is
+double lengthOf(const EventDef& event, const std::function<double(const ClipRef&)>& seconds);
+// Whether `at` of this part counts: it is on a track or in a layer
+bool usesAt(const EventDef& event, const NodeDef& part);
+// Seconds of the timeline a part starts at: its own `at` and those of what it is in
+double startOf(const EventDef& event, const NodeDef& part);
+
 // Name validation: only letters/digits/_ - . (the file's "event <name>" line and game code's play("name"))
 bool validName(std::string_view name);
 // Of a part of an event: letters/digits/_ -, and not "send" (kept for curve targets "send.<bus>")

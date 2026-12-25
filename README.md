@@ -130,15 +130,29 @@ An event keeps the preset's values where it has no line of its own. A part of th
 
 How it plays:
 
-- A **parameter** takes the value set on the sound (`play`, `setParam`), then its `.source`, then `setGlobalParam`, then its default. The game can pass a state instead of a number: `mixer.play("step", at, {mkaudio::stateParam("surface", "wood")})`, `mixer.setParam(h, "surface", "wood")`. It stays in its range and moves at most `.speed` a second; a new sound starts at its value.
+- A **parameter** takes the value set on the sound (`play`, `setParam`), then its `.source`, then `setGlobalParam`, then its default. The game can pass a state instead of a number: `mixer.play("step", at, {mkaudio::stateParam("surface", "wood")})`, `mixer.setParam(h, "surface", "wood")`. It stays in its range and moves at most `.speed` a second; a new sound starts at its value. A number that isn't finite, or a state the parameter doesn't have, leaves the last value as it is.
 - **Modulators** move once per `update()`, and volumes are eased over 10 ms in between, so an lfo works up to about 20 Hz. An `adsr` begins with the sound; if it turns the event's volume, `stop()` plays its release first. A `follower` reads the level of a bus.
 - **Curves** on the same volume or pitch multiply, on lowpass the lowest counts.
 - A **group** picks from its clips and what is inside it. In a switch `when` is a state or a number (the nearest within 0.5 plays, else a child without `when`, else nothing). In a blend it is the value where that child is full. Without `.param` a group goes by the event's `param`.
 - `Mixer::values` and `Mixer::parts` say what moves and what plays right now.
 
-The runtime doesn't play these yet, it only reads and writes them: tracks and `.at`, `.part start` and `end`, markers, `length`, `loopStart`, a clip's `.from`, `.to`, `.fadeIn` and `.fadeOut`, `chance`, `avoid`, `scatter*`, and `shuffle` (which plays like `random`).
+Picking and placing (these also work in an event that is only a list of clips):
 
-An event without parts and parameters runs exactly as before: it gets nothing extra to compute. `fadeIn` does nothing on a looping event, with or without them, as it always was: existing files keep their sound (an `adsr` with an attack fades a loop in).
+- `shuffle` plays every clip once in random order, then again. `avoid N` keeps a random container from picking its last N once more (1 by default). Both count per event and per group, and go on when the file is read again.
+- `chance` 0.3: three plays in ten sound (the others are dropped with the reason `chance`; a repeating event waits for its next turn). `ID.chance` leaves that part out.
+- `scatterMin`, `scatterMax`, `scatterHeight`: each play sounds at a random place on a ring around its position. 2D plays have none.
+- `ID.from`, `ID.to`, `ID.fadeIn` and `ID.fadeOut` cut and fade a clip, in seconds of the file. A clip that loops fades in once and never out.
+
+An event gets a **timeline** from a `track`, a start or end part, a `length`, or an `.at` in a layer:
+
+- What is on a track plays at its `.at` (seconds), exact to the frame. Groups on tracks pick as always, and layers inside have times of their own. Everything outside of tracks begins at 0. Pitch changes the clips, not their times.
+- `loop true` brings the whole round: from `loopStart` to `length` (0: where the last part ends), and each round is picked again, up to 0.2 s before it begins: a parameter that changes later counts from the round after. A clip that plays once rings on over the seam, one that loops is cut there. With only start and end parts and nothing else of a timeline, the clips loop by themselves as before.
+- `ID.part start` plays first and the rest comes right after it; the rest is picked up to 0.2 s before the start part ends, not when the sound is played. `ID.part end` plays when the sound is stopped, while the rest fades (at least 10 ms) and goes on coming round. Stopped during its start part, a sound skips the rest. While its end part plays, a sound still counts for `maxInstances`. It doesn't come when the sound is paused, out of hearing, pushed out by another, or stopped a second time.
+- `fadeIn` works on a looping event with a timeline. A timeline out of hearing goes on counting and comes back where it would be, also when it doesn't loop.
+
+Markers are only read and written so far.
+
+An event without parts and parameters runs exactly as before: it gets nothing extra to compute. `fadeIn` does nothing on a looping event without a timeline, as it always was: existing files keep their sound (an `adsr` with an attack fades a loop in).
 
 Files without any of this are still written as format 2, byte for byte as before, so older versions read them. `mkaudio/Events.h` has the whole format, and `changePreset`, `setBase`, `expandClips` and `forEachClip` for tools.
 
@@ -166,7 +180,11 @@ Golden render tests: `MkAudio --golden --project <folder>` renders every event a
 
 **Bring to** in the same panel sets the volume of the selected event, or of every event, so its loudest 400 ms comes to the level you give (`mkaudio::matchedVolume`).
 
-**Presets** keep values many events share, e.g. the distance and volume of every footstep. Pick one in the **Preset** row of an event, or choose "Make a preset from this event" there (its clips, parts and subtitle stay its own). What differs from the preset is bold; a click on its name offers **Back to the preset**. The presets are a section above the events: click one to edit it, and every event made from it follows, except where it has a value of its own. Renaming one renames it in those events, and deleting one leaves them their values. What no longer fits after a change (a volume of a group the preset doesn't have any more) is dropped, and a notice lists it. An event made of parts shows its groups, tracks and clips to read and hear; edit those in the file for now.
+**Presets** keep values many events share, e.g. the distance and volume of every footstep. Pick one in the **Preset** row of an event, or choose "Make a preset from this event" there (its clips, parts and subtitle stay its own). What differs from the preset is bold; a click on its name offers **Back to the preset**. The presets are a section above the events: click one to edit it, and every event made from it follows, except where it has a value of its own. Renaming one renames it in those events, and deleting one leaves them their values. What no longer fits after a change (a volume of a group the preset doesn't have any more) is dropped, and a notice lists it.
+
+**Clips, groups and tracks**: the Clips section of an event is a tree. Drag a row to reorder it, onto a group to put it in, or under **Start**, **Sustain** and **End**; Ctrl+click picks several, a right-click has the rest (group them, take a group apart, duplicate, play at the start or when the game stops it), Delete removes them. The button at the right end of a row opens its settings: container, "Don't repeat", the parameter a switch goes by and the value a part plays at, chance, weight, volume, pitch, trim, fades, loop. A plain clip becomes a part with its first setting, and the event sounds the same. In a preset's event a part of its own is bold, and so is each setting inside it.
+
+**Timeline** (a tab at the bottom) puts clips and groups at times on tracks. "Use a timeline" moves what the event plays onto a first track without changing its sound; clips of a looping event go on looping by themselves where rounds of the whole would sound different. Drag a block to move it, also to another track; its edges trim, the dots in its upper corners fade. Blocks snap to each other, markers and the ruler's flags (hold Alt not to). A press on the ruler plays from there; the flags in its lower half are the end of the event and, with Loop on, where each further round starts. A double-click in the marker row adds a marker, a right-click on a track adds a clip at that time. The wheel zooms, Shift+wheel moves along. While it plays, the parts that are heard light up here, in the tree and in the Preview panel. Stop lets an end part play like the game does; a second stop cuts it.
 
 **Problems** checks the events as you edit: missing or unreadable clips, buses nobody defined, settings that do nothing, stems of different lengths, loops that aren't whole bars, long clips kept in memory, audio files nothing uses. A click shows the event. Without a window: `MkAudio --check --project <folder> [--max-memory <MB>] [--strict]` prints `CHECK error|warning ...` and exits with 1 on an error (with `--strict` also on a warning). The library side is `mkaudio/Check.h`.
 

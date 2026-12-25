@@ -58,23 +58,20 @@ ma_result vfsInfo(ma_vfs*, ma_vfs_file file, ma_file_info* info) {
     return MA_SUCCESS;
 }
 
-void give(std::vector<GivenParam>& params, std::string_view name, float value, std::string_view state) {
+GivenParam& given(std::vector<GivenParam>& params, std::string_view name) {
     for (GivenParam& p : params)
-        if (p.name == name) {
-            p.value = value;
-            p.state = state;
-            return;
-        }
-    params.push_back({std::string(name), value, std::string(state)});
+        if (p.name == name) return p;
+    params.push_back({std::string(name), 0.0f, {}});
+    return params.back();
 }
 
-// The last pick of each group, by its name
+// What each group picked before, by its name
 void keepPicks(EventInfo& e, const EventInfo& old) {
-    std::unordered_map<std::string_view, uint32_t> last;
-    for (size_t i = 0; i < old.def.nodes.size() && i + 1 < old.lastPicks.size(); ++i) last.emplace(old.def.nodes[i].id, old.lastPicks[i + 1]);
-    e.lastPicks.resize(e.def.nodes.size() + 1, kMissing);
+    std::unordered_map<std::string_view, const History*> before;
+    for (size_t i = 0; i < old.def.nodes.size() && i + 1 < old.groups.size(); ++i) before.emplace(old.def.nodes[i].id, &old.groups[i + 1]);
+    e.groups.resize(e.program->holders.size());
     for (size_t i = 0; i < e.def.nodes.size(); ++i)
-        if (const auto at = last.find(e.def.nodes[i].id); at != last.end()) e.lastPicks[i + 1] = at->second;
+        if (const auto at = before.find(e.def.nodes[i].id); at != before.end()) e.groups[i + 1] = *at->second;
 }
 
 double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
@@ -203,6 +200,7 @@ void Mixer::Impl::decode(Clip& c) {
         return;
     }
     c.decoded = true;
+    c.length = -1;
     ma_uint64 length = 0;
     ma_format format = ma_format_f32;
     ma_uint32 channels = 0;
@@ -215,6 +213,57 @@ void Mixer::Impl::decode(Clip& c) {
         log(LogLevel::Warn, "clips take " + std::to_string(clipBytes >> 20) + " MiB, over the budget of " + std::to_string(desc.clipBudgetBytes >> 20) +
                                 " MiB (at " + c.file + ")");
     overBudget = over;
+}
+
+int64_t Mixer::Impl::clipFrames(uint32_t clip) {
+    if (clip == kMissing) return 0;
+    Clip& c = *clips[clip];
+    if (c.length >= 0) return c.length;
+    ma_uint64 length = 0;
+    if (c.decoded) {
+        ma_sound_get_length_in_pcm_frames(&c.source, &length);
+    } else if (!c.file.empty() && !tooBig(c.file) && openable(c.file)) {
+        const ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, ma_engine_get_sample_rate(&engine));
+        ma_decoder decoder;
+        if ((desc.readFile ? ma_decoder_init_vfs(&vfs, c.file.c_str(), &config, &decoder) : ma_decoder_init_file(c.file.c_str(), &config, &decoder)) == MA_SUCCESS) {
+            if (ma_decoder_get_length_in_pcm_frames(&decoder, &length) != MA_SUCCESS) length = 0;
+            ma_decoder_uninit(&decoder);
+        }
+    }
+    return c.length = static_cast<int64_t>(length);
+}
+
+void Mixer::Impl::give(Voice* v, std::string_view name, float value) {
+    if (!std::isfinite(value)) return; // the last one stays
+    GivenParam& p = given(v ? v->params : globals, name);
+    p.value = value;
+    p.state.clear();
+}
+
+void Mixer::Impl::giveState(Voice* v, std::string_view name, std::string_view state) {
+    // A state nobody has doesn't take the place of a value that was good
+    bool known = false, declared = v != nullptr;
+    float value = 0.0f;
+    const auto look = [&](const EventDef& d) {
+        const uint32_t i = paramNamed(d, std::string(name));
+        if (i == kMissing) return;
+        declared = true;
+        known = known || stateValue(d.params[i], state, value);
+    };
+    if (v) look(events[v->event].def);
+    else for (const EventInfo& e : events) look(e.def);
+    if (declared && !known) {
+        std::string text = (v ? "event " + v->eventName + ": " : std::string()) + "parameter " + std::string(name) + " has no state " + std::string(state);
+        if (std::find(told.begin(), told.end(), text) == told.end() && told.size() < 256) {
+            log(LogLevel::Warn, text);
+            told.push_back(std::move(text));
+        }
+        const std::vector<GivenParam>& params = v ? v->params : globals;
+        if (std::any_of(params.begin(), params.end(), [&](const GivenParam& p) { return p.name == name; })) return;
+    }
+    GivenParam& p = given(v ? v->params : globals, name);
+    p.value = 0.0f;
+    p.state = state;
 }
 
 void Mixer::Impl::freeUnused() {
@@ -244,6 +293,7 @@ void Mixer::Impl::loadBank(std::string_view name) {
 }
 
 void Mixer::Impl::setEvents(std::vector<EventDef> defs) {
+    for (auto& c : clips) c->length = -1; // a streamed file may be another one now
     std::vector<EventInfo> next;
     next.reserve(defs.size() + 1);
     std::unordered_map<std::string_view, const EventInfo*> before; // of the same name: the last one
@@ -258,7 +308,7 @@ void Mixer::Impl::setEvents(std::vector<EventDef> defs) {
         if (const auto at = before.find(e.def.name); at != before.end()) { // cooldowns/last clips carry over even after a reload
             const EventInfo& old = *at->second;
             e.lastPlay = old.lastPlay;
-            e.lastClip = old.lastClip;
+            e.history = old.history;
             if (e.program && old.program) keepPicks(e, old);
         }
         next.push_back(std::move(e));
@@ -374,9 +424,17 @@ void Mixer::Impl::updateLines() {
 void Mixer::Impl::timeLineSubtitle() {
     if (!std::exchange(lineStarted, false)) return;
     Voice* v = voiceOf(line);
-    if (!v || !v->real || (v->live && v->live->mixed == 0)) return;
+    if (!v || !v->real || (v->live && !v->live->timeline && v->live->mixed == 0)) return;
     const EventDef& d = events[v->event].def;
     float seconds = 0.0f;
+    if (v->live && v->live->timeline) {
+        const Timeline& t = *v->live->timeline;
+        if (d.subtitle.empty() || loops(*v) || t.length <= 0.0) return;
+        seconds = static_cast<float>(static_cast<double>(t.origin - static_cast<int64_t>(engineFrame())) / t.rate + t.length);
+        for (Subtitle& s : subtitles)
+            if (s.key == d.subtitle) s.secondsLeft = seconds;
+        return;
+    }
     const ma_sound* sound = v->live ? &v->live->parts[0]->layer.sound : &v->layers[0].sound;
     if (d.subtitle.empty() || loops(*v) || ma_sound_get_length_in_seconds(sound, &seconds) != MA_SUCCESS || seconds <= 0.0f) return;
     seconds /= std::max(ma_sound_get_pitch(sound), 0.01f);
@@ -536,11 +594,11 @@ Handle Mixer::play(std::string_view event, Vec3 position, std::initializer_list<
 Handle Mixer::play2D(std::string_view event, std::initializer_list<Param> params) { return m->request(event, false, {}, params); }
 
 void Mixer::setParam(Handle h, std::string_view name, float value) {
-    if (Voice* v = m->voiceOf(h)) give(v->params, name, value, {});
+    if (Voice* v = m->voiceOf(h)) m->give(v, name, value);
 }
 
 void Mixer::setParam(Handle h, std::string_view name, std::string_view state) {
-    if (Voice* v = m->voiceOf(h)) give(v->params, name, 0.0f, state);
+    if (Voice* v = m->voiceOf(h)) m->giveState(v, name, state);
 }
 
 void Mixer::setPosition(Handle h, Vec3 position) {
@@ -625,9 +683,9 @@ Playhead Mixer::playhead(Handle h) const {
     return v ? m->playhead(*v) : Playhead{};
 }
 
-void Mixer::setGlobalParam(std::string_view name, float value) { give(m->globals, name, value, {}); }
+void Mixer::setGlobalParam(std::string_view name, float value) { m->give(nullptr, name, value); }
 
-void Mixer::setGlobalParam(std::string_view name, std::string_view state) { give(m->globals, name, 0.0f, state); }
+void Mixer::setGlobalParam(std::string_view name, std::string_view state) { m->giveState(nullptr, name, state); }
 
 void Mixer::values(Handle h, std::vector<ValueInfo>& out) const {
     out.clear();
@@ -695,7 +753,7 @@ void Mixer::emitters(std::vector<Emitter>& out) const {
     if (!m->ready) return;
     for (uint32_t i = 0; i < kVoiceSlots; ++i) {
         const Voice& v = m->voices[i];
-        if (v.used && v.real && v.spatial) out.push_back({m->handleOf(i), v.position, v.audibility, v.occlusionTarget});
+        if (v.used && v.real && v.spatial) out.push_back({m->handleOf(i), placeOf(v), v.audibility, v.occlusionTarget});
     }
 }
 
@@ -863,7 +921,7 @@ void Mixer::voices(std::vector<VoiceInfo>& out) const {
     for (uint32_t i = 0; i < kVoiceSlots; ++i) {
         const Voice& v = m->voices[i];
         if (!v.used || v.pending) continue;
-        out.push_back({v.eventName, !v.real, m->loops(v), v.audibility, v.distance, m->time - v.startTime, v.occlusion, v.waiting, v.paused});
+        out.push_back({v.eventName, !v.real, m->loops(v), v.audibility, v.distance, m->time - v.startTime, v.occlusion, v.waiting, v.paused, m->handleOf(i)});
     }
 }
 

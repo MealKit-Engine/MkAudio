@@ -30,7 +30,7 @@ enum class Issue : uint8_t {
     Distances,       // maxDistance isn't past minDistance
     LongInMemory,    // a long clip that isn't streamed
     StemLength,      // stems drift apart
-    LoopRegion,      // loopStart/loopEnd outside the track or the wrong way round
+    LoopRegion,      // loopStart/loopEnd outside the track or the wrong way round; loopStart of an event after its length
     LoopBars,        // the loop isn't a whole number of bars
     UnusedClip,      // an audio file no event, preset or track uses
     UnknownPreset,   // base names a preset that isn't there
@@ -44,6 +44,11 @@ enum class Issue : uint8_t {
     UnknownState,    // `when` is neither a number nor a state of the parameter: never picked
     UnusedModulator, // no curve starts at it
     LfoFast,         // faster than the mixer moves values (kLfoLimit)
+    NeverPlays,      // chance 0, or weight 0 in a random group
+    TrimOutside,     // from and to of a clip leave nothing of the file (an error), or are past its end
+    PastEnd,         // a part starts at or after the length of the event
+    ScatterFlat,     // scatter on a 2D event
+    TimelineIgnored, // `at` of something that isn't on a track or in a layer
     Memory,          // all clips together are over the budget (stays the last one)
 };
 inline constexpr uint32_t kMaxNesting = 8; // groups and tracks inside each other

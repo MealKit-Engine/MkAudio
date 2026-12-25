@@ -7,6 +7,7 @@
 #include "mkaudio/Golden.h"
 #include "mkaudio/Mixer.h"
 
+#include <imgui.h> // ImVec2
 #include <mkkit/ProjectIcons.h>
 #include <mkkit/Projects.h>
 #include <mkkit/Shell.h>
@@ -122,7 +123,84 @@ private:
     void newEventFrom(const std::string& preset);
     void drawPresetRow(EventDef& e, bool preset);
     void drawPresetList();
-    void drawParts(const EventDef& e);
+    // What the event plays (EventStructure.cpp): a tree of clips, groups and tracks. Parts are named by the keys of Structure.h
+    void drawClips(EventDef& e);
+    void drawPart(EventDef& e, const std::string& key, int depth);
+    void drawPartMenu(const EventDef& e, const std::string& key);
+    void partMenuItems(const EventDef& e, const std::string& key);
+    void drawPartSettings(EventDef& e, const std::string& key, bool weight);
+    void drawDriver(EventDef& e, NodeDef* group);
+    void dropPart(const EventDef& e, const std::string& holder, size_t index, Part part, float y, bool inside = false);
+    void groupPicks();
+    void moveParts(EventDef& e, std::vector<std::string> keys, const std::string& holder, size_t index, Part part);
+    void removeParts(EventDef& e, std::vector<std::string> keys);
+    void deletePartsKey();
+    std::string addHolder(const EventDef& e) const;
+    std::vector<std::string*> heldParts();
+    bool partPicked(const std::string& key) const;
+    void pickPart(const std::string& key, bool add);
+    void checkParts(const EventDef& e);
+    void runPartOp(EventDef& e);
+    const PartInfo* partNow(const EventDef& e, const std::string& node, const std::string& clip) const;
+    bool partPlays(const EventDef& e, const std::string& id) const;
+    std::vector<std::string> m_partPicks; // selected, here and in the timeline
+    std::string m_partOpen;               // its settings show
+    int m_partsFor = -1;                  // the event or preset they are of
+    std::function<void(EventDef&)> m_partOp; // a change that waits until everything is drawn
+    // The Timeline panel (Timeline.cpp)
+    struct Block {
+        std::string key; // empty: stands for several parts
+        NodeDef node;
+        double start = 0.0, seconds = 0.0, pitch = 1.0; // pitch: seconds of the file in a second
+        int row = 0;                                    // in its lane, when parts overlap
+        bool movable = false;
+    };
+    struct Lane {
+        std::string track; // empty: a start or end part, or what lies beside the tracks
+        Part part = Part::Body;
+        std::vector<Block> blocks;
+        int rows = 1;
+    };
+    enum class LineDrag : uint8_t { None, Seek, Length, Loop, Marker, Move, From, To, FadeIn, FadeOut };
+    struct DragPart { // as it was at the press
+        std::string key;
+        NodeDef node;
+        double pitch = 1.0, start = 0.0, seconds = 0.0;
+        bool movable = false;
+    };
+    struct Line {
+        double scale = 0.0, from = 0.0, all = 1.0; // pixels per second (0: all of it fits), seconds at the left end, seconds to fit
+        int shown = -1;                            // m_partsFor they are of
+        LineDrag drag = LineDrag::None;
+        bool moved = false;
+        std::string key;             // of the part under the mouse
+        double grab = 0.0;           // seconds under the mouse at the press
+        int lane = -1, marker = -1;
+        std::vector<DragPart> parts; // what moves
+        std::map<std::string, int> rows; // of the parts, and of the lanes: they stay during a drag
+        std::vector<int> laneRows;
+        std::string menuKey, menuHolder;
+        double menuAt = 0.0;
+        char name[64] = {}; // of the marker in the popup
+        bool askMarker = false;
+    };
+    void drawTimeline();
+    void drawTimelineOf(EventDef& e);
+    void drawTimelineBar(EventDef& e);
+    void drawLaneHead(EventDef& e, const Lane& lane, float width, float height);
+    void drawBlock(const EventDef& e, const Block& b, ImVec2 a, ImVec2 z, float left, float right, bool hovered);
+    void dragParts(EventDef& e, size_t first, double by, const std::function<double(double)>& snap);
+    void addClipAt(const std::string& holder, const std::string& file, double at);
+    void addMarker(EventDef& e, double at);
+    void openMarker(const EventDef& e, int index);
+    void drawMarkerPopup(EventDef& e);
+    double clipSeconds(const std::string& clip);
+    double partSeconds(const EventDef& e, const NodeDef& n, double pitch, uint32_t depth = 0);
+    std::vector<Lane> timelineLanes(const EventDef& e);
+    double timelineLength(const EventDef& e);
+    bool blockPlays(const EventDef& e, const Block& b) const;
+    Line m_line;
+    bool m_timelineShown = false;
     // Parameters, curves and modulators (EventParams.cpp)
     void drawEventParams(EventDef& e);
     void drawShortParam(EventDef& e);
@@ -168,6 +246,7 @@ private:
         return width;
     }
     std::string clipCombo(const char* id, const char* preview);
+    std::string clipList(); // the same in a popup that is open
     void drawBuses();
     void drawMusic();
     void drawMix();
@@ -227,6 +306,9 @@ private:
         double began = 0.0;  // m_time of the start
         bool active = false; // playing or paused
         bool paused = false, waiting = false;
+        Part part = Part::Body; // which one plays, with a timeline
+        double length = 0.0;    // of the timeline, 0: it has none
+        bool ending = false;    // stopped: its end part plays
     };
     Deck m_sound, m_music;
     bool m_loop = false;
@@ -242,6 +324,7 @@ private:
     void playFromStart();
     void sayLine();
     void stopAll();
+    bool stopToEnd();
     void seekDeck(Deck& deck, double seconds);
     void setLoop(bool on);
     bool endless(const std::string& event) const;
@@ -267,8 +350,9 @@ private:
     enum class WavePick : uint8_t { None, Pressed, Dragged, Released };
     WavePick waveStrip(const Wave* w, float height, double at, double start, double& seconds);
     void waveMenu(const std::function<void()>& fromStart, bool loop = true);
-    // The waveform of a clip: a press plays it alone from there, a drag moves it. index: its place in the selected event, -1: not in it
-    void clipWave(const std::string& clip, float height, int index = -1);
+    WavePick timelineStrip(const EventDef& e, float height, double& seconds);
+    // The waveform of a clip: a press plays it alone from there, a drag moves it. now: where it is in the playing event, or null
+    void clipWave(const std::string& clip, float height, const PartInfo* now = nullptr);
     bool clipButton(const std::string& clip); // true: it started
     std::map<std::string, Wave> m_waves; // by resolved path
     std::deque<std::string> m_waveQueue;
@@ -330,7 +414,8 @@ private:
     void updateValues();
     void withParams(const EventDef& e, const std::function<void(std::initializer_list<Param>)>& play) const;
     void drawPreviewParams(const EventDef& e);
-    std::vector<ValueInfo> m_values; // of the sound on the deck, this frame
+    std::vector<PartInfo> m_parts;   // the clips of the sound on the deck, this frame
+    std::vector<ValueInfo> m_values; // the same for its values
     std::map<std::string, std::deque<std::pair<double, float>>> m_trails; // of its modulators: m_time, value
     float m_distance = 3.0f;
     float m_occlusion = 0.0f;

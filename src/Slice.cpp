@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <thread>
 
 namespace mkaudio {
@@ -13,15 +14,57 @@ void settle(const ma_resource_manager_data_stream& stream) {
     while (stream.executionCounter != 0 && stream.executionPointer == 0 && std::chrono::steady_clock::now() < end) std::this_thread::yield();
 }
 
+// From frame `at` of a fade over `over` frames, going up (step 1) or down (-1)
+void fade(float* samples, uint64_t frames, uint32_t channels, uint64_t at, int step, uint64_t over) {
+    float position = static_cast<float>(at);
+    for (uint64_t f = 0; f < frames; ++f, position += static_cast<float>(step)) {
+        const float gain = std::clamp(position / static_cast<float>(over), 0.0f, 1.0f);
+        for (uint32_t c = 0; c < channels; ++c) *samples++ *= gain;
+    }
+}
+
 Slice& of(ma_data_source* source) { return *reinterpret_cast<Slice*>(source); }
 
 ma_result sliceRead(ma_data_source* source, void* out, ma_uint64 frames, ma_uint64* got) {
     Slice& s = of(source);
     ma_uint64 read = 0;
-    // Looping and the end are the inner source's. A stream that isn't ready gives MA_BUSY, which is passed on
-    const ma_result result = ma_data_source_read_pcm_frames(&s.inner, out, frames, &read);
+    // Looping is the inner source's. A stream's decoder does it ahead of time, between its loop points. miniaudio's range is not for streams (0.11.25):
+    // it seeks at the seam, which is a gap, and one that begins late never plays. A stream that isn't ready gives MA_BUSY, which is passed on
+    if (s.stream && s.length > 0 && !s.looping.load(std::memory_order_relaxed)) // the file goes on behind it
+        frames = std::min<ma_uint64>(frames, s.length - std::min<uint64_t>(s.cursor.load(std::memory_order_relaxed), s.length));
+    ma_result result = frames == 0 ? MA_AT_END
+                       : s.stream  ? ma_resource_manager_data_stream_read_pcm_frames(&s.inner.backend.stream, out, frames, &read)
+                                   : ma_data_source_read_pcm_frames(&s.inner, out, frames, &read);
+    const bool looping = s.looping.load(std::memory_order_relaxed);
+    if (result == MA_AT_END && read == 0 && s.stream && looping) { // it began to loop when its end was already read
+        s.again.store(true, std::memory_order_relaxed);
+        s.cursor.store(0, std::memory_order_relaxed);
+        ma_data_source_seek_to_pcm_frame(&s.inner, s.from);
+        result = MA_BUSY;
+    }
+    if (result == MA_AT_END && read == 0 && s.joins && !s.joined && out) {
+        s.joined = true;
+        std::fill_n(static_cast<float*>(out), s.channels, 0.0f);
+        if (got) *got = 1;
+        return MA_SUCCESS;
+    }
     if (got) *got = read;
-    if (!out || read == 0) return result;
+    if (read == 0) return result;
+    const uint64_t at = s.cursor.load(std::memory_order_relaxed);
+    const bool again = s.again.load(std::memory_order_relaxed);
+    const uint64_t next = at + read;
+    if (looping && s.length > 0 && next >= s.length) {
+        s.again.store(true, std::memory_order_relaxed);
+        s.cursor.store(next % s.length, std::memory_order_relaxed);
+    } else {
+        s.cursor.store(next, std::memory_order_relaxed);
+    }
+    if (!out) return result;
+    if (!again && at < s.fadeIn) fade(static_cast<float*>(out), std::min<uint64_t>(read, s.fadeIn - at), s.channels, at, 1, s.fadeIn);
+    if (const uint64_t out0 = s.length - s.fadeOut; !looping && s.fadeOut > 0 && next > out0) {
+        const uint64_t skip = out0 > at ? out0 - at : 0;
+        fade(static_cast<float*>(out) + skip * s.channels, read - skip, s.channels, s.length - std::min<uint64_t>(at + skip, s.length), -1, s.fadeOut);
+    }
     const float target = s.gain.load(std::memory_order_relaxed);
     if (!s.started) {
         s.started = true;
@@ -43,29 +86,87 @@ ma_result sliceRead(ma_data_source* source, void* out, ma_uint64 frames, ma_uint
         for (ma_uint64 i = 0; i < (read - ramp) * s.channels; ++i) *sample++ *= s.now;
     return result;
 }
-ma_result sliceSeek(ma_data_source* source, ma_uint64 frame) { return ma_data_source_seek_to_pcm_frame(&of(source).inner, frame); }
+ma_result sliceSeek(ma_data_source* source, ma_uint64 frame) {
+    Slice& s = of(source);
+    if (s.length > 0) frame = std::min<ma_uint64>(frame, s.length);
+    s.cursor.store(frame, std::memory_order_relaxed);
+    s.joined = false;
+    return ma_data_source_seek_to_pcm_frame(&s.inner, s.stream ? s.from + frame : frame);
+}
 ma_result sliceFormat(ma_data_source* source, ma_format* format, ma_uint32* channels, ma_uint32* rate, ma_channel* map, size_t mapCap) {
     return ma_data_source_get_data_format(&of(source).inner, format, channels, rate, map, mapCap);
 }
-ma_result sliceCursor(ma_data_source* source, ma_uint64* cursor) { return ma_data_source_get_cursor_in_pcm_frames(&of(source).inner, cursor); }
-ma_result sliceLength(ma_data_source* source, ma_uint64* length) { return ma_data_source_get_length_in_pcm_frames(&of(source).inner, length); }
-ma_result sliceLoop(ma_data_source* source, ma_bool32 loop) { return ma_data_source_set_looping(&of(source).inner, loop); }
+ma_result sliceCursor(ma_data_source* source, ma_uint64* cursor) {
+    *cursor = of(source).cursor.load(std::memory_order_relaxed);
+    return MA_SUCCESS;
+}
+ma_result sliceLength(ma_data_source* source, ma_uint64* length) {
+    *length = of(source).length;
+    return *length > 0 ? MA_SUCCESS : MA_NOT_IMPLEMENTED;
+}
+ma_result sliceLoop(ma_data_source* source, ma_bool32 loop) {
+    of(source).looping.store(loop != 0, std::memory_order_relaxed);
+    return ma_data_source_set_looping(&of(source).inner, loop);
+}
 const ma_data_source_vtable kSliceVtable = {sliceRead, sliceSeek, sliceFormat, sliceCursor, sliceLength, sliceLoop,
                                             MA_DATA_SOURCE_SELF_MANAGED_RANGE_AND_LOOP_POINT};
 
 } // namespace
 
-ma_result openSlice(Slice& s, ma_engine& engine, const ma_sound* decoded, const std::string& file) {
+ma_result openSlice(Slice& s, ma_engine& engine, const ma_sound* decoded, const std::string& file, uint64_t whole, const ClipCut& cut, bool loop, double at,
+                    bool again) {
     ma_resource_manager* manager = ma_engine_get_resource_manager(&engine);
+    const double rate = ma_engine_get_sample_rate(&engine);
+    const auto framesOf = [&](double seconds) { return static_cast<uint64_t>(std::llround(std::clamp(seconds, 0.0, 1e6) * rate)); };
+    s.from = framesOf(cut.from);
+    const uint64_t to = cut.to > 0.0 ? framesOf(cut.to) : UINT64_MAX;
+    if (to <= s.from) return MA_INVALID_ARGS;
+    s.stream = !decoded;
+    auto start = static_cast<uint64_t>(std::max(at, 0.0) * rate); // as Impl::place does
     ma_result r;
+    ma_uint64 frames = 0;
+    const auto measure = [&] { // what of the file plays, and where in it that starts
+        s.whole = whole;
+        s.length = whole > 0 ? std::min(to, whole) - std::min(s.from, whole) : 0;
+        if (s.length == 0) return whole == 0;
+        if (loop && start >= s.length) {
+            again = true;
+            start %= s.length;
+        }
+        start = std::min(start, s.length);
+        return true;
+    };
     if (decoded) {
         r = ma_resource_manager_data_source_init_copy(manager, decoded->pResourceManagerDataSource, &s.inner);
-    } else { // as ma_sound_init_from_file does it
-        r = ma_resource_manager_data_source_init(manager, file.c_str(),
-                                                 MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_STREAM | MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_WAIT_INIT, nullptr, &s.inner);
+        if (r == MA_SUCCESS && ma_data_source_get_length_in_pcm_frames(&s.inner, &frames) == MA_SUCCESS) whole = frames;
+    } else { // as ma_sound_init_from_file does it. It gets the loop and the start now: its first pages are read before this returns
+        if (!measure()) return MA_INVALID_ARGS;
+        ma_resource_manager_data_source_config config = ma_resource_manager_data_source_config_init();
+        config.pFilePath = file.c_str();
+        config.flags = MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_STREAM | MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_WAIT_INIT;
+        config.loopPointBegInPCMFrames = s.from;
+        config.loopPointEndInPCMFrames = whole > 0 ? std::min(to, whole) : to;
+        config.isLooping = loop;
+        config.initialSeekPointInPCMFrames = s.from + start;
+        r = ma_resource_manager_data_source_init_ex(manager, &config, &s.inner);
         if (r != MA_SUCCESS) settle(s.inner.backend.stream);
+        else if (ma_resource_manager_data_stream_get_length_in_pcm_frames(&s.inner.backend.stream, &frames) == MA_SUCCESS) whole = frames;
     }
     if (r != MA_SUCCESS) return r;
+    if (!measure()) {
+        ma_resource_manager_data_source_uninit(&s.inner);
+        return MA_INVALID_ARGS;
+    }
+    if (decoded) {
+        if (s.from > 0 || s.length < s.whole) ma_data_source_set_range_in_pcm_frames(&s.inner, s.from, s.from + s.length);
+        ma_data_source_set_looping(&s.inner, loop);
+        ma_data_source_seek_to_pcm_frame(&s.inner, start);
+    }
+    s.fadeIn = std::min(framesOf(cut.fadeIn), s.length);
+    s.fadeOut = std::min(framesOf(cut.fadeOut), s.length);
+    s.looping.store(loop, std::memory_order_relaxed);
+    s.again.store(again, std::memory_order_relaxed);
+    s.cursor.store(start, std::memory_order_relaxed);
     ma_format format = ma_format_unknown;
     ma_uint32 channels = 0;
     ma_data_source_config config = ma_data_source_config_init();
@@ -79,7 +180,7 @@ ma_result openSlice(Slice& s, ma_engine& engine, const ma_sound* decoded, const 
     s.channels = channels;
     s.rampFrames = std::max(ma_engine_get_sample_rate(&engine) / 100u, 1u);
     s.gain.store(1.0f, std::memory_order_relaxed);
-    s.started = false;
+    s.started = s.joined = false;
     s.left = 0;
     s.open = true;
     return MA_SUCCESS;

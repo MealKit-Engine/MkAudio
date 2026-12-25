@@ -103,8 +103,12 @@ void testParams() {
     m.setParam(h, "x", -5.0f);
     renderLeft(m, 1.5);
     CHECK(value(m, h, "x") == 1.0f);
-    m.setParam(h, "x", std::nanf("")); // no number: as if it weren't set
+    m.setParam(h, "x", std::nanf("")); // no number: the last one stays
+    m.setParam(h, "x", std::numeric_limits<float>::infinity());
     renderLeft(m, 1.0);
+    CHECK(value(m, h, "x") == 1.0f);
+    m.setParam(h, "x", 2.0f);
+    renderLeft(m, 0.6);
     CHECK(value(m, h, "x") == 2.0f);
 
     // States: on the sound, for all, at the play; unknown ones are ignored
@@ -114,9 +118,12 @@ void testParams() {
     m.setParam(h, "wet", "damp");
     frame(m);
     CHECK(value(m, h, "wet") == 0.5f);
+    m.setParam(h, "wet", "flooded"); // no such state: the last value stays, and the log says so once
     m.setParam(h, "wet", "flooded");
     frame(m);
-    CHECK(value(m, h, "wet") == 1.0f); // the global again
+    CHECK(value(m, h, "wet") == 0.5f);
+    const auto told = [&](const char* text) { return std::count_if(q.log.begin(), q.log.end(), [&](const std::string& l) { return l.find(text) != std::string::npos; }); };
+    CHECK(told("wet has no state flooded") == 1);
     m.setParam(h, "wet", 0.25f);
     frame(m);
     CHECK(value(m, h, "wet") == 0.25f);
@@ -315,9 +322,9 @@ void testNested() {
     frame(m);
     CHECK(partsOf(h).size() == 2);
     m.stopAll();
-    m.play2D("lane"); // tracks aren't played yet
+    m.play2D("lane"); // tracks are in StructureTests.cpp
     frame(m);
-    CHECK(culls(m, "lane", "missing clip") == 1);
+    CHECK(culls(m, "lane", "missing clip") == 0 && m.stats().realVoices == 1);
 }
 
 // Going out of hearing and back, seeking, pausing, repeating: as plain events do
@@ -655,7 +662,7 @@ void testFormat3Sound() {
         if (!diff.same) std::printf("  %s: %s\n", then.event.c_str(), diff.reason.c_str());
         at = next;
     }
-    CHECK(n == now.size() && n == 11);
+    CHECK(n == now.size() && n == 16);
     removeFormat2Clips();
 }
 

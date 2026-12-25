@@ -98,11 +98,11 @@ struct NodeDef {
     uint32_t avoid = 1; // random: this many last picks aren't picked again
     Part part = Part::Body; // directly in the event only
     std::string when;       // switch: the state or value it plays at; blend: where it is full
-    float at = 0.0f;        // seconds on a track or in a layer
+    float at = 0.0f;        // seconds on a track or in a layer (hasTimeline)
     float weight = 1.0f, chance = 1.0f;
     float volume = 1.0f, volumeRandom = 0.0f;
     float pitch = 1.0f, pitchRandom = 0.0f;
-    // Clip: seconds of the file it plays (to 0 = the end) and its fades
+    // Clip: seconds of the file it plays (to 0 = the end) and its fades, in seconds of the file too. One that loops fades in once and never out
     float from = 0.0f, to = 0.0f;
     float fadeIn = 0.0f, fadeOut = 0.0f;
     bool loop = false;

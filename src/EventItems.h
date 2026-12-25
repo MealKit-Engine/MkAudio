@@ -51,6 +51,12 @@ private:
 void writeItems(std::string& out, const EventDef& event, const EventDef* base);
 bool hasItems(const EventDef& event);
 
+// A curve's target: what of the sound it moves, and the part it is of (empty: the event). "send.<bus>" is one value, whatever dots the bus has
+struct CurveTarget {
+    std::string_view part, value;
+};
+CurveTarget splitTarget(std::string_view target);
+
 // Which preset is made from which
 struct PresetGraph {
     explicit PresetGraph(const std::vector<EventDef>& presets);

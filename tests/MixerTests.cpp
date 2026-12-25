@@ -1152,6 +1152,7 @@ void testDropNumbers() {
 
 void formatTests(); // FormatTests.cpp
 void paramTests();  // ParamTests.cpp
+void structureTests(); // StructureTests.cpp
 int updateGolden();
 
 // --update-golden: records tests/golden/format3.golden again (never format 2's, that is how existing projects sound)
@@ -1159,6 +1160,7 @@ int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "--update-golden") == 0) return updateGolden();
     formatTests();
     paramTests();
+    structureTests();
     testDropNumbers();
     testEventFile3();
     testContainersAndTiming();
