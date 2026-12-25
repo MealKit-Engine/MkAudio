@@ -203,6 +203,10 @@ ma_decoder_config Mixer::Impl::decoderConfig(uint32_t rate) {
 void Mixer::Impl::addBackends() {
     decoderFiles.bytes = bytesOpen;
     backends = {&g_vorbisDecoder};
+    if (desc.decoders) { // asked first
+        auto** const more = static_cast<ma_decoding_backend_vtable**>(desc.decoders->backends);
+        backends.insert(backends.begin(), more, more + desc.decoders->count);
+    }
     ma_resource_manager_config& to = engine.pResourceManager->config;
     const size_t size = backends.size() * sizeof(backends[0]);
     auto** const list = static_cast<ma_decoding_backend_vtable**>(ma_malloc(size, &to.allocationCallbacks)); // ma_resource_manager_uninit frees it
@@ -263,7 +267,7 @@ bool Mixer::Impl::openable(const std::string& path) {
 }
 
 void Mixer::Impl::decode(Clip& c) {
-    if (c.decoded) return;
+    if (c.decoded || takeLoad(c)) return;
     if (tooBig(c.file)) return;
     const bool opened = openable(c.file) && ma_sound_init_from_file(&engine, c.file.c_str(), MA_SOUND_FLAG_DECODE | MA_SOUND_FLAG_NO_SPATIALIZATION, nullptr,
                                                                     nullptr, &c.source) == MA_SUCCESS;
@@ -272,6 +276,10 @@ void Mixer::Impl::decode(Clip& c) {
         log(LogLevel::Warn, "cannot decode " + c.file);
         return;
     }
+    counted(c);
+}
+
+void Mixer::Impl::counted(Clip& c) {
     c.decoded = true;
     c.length = -1;
     ma_uint64 length = 0;
@@ -351,7 +359,7 @@ void Mixer::Impl::giveState(Voice* v, std::string_view name, std::string_view st
 void Mixer::Impl::freeUnused() {
     std::vector<bool> used(clips.size(), false);
     for (const EventInfo& e : events)
-        if (inMemory(e.def))
+        if (inMemory(e.def) || (!e.def.stream && isLoading(e.def.bank)))
             eachClip(e, [&](uint32_t c) { used[c] = true; });
     for (size_t i = 0; i < clips.size(); ++i) {
         Clip& c = *clips[i];
@@ -366,12 +374,14 @@ void Mixer::Impl::freeUnused() {
 
 void Mixer::Impl::loadBank(std::string_view name) {
     if (bankLoaded(name)) return;
+    const bool begun = std::erase_if(loading, [&](const BankLoad& b) { return b.name == name; }) > 0;
     loadedBanks.emplace_back(name);
     for (EventInfo& e : events) {
         if (e.old || e.def.bank != name) continue;
         e.warned = false;
-        if (!e.def.stream) eachClip(e, [&](uint32_t c) { decode(*clips[c]); });
+        if (!e.def.stream) eachClip(e, [&](uint32_t c) { decode(*clips[c]); }); // one that is loading is taken over
     }
+    if (begun) planLoads();
 }
 
 namespace {
@@ -436,6 +446,10 @@ void Mixer::Impl::setEvents(std::vector<EventDef> defs) {
         ++oldEvents;
     }
     findDialogues();
+    if (!loading.empty()) {
+        for (BankLoad& b : loading) b.failed.clear(); // the file may be there now
+        planLoads();
+    }
     freeUnused();
     followBuses();
     findWays();
@@ -517,8 +531,22 @@ bool Mixer::init(const Desc& desc) {
     m->vfs.read = m->desc.readFile ? &m->desc.readFile : nullptr;
     m->vfs.maxBytes = m->desc.maxFileBytes;
     config.pResourceManagerVFS = &m->vfs;
-    config.onProcess = [](void* gate, float*, ma_uint64) { static_cast<TapGate*>(gate)->between(); }; // after each round
-    config.pProcessUserData = &m->gate;
+    config.onProcess = [](void* impl, float* out, ma_uint64 frames) { // after each round
+        Impl& i = *static_cast<Impl*>(impl);
+        i.gate.between();
+        i.output.write(out, static_cast<uint32_t>(frames), ma_engine_get_channels(&i.engine));
+    };
+    config.pProcessUserData = m;
+    config.dataCallback = [](ma_device* device, void* out, const void*, ma_uint32 frames) { // as miniaudio's own, and measured
+        ma_engine* const engine = static_cast<ma_engine*>(device->pUserData);
+        Impl& i = *static_cast<Impl*>(engine->pProcessUserData);
+#ifdef __EMSCRIPTEN__
+        if (engine->pResourceManager && (engine->pResourceManager->config.flags & MA_RESOURCE_MANAGER_FLAG_NO_THREADING)) ma_resource_manager_process_next_job(engine->pResourceManager);
+#endif
+        i.cpu.begin();
+        ma_engine_read_pcm_frames(engine, out, frames, nullptr);
+        i.cpu.end(frames, ma_engine_get_sample_rate(engine));
+    };
     ma_result opened = ma_engine_init(&config, &m->engine);
     if (const ma_uint32 has = opened == MA_SUCCESS ? ma_engine_get_channels(&m->engine) : 2; has != 2 && has != 6 && has != 8) { // it took what the device has
         ma_engine_uninit(&m->engine);
@@ -547,6 +575,7 @@ bool Mixer::init(const Desc& desc) {
 
 void Mixer::shutdown() {
     if (!m->ready) return;
+    m->dropLoads();
     unlistenAll(); // may be called by one of them
     for (uint32_t i = 0; i < kVoiceSlots; ++i)
         if (m->voices[i].used) m->release(m->voices[i]);
@@ -729,7 +758,9 @@ void Mixer::loadBank(std::string_view bank) {
 }
 
 void Mixer::unloadBank(std::string_view bank) {
-    if (std::erase(m->loadedBanks, std::string(bank)) && m->ready) m->freeUnused();
+    const bool begun = std::erase_if(m->loading, [&](const BankLoad& b) { return b.name == bank; }) > 0;
+    if (begun) m->planLoads();
+    if ((std::erase(m->loadedBanks, std::string(bank)) > 0 || begun) && m->ready) m->freeUnused();
 }
 
 bool Mixer::bankLoaded(std::string_view bank) const { return m->bankLoaded(bank); }
@@ -934,6 +965,7 @@ void Mixer::update(double dt) {
     if (!m->streams.empty() && m->surround()) m->turnStreams();
     m->listenToBuses();
     if (m->auditioning) m->audition(dt);
+    if (!m->loading.empty() || !m->leaving.empty()) m->runLoads();
     m->updateLines();
     m->startPending();
     m->manageVoices(dt);
@@ -961,7 +993,9 @@ uint64_t Mixer::render(float* out, uint64_t frames) {
     if (!m->ready || !m->desc.noDevice) return 0;
     ma_uint64 read = 0;
     m->gate.between(); // what update() just started begins with the first frame
+    m->cpu.begin();
     if (ma_engine_read_pcm_frames(&m->engine, out, frames, &read) != MA_SUCCESS) return 0;
+    m->cpu.end(read, ma_engine_get_sample_rate(&m->engine));
     return read;
 }
 
@@ -978,6 +1012,7 @@ bool Mixer::peaks(const std::string& file, uint32_t bins, std::vector<float>& ou
     seconds = 0.0;
     if (bins == 0 || file.empty() || m->tooBig(file)) return false;
     ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 1, 0);
+    useDecoders(config, m->desc.decoders);
     ma_decoder decoder;
     std::vector<uint8_t> bytes;
     if (m->inWhole() && !m->readWhole(file, bytes)) return false;
@@ -1028,6 +1063,41 @@ void Mixer::voices(std::vector<VoiceInfo>& out) const {
                        v.hdr == 1.0f ? 0.0f : 20.0f * std::log10(std::max(v.hdr, 1e-6f)), v.head, m->rooms.name(v.room), v.occlusion, v.detour.on && v.detour.viaPortal, v.spread,
                        v.spatial ? placeOf(v) : Vec3{}});
     }
+}
+
+void Mixer::setProfiling(bool on) {
+    if (on == m->cpu.on.load(std::memory_order_relaxed)) return;
+    m->cpu.load = m->cpu.loadMax = m->cpu.voices = 0.0f; // of the last time
+    m->cpu.overruns = 0;
+    for (const auto& b : m->buses)
+        for (std::atomic<float>& us : b->fx.meters.us) us = 0.0f;
+    m->cpu.on.store(on, std::memory_order_relaxed);
+}
+
+CpuInfo Mixer::cpu() const {
+    CpuInfo out;
+    if (!m->ready || !m->cpu.on.load(std::memory_order_relaxed)) return out;
+    out.load = m->cpu.load;
+    out.loadMax = m->cpu.loadMax;
+    out.voicesUs = m->cpu.voices;
+    out.overruns = m->cpu.overruns;
+    for (const auto& b : m->buses) {
+        const auto us = [&](int part) { return b->fx.meters.us[part].load(std::memory_order_relaxed); };
+        out.buses.push_back({b->name, us(BusMeter::Filter), us(BusMeter::Eq), us(BusMeter::Compressor), us(BusMeter::Echo), us(BusMeter::Reverb), us(BusMeter::Limiter),
+                             us(BusMeter::Effects), us(BusMeter::kParts)});
+    }
+    return out;
+}
+
+void Mixer::globalParams(std::vector<std::pair<std::string, float>>& out) const {
+    out.clear();
+    for (const GivenParam& p : m->globals)
+        if (p.state.empty()) out.emplace_back(p.name, p.value);
+}
+
+void Mixer::heard(std::vector<float>& out) const {
+    out.clear();
+    if (m->ready) m->output.read(out);
 }
 
 const std::deque<CullInfo>& Mixer::culls() const { return m->culls; }

@@ -1,6 +1,6 @@
 #pragma once
 
-// The mixer's insides, shared by Mixer.cpp (public functions, clips, banks), MixerDialogue.cpp, MixerVoices.cpp, MixerParts.cpp, MixerBuses.cpp
+// The mixer's insides, shared by Mixer.cpp (public functions, clips, banks), BankLoads.cpp, MixerDialogue.cpp, MixerVoices.cpp, MixerParts.cpp, MixerBuses.cpp
 // MixerMusic.cpp, MixerSections.cpp, MixerNotices.cpp, MixerTools.cpp, MixerSends.cpp, MixerSnapshots.cpp, MixerSpace.cpp, Hdr.cpp and Timeline.cpp
 #include "mkaudio/Mixer.h"
 
@@ -10,6 +10,7 @@
 #include "MiniaudioConfig.h"
 #include "Notices.h"
 #include "MusicGraph.h"
+#include "OutputRing.h"
 #include "Program.h"
 #include "Random.h"
 #include "Rooms.h"
@@ -21,6 +22,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <memory>
 #include <tuple>
@@ -99,6 +101,32 @@ struct SpectrumTap {
     }
 };
 
+// Mixer::setProfiling. The audio thread measures and adds up, and stores what a second of blocks came to
+struct CpuMeter {
+    using Clock = std::chrono::steady_clock;
+    std::atomic<bool> on{false};
+    std::atomic<float> load{0.0f}, loadMax{0.0f}, voices{0.0f};
+    std::atomic<uint32_t> overruns{0};
+    // audio thread only
+    bool runs = false;
+    uint32_t block = 0, window = 0, first = 0; // counters. first: the window it was turned on in, whose values are shown before it is whole
+    uint32_t blocks = 0;                       // in this window, and the rest of them too
+    double busy = 0.0, lasts = 0.0, most = 0.0, buses = 0.0, allBuses = 0.0; // seconds
+    Clock::time_point from;
+    void begin();
+    void end(uint64_t frames, uint32_t rate);
+};
+// What one bus takes
+struct BusMeter {
+    enum Part : uint8_t { Filter, Eq, Compressor, Echo, Reverb, Limiter, Effects, kParts };
+    std::atomic<float> us[kParts + 1] = {}; // the last: its longest block
+    // audio thread only
+    double took[kParts] = {}, inBlock = 0.0, most = 0.0;
+    uint32_t block = 0, window = 0, blocks = 0;
+    void begin(const CpuMeter& m); // each time the bus is mixed, which may be more than once a block
+    void show();
+};
+
 // Node after each bus: equalizer → lowpass (snapshots) → compressor → echo → reverb → chain (BusDef::effects) → limiter (each on buses that have it) → peak meter,
 // loudness (master).
 // The main thread writes the atomics, the audio thread keeps the rest
@@ -126,6 +154,8 @@ struct FxNode {
     std::atomic<Chain*> chain{nullptr};      // Bus::chain. One that was taken away is kept until the audio thread is through with it (Impl::retired)
     std::atomic<SpectrumTap*> spectrum{nullptr}; // the mixer owns it until shutdown
     uint32_t rate = 48000;
+    CpuMeter* cpu = nullptr; // the mixer's
+    BusMeter meters;
     // audio thread only
     Equalizer equalizer;
     bool compressing = false, echoing = false;
@@ -279,6 +309,37 @@ struct Clip {
     uint64_t bytes = 0; // decoded
     int64_t length = -1; // frames at the engine's rate, -1: not asked yet (Impl::clipFrames)
     ma_sound source; // pre-decoded source (copied to play, only when decoded)
+};
+
+// A clip that Mixer::loadBankAsync loads (BankLoads.cpp). Decoded with the settings of the resource manager, so it is the same as from loadBank
+struct ClipLoad {
+    enum State : int { Waiting, Running, Done }; // Running: another thread has it, or the main thread took it to the end
+    uint32_t clip = 0; // Impl::clips
+    std::string file;
+    ma_decoder_config config{};
+    FileBytes bytes;
+    ReaderVfs vfs; // knows only `bytes`
+    ma_decoder decoder;
+    bool open = false;
+    bool sent = false; // a job for it was given to Desc::runJob
+    float* pcm = nullptr;
+    std::vector<float> pieces; // while its length isn't known
+    uint32_t channels = 0;
+    bool failed = false;
+    std::atomic<uint64_t> at{0}, frames{0}; // so far, of
+    std::atomic<int> state{Waiting};
+    std::atomic<bool> dropped{false}; // nobody wants it any more
+    ClipLoad() = default;
+    ClipLoad(const ClipLoad&) = delete;
+    ClipLoad& operator=(const ClipLoad&) = delete;
+    ~ClipLoad();
+    bool begin();
+    bool slice(); // the next 4096 frames. true: it is over
+    float part() const;
+};
+struct BankLoad {
+    std::string name;
+    std::vector<uint32_t> failed; // clips
 };
 
 constexpr const char* kAuditionEvent = "\x01" "audition"; // Mixer::playFile
@@ -596,6 +657,12 @@ struct Mixer::Impl {
     ReverbParams reverbFrom, reverbNow, reverbTarget;
     float reverbElapsed = 0.0f, reverbSeconds = 0.0f;
     std::vector<std::string> loadedBanks;
+    std::vector<BankLoad> loading; // by loadBankAsync
+    std::vector<std::shared_ptr<ClipLoad>> loads; // of all of them, in the order they begin
+    std::vector<std::shared_ptr<ClipLoad>> leaving; // dropped, but another thread is at one still
+    bool loadsMoved = false; // a bank may be complete
+    CpuMeter cpu;
+    OutputRing output;
     uint64_t clipBytes = 0;
     bool overBudget = false;
     std::vector<Line> lines; // waiting, in the order they were asked for
@@ -663,6 +730,7 @@ struct Mixer::Impl {
     int64_t clipFrames(uint32_t clip); // its length at the engine's rate, 0 = it can't be read
     // Sound effects are decoded into memory when definitions are received (no disk reads at playback)
     void decode(Clip& c);
+    void counted(Clip& c); // it has just been decoded
 
     // ---------------------------------------------------------------- Banks
     bool bankLoaded(std::string_view name) const { return name.empty() || std::find(loadedBanks.begin(), loadedBanks.end(), name) != loadedBanks.end(); }
@@ -670,6 +738,18 @@ struct Mixer::Impl {
     // Frees decoded clips no loaded event uses. Playing sounds hold their own reference to the data
     void freeUnused();
     void loadBank(std::string_view name);
+    // In the background (BankLoads.cpp)
+    bool isLoading(std::string_view name) const { return std::any_of(loading.begin(), loading.end(), [&](const BankLoad& b) { return b.name == name; }); }
+    void planLoads(); // makes the loads that are missing, and drops those no bank needs
+    void runLoads();  // each update
+    void finishBanks();
+    void readFor(ClipLoad& l) const;
+    void finishLoad(ClipLoad& l) const; // here and now
+    bool adopt(ClipLoad& l); // its samples become those of the clip
+    bool takeLoad(Clip& c);  // false: it isn't loading
+    void dropLoad(const std::shared_ptr<ClipLoad>& l);
+    void forgetLoad(uint32_t clip); // its file changed
+    void dropLoads(); // all, and waits for them
     void setEvents(std::vector<EventDef> defs);
     void give(Voice* v, std::string_view name, float value); // v null: for all sounds
     void giveState(Voice* v, std::string_view name, std::string_view state);

@@ -9,6 +9,7 @@
 #include "MiniaudioConfig.h"
 #include "MusicGraph.h"
 #include "Program.h"
+#include "Vorbis.h"
 
 #include <algorithm>
 #include <cmath>
@@ -39,9 +40,10 @@ struct Holder {
 
 } // namespace
 
-bool readClipInfo(const std::string& file, ClipInfo& out) {
+bool readClipInfo(const std::string& file, ClipInfo& out, const Decoders* decoders) {
     out = {};
     ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, 0);
+    useDecoders(config, decoders);
     ma_decoder decoder;
     if (file.empty() || ma_decoder_init_file(file.c_str(), &config, &decoder) != MA_SUCCESS) return false;
     ma_uint64 frames = 0;
@@ -123,6 +125,9 @@ const char* issueText(Issue issue) {
     case Issue::NeverSaid: return "this line is never said: %s";
     case Issue::CueOrder: return "later subtitles are out of order, or past the end of the clip: %s";
     case Issue::MissingText: return "no text for a subtitle in a language: %s";
+    case Issue::UnknownPlayed: return "something plays a name nobody defined: %s";
+    case Issue::NeverPlayed: return "nothing plays this event: %s";
+    case Issue::CompressClash: return "events want different compression for one clip: %s";
     case Issue::Memory: return "clips in memory are over the budget: %s";
     }
     return "%s";
@@ -136,7 +141,7 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
     std::map<std::string, ClipInfo> infos; // by file, read once; seconds 0 = unreadable
     const auto info = [&](const std::string& path) -> const ClipInfo& {
         const auto [it, fresh] = infos.try_emplace(path);
-        if (fresh && !readClipInfo(path, it->second)) it->second.seconds = 0.0;
+        if (fresh && !readClipInfo(path, it->second, options.decoders)) it->second.seconds = 0.0;
         return it->second;
     };
     std::map<std::string, std::string> parents;
@@ -149,7 +154,7 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
         if (list.empty()) add(Issue::NoClips, true, kind, name);
         for (const ClipRef& c : list) {
             if (c.file.empty()) add(Issue::MissingClip, true, kind, name, c.name.empty() ? "-" : c.name);
-            else if (info(c.file).seconds <= 0.0) add(Issue::UnreadableClip, true, kind, name, c.name);
+            else if (info(c.file).seconds <= 0.0 || (std::string_view(kind) == "music" && c.name.ends_with(".opus"))) add(Issue::UnreadableClip, true, kind, name, c.name);
         }
     };
 
@@ -500,6 +505,29 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
         out.push_back({Issue::NameClash, false, kind, name, all});
     }
     checkDialogue(file, options, endOf, [&](Issue issue, const char* kind, const std::string& name, const std::string& detail) { add(issue, false, kind, name, detail); });
+    if (options.code) {
+        const PlayedCheck played = checkPlayed(file, options.played);
+        for (const PlayedName* n : played.unknown) {
+            const char* const kind = n->kind == PlayedKind::Music ? "music" : n->kind == PlayedKind::Snapshot ? "snapshot" : "event";
+            add(Issue::UnknownPlayed, false, kind, "", n->name + " (" + n->file + ':' + std::to_string(n->line) + ')');
+        }
+        for (const std::string& name : played.never) add(Issue::NeverPlayed, false, "event", name, name);
+    }
+    struct Wish {
+        std::string event, compress;
+        bool told = false;
+    };
+    std::map<std::string, Wish> wishes; // by file
+    for (const EventDef& e : file.events) {
+        if (e.compress.empty()) continue;
+        forEachClip(e, [&](const ClipRef& c) {
+            if (c.file.empty()) return;
+            Wish& w = wishes.try_emplace(c.file, Wish{e.name, e.compress}).first->second;
+            if (w.compress == e.compress || w.told) return;
+            w.told = true;
+            add(Issue::CompressClash, false, "event", e.name, c.name + " (" + w.event + ": " + w.compress + ", " + e.name + ": " + e.compress + ')');
+        });
+    }
     if (options.maxClipBytes > 0 && bytes > options.maxClipBytes)
         add(Issue::Memory, true, "", "", text("%.1f MB of %.1f MB", static_cast<double>(bytes) / 1048576.0, static_cast<double>(options.maxClipBytes) / 1048576.0));
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mkaudio/Decoders.h"
 #include "mkaudio/EventParts.h"
 #include "mkaudio/Loudness.h"
 
@@ -12,6 +13,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 // mkaudio: sound event runtime (MkAudio, https://github.com/MealKit-Engine/MkAudio, MIT).
@@ -108,6 +110,8 @@ struct EventDef {
     std::vector<ConditionDef> conditions; // all of them
     std::vector<Cue> cues; // subtitles after `subtitle`
     bool mouth = false;    // measured for Mixer::mouth
+    // How a game packs its clips: "none", "vorbis 1".."vorbis 10", "opus 16".."opus 256" (kbit/s), empty = as the project says. The mixer doesn't read it
+    std::string compress;
     // For the tool's list. The mixer doesn't read them, and a preset doesn't hand them on
     std::string folder;            // "weapons/guns"
     std::vector<std::string> tags; // words to filter by
@@ -358,6 +362,26 @@ struct Desc {
     // The language a voice file is spoken in, for the later subtitles that fit it (Cue). Asked once when such a sound starts; the sound keeps the answer.
     // Empty, or without this: the one of setLanguage
     std::function<std::string(const std::string& file)> languageOf;
+    const Decoders* decoders = nullptr; // more kinds of files, for clips of events (Opus.h)
+    // For loadBankAsync. runJob runs a job on another thread, at most two at a time are asked for. shutdown() waits for one that runs, and one that hasn't
+    // begun then does nothing. Without it update() decodes a little each time, for loadBudgetMs, at least 4096 frames
+    std::function<void(std::function<void()>)> runJob;
+    bool readFileThreadSafe = false; // readFile may be called by such a job. Else update() reads the files, one each time
+    float loadBudgetMs = 2.0f;
+};
+
+// What mixing costs (Mixer::setProfiling): averages over the last second, in microseconds a block. A block is what the device asks for at once
+struct BusCpu {
+    std::string name;
+    float filterUs = 0.0f, eqUs = 0.0f, compressorUs = 0.0f, echoUs = 0.0f, reverbUs = 0.0f, limiterUs = 0.0f;
+    float effectsUs = 0.0f; // BusDef::effects
+    float maxUs = 0.0f;     // the longest block, all of the bus
+};
+struct CpuInfo {
+    float load = 0.0f, loadMax = 0.0f; // of the time a block lasts: 1 = all of it
+    uint32_t overruns = 0; // blocks that took longer than they last, since it was turned on
+    float voicesUs = 0.0f; // all but the buses: decoding, pitch, place, and the effects of single sounds
+    std::vector<BusCpu> buses;
 };
 
 struct VoiceInfo {
@@ -547,6 +571,10 @@ public:
     // when no loaded event uses them. Sounds that play go on. An event of a bank that isn't loaded still plays, read from disk with a warning
     void loadBank(std::string_view bank);
     void unloadBank(std::string_view bank);
+    // Without waiting: update() takes the clips over as they are ready, and bankLoaded is true then, also when some can't be read (a warning each).
+    // Its events play meanwhile, from the disk and without a warning. loadBank finishes it on the spot, unloadBank gives it up
+    void loadBankAsync(std::string_view bank);
+    float bankProgress(std::string_view bank) const; // 0..1, 1 = loaded
     bool bankLoaded(std::string_view bank) const;
     void banks(std::vector<BankInfo>& out) const;
 
@@ -616,6 +644,13 @@ public:
     void setSpectrum(std::string_view bus);
     // dBFS of `bands` bands, evenly spaced in octaves from 20 Hz to 20 kHz: the loudest tone in each. false until enough was heard
     bool spectrum(uint32_t bands, std::vector<float>& db) const;
+    // What the audio thread spends its time on. It costs a little itself; off (as at first) nothing
+    void setProfiling(bool on);
+    CpuInfo cpu() const; // empty while it is off
+    void globalParams(std::vector<std::pair<std::string, float>>& out) const; // as setGlobalParam set them, without those set to a state by name
+    // What went out since the last call, mono at sampleRate(). For recordings (Session.h): the first call turns it on and gives nothing, a second or more
+    // without one turns it off
+    void heard(std::vector<float>& out) const;
     void setAudition(const Audition& audition); // empty = everything sounds, as after init() and shutdown()
     void setBusVolume(std::string_view bus, float volume);
     float busVolume(std::string_view bus) const;

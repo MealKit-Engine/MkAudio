@@ -920,6 +920,36 @@ void testDialogueLines() {
     CHECK(voicePath("voices/a.wav", "") == "voices/a.wav" && voicePath("sounds/voices/a.wav", "en") == "sounds/voices/a.wav" && voicePath("voices.wav", "en") == "voices.wav");
 }
 
+void testCompress() {
+    const EventFile f = clean("@format audio-events 3\n\npreset p\ncompress opus 32\n\nevent a\nbase p\n\nevent b\nbase p\ncompress auto\n\nevent c\ncompress none\n\nevent d\ncompress vorbis  10\n");
+    CHECK(f.events[0].compress == "opus 32" && f.events[1].compress.empty() && f.events[2].compress == "none" && f.events[3].compress == "vorbis 10");
+    const std::string text = writeEvents(f);
+    CHECK(blockOf(text, "event a") == "event a\nbase p\n" && blockOf(text, "event b") == "event b\nbase p\ncompress auto\n" && blockOf(text, "event d") == "event d\ncompress vorbis 10\n" && writeEvents(clean(text)) == text);
+    CHECK(eventsFormatOf(clean("event a\ncompress none\n")) == 3 && eventsFormatOf(clean("event a\ncompress auto\n")) == 2);
+    for (const char* bad : {"opus", "opus 8", "opus 300", "vorbis 0", "vorbis 11", "vorbis x", "none 3", "mp3 128", "vorbis 5 5"}) {
+        std::vector<ParseMessage> messages;
+        const EventFile b = parsed("event a\ncompress none\ncompress " + std::string(bad) + "\n", &messages);
+        CHECK(messages.size() == 1 && messages[0].error && b.events[0].compress == "none");
+    }
+
+    // Two wishes for one clip, and names in the code
+    EventFile clash = clean("event a\nclips x.wav\ncompress opus 32\n\nevent b\nclips x.wav\ncompress none\n\nevent c\nclips x.wav\n\nevent d\nclips y.wav\ncompress none\n\nmusic song\nstems loop.opus\n");
+    resolveClips(clash, [](const std::string& name) { return name; });
+    CheckOptions options;
+    options.played = {{"d", PlayedKind::Event, 3, false, true, false, "src/A.cpp"}, {"push", PlayedKind::Event, 41, false, true, false, "src/Push.cpp"}, {"a", PlayedKind::Event, 5, false, false, false, "x.scene"},
+                      {"lost", PlayedKind::Music, 7, false, true, false, "src/A.cpp"}};
+    const auto found = [&](Issue issue) {
+        std::string out;
+        for (const Problem& p : checkEvents(clash, options))
+            if (p.issue == issue) out += p.kind + "/" + p.name + "/" + p.detail + (p.error ? "! " : " ");
+        return out;
+    };
+    CHECK(found(Issue::CompressClash) == "event/b/x.wav (a: opus 32, b: none) " && found(Issue::UnknownPlayed).empty() && found(Issue::NeverPlayed).empty());
+    CHECK(contains(found(Issue::UnreadableClip), "music/song/loop.opus! "));
+    options.code = true;
+    CHECK(found(Issue::UnknownPlayed) == "event//push (src/Push.cpp:41) music//lost (src/A.cpp:7) " && found(Issue::NeverPlayed) == "event/b/b event/c/c ");
+}
+
 void testMusicLines() {
     const std::string head = "@format audio-events 3\n\n";
     const EventFile f = clean(head + kBattle + "\nmusic night\ntracks battle battle\norder shuffle\ngap 0.5\nrepeats 3\n");
@@ -1012,6 +1042,7 @@ void formatTests() {
     testMusicMarkers();
     testSpaceLines();
     testDialogueLines();
+    testCompress();
     testMusicLines();
     testMusicChecks();
     testDamagedFiles();

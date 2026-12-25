@@ -372,7 +372,7 @@ void Mixer::Impl::start(Voice& v, bool sounds) {
     if (wait > 0.0f) v.startAt = std::max<uint64_t>(v.startAt, engineFrame()) + frames(wait);
     e.lastPlay = time;
     ++stats.playsThisFrame;
-    if (!bankLoaded(d.bank) && !d.stream && !e.warned) {
+    if (!bankLoaded(d.bank) && !d.stream && !e.warned && !isLoading(d.bank)) {
         e.warned = true;
         log(LogLevel::Warn, "event " + d.name + " plays from disk: bank " + d.bank + " isn't loaded");
     }

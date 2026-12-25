@@ -19,7 +19,7 @@ namespace mkaudio {
 namespace {
 
 // One event key: file name and EventDef field. Exact: a number of format 3, written so that it reads back the same
-enum class Kind : uint8_t { Float, Exact, Bool, UInt, String, Clips, ContainerKind, StealKind, Weights, FalloffKind, Words, Color };
+enum class Kind : uint8_t { Float, Exact, Bool, UInt, String, Clips, ContainerKind, StealKind, Weights, FalloffKind, Words, Color, Compress };
 struct Key {
     const char* name;
     Kind kind;
@@ -89,6 +89,7 @@ const Key kKeys[] = {
     {"dialogue", Kind::String, nullptr, nullptr, nullptr, &EventDef::dialogue},
     {"speaker", Kind::String, nullptr, nullptr, nullptr, &EventDef::speaker},
     {"mouth", Kind::Bool, nullptr, &EventDef::mouth},
+    {"compress", Kind::Compress, nullptr, nullptr, nullptr, &EventDef::compress},
     {"folder", Kind::String, nullptr, nullptr, nullptr, &EventDef::folder, true},
     {"tag", Kind::Words, nullptr, nullptr, nullptr, nullptr, true},
     {"color", Kind::Color, nullptr, nullptr, nullptr, nullptr, true},
@@ -109,6 +110,20 @@ const Key* findKey(std::string_view name) {
 bool parseColor(const std::string& text, uint32_t& out) { // RRGGBB
     if (text.size() != 6 || text.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) return false;
     out = static_cast<uint32_t>(std::strtoul(text.c_str(), nullptr, 16));
+    return true;
+}
+
+bool parseCompress(const std::string& value, std::string& out) {
+    const std::vector<std::string> words = splitWords(value);
+    if (words.size() == 1 && (words[0] == "auto" || words[0] == "none")) {
+        out = words[0] == "auto" ? std::string() : words[0];
+        return true;
+    }
+    uint32_t amount = 0;
+    if (words.size() != 2 || !parseUInt(words[1], amount)) return false;
+    const bool vorbis = words[0] == "vorbis";
+    if ((!vorbis && words[0] != "opus") || amount < (vorbis ? 1u : 16u) || amount > (vorbis ? 10u : 256u)) return false;
+    out = words[0] + ' ' + std::to_string(amount);
     return true;
 }
 
@@ -136,6 +151,7 @@ bool setKey(EventDef& e, const Key& k, const std::string& value) {
         else return false;
         return true;
     case Kind::Words: e.tags = splitWords(value); return true;
+    case Kind::Compress: return parseCompress(value, e.compress);
     case Kind::Color: e.hasColor = parseColor(value, e.color); return e.hasColor;
     }
     return false;
@@ -147,7 +163,8 @@ bool sameKey(const EventDef& a, const EventDef& b, const Key& k) {
     case Kind::Exact: return a.*k.f == b.*k.f;
     case Kind::Bool: return a.*k.b == b.*k.b;
     case Kind::UInt: return a.*k.u == b.*k.u;
-    case Kind::String: return a.*k.s == b.*k.s;
+    case Kind::String:
+    case Kind::Compress: return a.*k.s == b.*k.s;
     case Kind::Clips: return std::equal(a.clips.begin(), a.clips.end(), b.clips.begin(), b.clips.end(), [](const ClipRef& x, const ClipRef& y) { return x.name == y.name; });
     case Kind::ContainerKind: return a.container == b.container;
     case Kind::StealKind: return a.steal == b.steal;
@@ -165,7 +182,8 @@ void copyKey(const EventDef& from, EventDef& to, const Key& k) {
     case Kind::Exact: to.*k.f = from.*k.f; break;
     case Kind::Bool: to.*k.b = from.*k.b; break;
     case Kind::UInt: to.*k.u = from.*k.u; break;
-    case Kind::String: to.*k.s = from.*k.s; break;
+    case Kind::String:
+    case Kind::Compress: to.*k.s = from.*k.s; break;
     case Kind::Clips: to.clips = from.clips; break;
     case Kind::ContainerKind: to.container = from.container; break;
     case Kind::StealKind: to.steal = from.steal; break;
@@ -187,6 +205,7 @@ std::string keyText(const EventDef& e, const Key& k, bool exact = false) {
     case Kind::Bool: return e.*k.b ? "true" : "false";
     case Kind::UInt: return std::to_string(e.*k.u);
     case Kind::String: return e.*k.s;
+    case Kind::Compress: return (e.*k.s).empty() ? "auto" : e.*k.s;
     case Kind::Clips: return clipNames(e.clips);
     case Kind::ContainerKind: return containerName(e.container);
     case Kind::StealKind: return stealName(e.steal);

@@ -2,7 +2,8 @@
 
 // Mistakes in an event file that the game plays around in silence: missing clips, buses nobody defined, settings that do nothing.
 // The MkAudio tool's Problems panel and MkAudio --check use it. Reads the clip files, so it takes a moment on a big project.
-#include "mkaudio/Events.h"
+#include "mkaudio/Decoders.h"
+#include "mkaudio/PlayedNames.h"
 
 #include <cstdint>
 #include <map>
@@ -16,7 +17,7 @@ struct ClipInfo {
     uint32_t sampleRate = 0, channels = 0;
     uint64_t bytes = 0; // decoded, as the mixer keeps it (float at 48 kHz)
 };
-bool readClipInfo(const std::string& file, ClipInfo& out); // false if it can't be decoded
+bool readClipInfo(const std::string& file, ClipInfo& out, const Decoders* decoders = nullptr); // false if it can't be decoded
 
 enum class Issue : uint8_t {
     NoClips,         // the event or track has nothing to play
@@ -84,6 +85,9 @@ enum class Issue : uint8_t {
     NeverSaid,       // the conditions of a line contradict each other, or another line with more of them always fits too
     CueOrder,        // later subtitles that don't come one after another, or that the clip never gets to
     MissingText,     // a subtitle that a language has no text for
+    UnknownPlayed,   // the code plays a name that nobody defined: "push (src/Push.cpp:41)"
+    NeverPlayed,     // no code, scene or line of this file names the event
+    CompressClash,   // two events want one clip compressed in different ways: none counts before the best vorbis before opus
     Memory,          // all clips together are over the budget (stays the last one)
 };
 inline constexpr uint32_t kMaxNesting = 8; // groups and tracks inside each other
@@ -110,6 +114,10 @@ struct CheckOptions {
     std::vector<std::string> voiceFiles;   // "voices/en/guard/hurt.wav"
     std::vector<std::string> placeholders; // those of voiceFiles that aren't a real recording
     std::map<std::string, std::vector<std::string>> texts; // by language: the keys that have a text
+    // The names of sounds in the code, scenes and tables of the project (playedNames). Without `code` nothing is said about them
+    bool code = false;
+    std::vector<PlayedName> played;
+    const Decoders* decoders = nullptr; // as Desc::decoders
 };
 // The clips must be resolved (resolveClips). Problems are in file order
 std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& options = {});

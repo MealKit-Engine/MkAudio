@@ -101,6 +101,7 @@
 //   dialogue greet
 //   speaker guard
 //   mouth true                    how loud it is moves lips (Mixer::mouth)
+// Packing a game: "compress auto|none|vorbis 1..10|opus 16..256" (kbit/s) of the clips of an event, before what the project says. The mixer doesn't read it
 //   if health < 0.3 and situation = combat      PARAMETER =|!=|<|<=|>|>= VALUE, a number or a state. More of these lines: all of them
 //   cue 2.4 line.guard.hurt.2     from this second on another subtitle, "-" for none; "cue 2.9 line.guard.hurt.2 en" is only for that language
 // The lines "if" and "cue" are parts ("none if", "none cue"). One with a word that isn't known is left out whole.

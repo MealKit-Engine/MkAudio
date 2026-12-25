@@ -3,7 +3,7 @@
 // A C++ header with a constant for every name in an event file, so that a mistyped name doesn't compile: play(sounds::event::ui_click).
 // The names themselves keep working. It includes only the standard library and the event file, so a build tool can write the header without miniaudio:
 // Names.cpp needs Events.cpp, EventItems.cpp and EffectDefs.cpp
-#include "mkaudio/Events.h"
+#include "mkaudio/PlayedNames.h"
 
 #include <string>
 #include <string_view>

@@ -1176,6 +1176,12 @@ void spatialTests();   // SpatialTests.cpp
 void dialogueTests();  // DialogueTests.cpp
 void csvTests();       // CsvTests.cpp
 void roomsTests();     // RoomsTests.cpp
+void bankTests();      // BankTests.cpp
+void sessionTests();   // SessionTests.cpp
+void playedNamesTests(); // PlayedNamesTests.cpp
+#ifdef MKAUDIO_TESTS_OPUS
+void opusTests(); // OpusTests.cpp
+#endif
 #ifdef MKAUDIO_TESTS_STEAM
 void steamTests(); // SteamTests.cpp
 #endif
@@ -1214,6 +1220,12 @@ int main(int argc, char** argv) {
     dialogueTests();
     csvTests();
     roomsTests();
+    bankTests();
+    sessionTests();
+    playedNamesTests();
+#ifdef MKAUDIO_TESTS_OPUS
+    opusTests();
+#endif
 #ifdef MKAUDIO_TESTS_STEAM
     steamTests();
 #endif

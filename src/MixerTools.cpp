@@ -48,8 +48,9 @@ bool cutOff(const std::vector<uint8_t>& bytes) {
 }
 
 // Reads and decodes all of a file by itself. length: its frames at `rate`. false: it isn't a sound, or a part of it is still missing
-bool decodes(const std::vector<uint8_t>& bytes, uint32_t rate, uint64_t& length) {
-    const ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, 0);
+bool decodes(const std::vector<uint8_t>& bytes, uint32_t rate, uint64_t& length, const Decoders* decoders) {
+    ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, 0);
+    useDecoders(config, decoders);
     ma_decoder decoder;
     if (bytes.empty() || cutOff(bytes) || ma_decoder_init_memory(bytes.data(), bytes.size(), &config, &decoder) != MA_SUCCESS) return false;
     ma_uint64 said = 0, frames = 0;
@@ -293,7 +294,7 @@ bool Mixer::Impl::reload(const std::string& file) {
     std::vector<uint8_t> bytes;
     if ((!desc.readFile && !diskStamp(file, stamp)) || !readWhole(file, bytes)) return false;
     uint64_t length = 0;
-    if (!decodes(bytes, ma_engine_get_sample_rate(&engine), length) || length == 0) return false;
+    if (!decodes(bytes, ma_engine_get_sample_rate(&engine), length, desc.decoders) || length == 0) return false;
     const FileBytes held = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
     vfs.kept = {file, held};
     const bool good = opens(file);
@@ -309,6 +310,7 @@ bool Mixer::Impl::reload(const std::string& file) {
     if (const auto known = clipOf.find(file); known != clipOf.end()) {
         const uint32_t clip = known->second;
         Clip& c = *clips[clip];
+        forgetLoad(clip);
         const auto uses = [&](const EventInfo& e) {
             bool found = false;
             eachClip(e, [&](uint32_t other) { found = found || other == clip; });
@@ -332,6 +334,7 @@ bool Mixer::Impl::reload(const std::string& file) {
             e.length = -1.0;
         }
         if (memory) decode(c);
+        if (!loading.empty()) planLoads();
         for (uint32_t i = 0; i < kVoiceSlots; ++i) { // their times may be others now
             Voice& v = voices[i];
             if (!v.used || v.pending || !v.live || !v.live->timeline || !uses(events[v.event])) continue;

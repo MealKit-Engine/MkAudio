@@ -12,6 +12,62 @@ void publishLoudness(FxNode& fx, const LoudnessInfo& i) {
     for (int k = 0; k < 6; ++k) fx.loudness[k].store(values[k], std::memory_order_relaxed);
 }
 
+void CpuMeter::begin() {
+    const bool now = on.load(std::memory_order_relaxed);
+    if (now && !runs) {
+        first = ++window;
+        blocks = 0;
+        busy = lasts = most = allBuses = 0.0;
+    }
+    runs = now;
+    if (!runs) return;
+    ++block;
+    buses = 0.0;
+    from = Clock::now();
+}
+
+void CpuMeter::end(uint64_t frames, uint32_t rate) {
+    if (!runs || frames == 0) return;
+    const double took = std::chrono::duration<double>(Clock::now() - from).count(), length = static_cast<double>(frames) / rate;
+    ++blocks;
+    busy += took;
+    lasts += length;
+    allBuses += buses;
+    most = std::max(most, took / length);
+    if (took > length) overruns.fetch_add(1, std::memory_order_relaxed);
+    const bool whole = lasts >= 1.0;
+    if (!whole && window != first) return;
+    load.store(static_cast<float>(busy / lasts), std::memory_order_relaxed);
+    loadMax.store(static_cast<float>(most), std::memory_order_relaxed);
+    voices.store(static_cast<float>(std::max(busy - allBuses, 0.0) / blocks * 1e6), std::memory_order_relaxed);
+    if (!whole) return;
+    ++window;
+    blocks = 0;
+    busy = lasts = most = allBuses = 0.0;
+}
+
+void BusMeter::begin(const CpuMeter& m) {
+    if (m.block == block) return;
+    block = m.block;
+    most = std::max(most, inBlock);
+    inBlock = 0.0;
+    if (m.window != window) {
+        if (m.window != m.first && blocks > 0) show();
+        window = m.window;
+        blocks = 0;
+        most = 0.0;
+        std::fill(std::begin(took), std::end(took), 0.0);
+    } else if (m.window == m.first && blocks > 0) {
+        show();
+    }
+    ++blocks;
+}
+
+void BusMeter::show() {
+    for (int i = 0; i < kParts; ++i) us[i].store(static_cast<float>(took[i] / blocks * 1e6), std::memory_order_relaxed);
+    us[kParts].store(static_cast<float>(most * 1e6), std::memory_order_relaxed);
+}
+
 namespace {
 
 void fxProcess(ma_node* node, const float** framesIn, ma_uint32* frameCountIn, float** framesOut, ma_uint32* frameCountOut) {
@@ -20,12 +76,24 @@ void fxProcess(ma_node* node, const float** framesIn, ma_uint32* frameCountIn, f
     const bool input = framesIn && framesIn[0];
     const ma_uint32 frames = input ? std::min(*frameCountIn, *frameCountOut) : *frameCountOut;
     float* out = framesOut[0];
+    CpuMeter* const cpu = fx->cpu && fx->cpu->runs ? fx->cpu : nullptr;
+    const CpuMeter::Clock::time_point begun = cpu ? CpuMeter::Clock::now() : CpuMeter::Clock::time_point();
+    CpuMeter::Clock::time_point last = begun;
+    if (cpu) fx->meters.begin(*cpu);
+    const auto lap = [&](BusMeter::Part part, bool used) { // up to here it was this
+        if (!cpu) return;
+        const CpuMeter::Clock::time_point at = CpuMeter::Clock::now();
+        if (used) fx->meters.took[part] += std::chrono::duration<double>(at - last).count();
+        last = at;
+    };
     if (input) std::copy(framesIn[0], framesIn[0] + frames * channels, out);
     else std::fill(out, out + frames * channels, 0.0f); // nothing connected (a reverb tail still rings)
 
     float eq[Equalizer::kValues];
     for (int i = 0; i < Equalizer::kValues; ++i) eq[i] = fx->eq[i].load(std::memory_order_relaxed);
+    lap(BusMeter::Eq, false);
     fx->equalizer.process(out, frames, channels, eq, fx->rate);
+    lap(BusMeter::Eq, eq[0] > 0.0f || eq[1] != 0.0f || eq[3] != 0.0f || eq[5] != 0.0f);
 
     // Lowpass (2-pole Butterworth, RBJ cookbook)
     const float cutoff = fx->cutoff.load(std::memory_order_relaxed);
@@ -52,6 +120,7 @@ void fxProcess(ma_node* node, const float** framesIn, ma_uint32* frameCountIn, f
                 fx->z[c][1] = fx->b2 * x - fx->a2 * y;
                 x = y;
             }
+    lap(BusMeter::Filter, lowpass);
 
     const bool compress = fx->compressorOn.load(std::memory_order_acquire);
     if (compress) {
@@ -66,6 +135,7 @@ void fxProcess(ma_node* node, const float** framesIn, ma_uint32* frameCountIn, f
         fx->compressorGain.store(1.0f, std::memory_order_relaxed);
     }
     fx->compressing = compress;
+    lap(BusMeter::Compressor, compress);
 
     const bool echo = fx->echoOn.load(std::memory_order_acquire);
     if (echo) {
@@ -74,11 +144,13 @@ void fxProcess(ma_node* node, const float** framesIn, ma_uint32* frameCountIn, f
                             fx->echo[2].load(std::memory_order_relaxed), fx->rate);
     }
     fx->echoing = echo;
+    lap(BusMeter::Echo, echo);
 
     // Reverb (dry passes as is, wet is added; wet eases across the chunk)
     const bool on = fx->reverbOn.load(std::memory_order_acquire);
     const float targetWet = on ? fx->wet.load(std::memory_order_relaxed) : 0.0f;
-    if (on && fx->verb.allocated && frames > 0 && (targetWet > 0.0f || fx->currentWet > 0.0f)) {
+    const bool ringing = on && fx->verb.allocated && frames > 0 && (targetWet > 0.0f || fx->currentWet > 0.0f);
+    if (ringing) {
         const float feedback = fx->room.load(std::memory_order_relaxed) * 0.28f + 0.7f;
         const float damp = fx->damp.load(std::memory_order_relaxed) * 0.4f;
         const float width = fx->width.load(std::memory_order_relaxed);
@@ -98,7 +170,11 @@ void fxProcess(ma_node* node, const float** framesIn, ma_uint32* frameCountIn, f
         if (targetWet == 0.0f) fx->verb.clear(); // finished fading out: an old tail doesn't come back next time
     }
 
-    if (Chain* const chain = fx->chain.load(); chain) chain->process(out, frames);
+    lap(BusMeter::Reverb, ringing);
+
+    Chain* const chain = fx->chain.load();
+    if (chain) chain->process(out, frames);
+    lap(BusMeter::Effects, chain != nullptr);
 
     if (const float sub = fx->sub.load(std::memory_order_relaxed); channels > kLfe && sub > 0.0f) { // the LFE of the buses in it went through all of the above
         if (!fx->subbing)
@@ -116,6 +192,7 @@ void fxProcess(ma_node* node, const float** framesIn, ma_uint32* frameCountIn, f
     } else {
         fx->subbing = false;
     }
+    lap(BusMeter::Filter, fx->subbing);
 
     const bool limit = fx->limiterOn.load(std::memory_order_acquire);
     if (limit) {
@@ -127,6 +204,7 @@ void fxProcess(ma_node* node, const float** framesIn, ma_uint32* frameCountIn, f
         fx->limiterGain.store(1.0f, std::memory_order_relaxed);
     }
     fx->limiting = limit;
+    lap(BusMeter::Limiter, limit);
 
     if (fx->loudnessOn.load(std::memory_order_acquire)) {
         const bool reset = fx->loudnessReset.exchange(false, std::memory_order_acq_rel);
@@ -146,6 +224,10 @@ void fxProcess(ma_node* node, const float** framesIn, ma_uint32* frameCountIn, f
     fx->peak.store(std::max(level, fx->peak.load(std::memory_order_relaxed) * 0.97f), std::memory_order_relaxed); // decays slowly
     if (input) *frameCountIn = frames;
     *frameCountOut = frames;
+    if (!cpu) return;
+    const double took = std::chrono::duration<double>(CpuMeter::Clock::now() - begun).count();
+    fx->meters.inBlock += took;
+    cpu->buses += took;
 }
 
 } // namespace
@@ -169,6 +251,7 @@ uint32_t Mixer::Impl::bus(std::string_view name) {
     config.pInputChannels = &channels;
     config.pOutputChannels = &channels;
     b->fx.rate = ma_engine_get_sample_rate(&engine);
+    b->fx.cpu = &cpu;
     if (ma_node_init(ma_engine_get_node_graph(&engine), &config, nullptr, &b->fx.base) == MA_SUCCESS) {
         ma_node* next = parent ? static_cast<ma_node*>(parent) : ma_engine_get_endpoint(&engine);
         ma_node_detach_output_bus(&b->group, 0);
