@@ -310,6 +310,7 @@ void App::drawSpacePreview(const EventDef& e, bool playing) {
     if (checkbox(tr("Headphones"), &m_headphones)) m_headphones = m_mixer.setHeadphones(m_headphones) && m_headphones;
     ImGui::EndDisabled();
     ImGui::SetItemTooltip("%s", m_canHeadphones ? tr("Directions as ears hear them (HRTF), also behind and above. The game has its own switch for the player.")
+                              : m_ears          ? tr("Only with two speakers, and when the measured ears can be read. Panning plays instead.")
                                                 : tr("Needs a build with Steam Audio and hrtf/cipic_124.sofa in the assets of the project or beside MkAudio. Panning plays instead."));
 }
 

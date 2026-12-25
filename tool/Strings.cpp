@@ -1107,7 +1107,8 @@ constexpr mkkit::Translation kKorean[] = {
     {"a clip name can't have spaces or \"..\", left as it was: %s", "클립 이름에 공백이나 \"..\"은 쓸 수 없어서 그대로 두었어요: %s"},
     {"the event plays more than one clip, they stay: %s", "클립이 여러 개인 이벤트라 클립은 그대로 두었어요: %s"},
     {"a column nobody knows, left out: %s", "모르는 열이라 뺐어요: %s"},
-    {"the file isn't UTF-8: save it as \"CSV UTF-8\"", "파일이 UTF-8이 아니에요. \"CSV UTF-8\"로 저장하세요"},
+    {"line %s: a quote isn't closed", "%s번째 줄: 따옴표가 닫히지 않았어요"},
+    {"the table isn't UTF-8, save it as \"CSV UTF-8\"", "표가 UTF-8이 아니에요. \"CSV UTF-8\"로 저장하세요"},
     {"the table is empty", "표가 비어 있어요"},
     {"the table has no column \"id\"", "표에 \"id\" 열이 없어요"},
     {"(texts only)", "(글만 있음)"},
@@ -1372,6 +1373,7 @@ constexpr mkkit::Translation kKorean[] = {
     {"It is still being made.", "아직 녹화 중이에요."},
     {"It is gone when you go on without saving.", "저장하지 않고 계속하면 사라져요."},
     {"Don't save", "저장 안 함"},
+    {"Only with two speakers, and when the measured ears can be read. Panning plays instead.", "스피커가 둘이고 귀 측정 파일을 읽을 수 있을 때만 돼요. 지금은 좌우 패닝으로 들려요."},
 };
 
 } // namespace

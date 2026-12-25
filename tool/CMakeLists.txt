@@ -32,6 +32,16 @@ target_link_libraries(MkAudio PRIVATE mkaudio mkaudio_imgui mkkit_sdl_app mkcont
 if(TARGET mkaudio_steam) # directions for headphones, only in a build with Steam Audio
     target_link_libraries(MkAudio PRIVATE mkaudio_steam)
     target_compile_definitions(MkAudio PRIVATE MKAUDIO_TOOL_STEAM)
+    # The measured ears, read from hrtf/ beside the executable, and the license of Steam Audio and its parts
+    set(ears "${MKAUDIO_STEAMAUDIO_DIR}/data/cipic_124.sofa")
+    if(EXISTS "${ears}" AND EXISTS "${MKAUDIO_STEAMAUDIO_DIR}/LICENSE")
+        add_custom_command(TARGET MkAudio POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:MkAudio>/hrtf
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ears}" $<TARGET_FILE_DIR:MkAudio>/hrtf/cipic_124.sofa
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${MKAUDIO_STEAMAUDIO_DIR}/LICENSE" $<TARGET_FILE_DIR:MkAudio>/hrtf/LICENSE-SteamAudio.txt)
+        install(FILES "${ears}" DESTINATION hrtf)
+        install(FILES "${MKAUDIO_STEAMAUDIO_DIR}/LICENSE" DESTINATION hrtf RENAME LICENSE-SteamAudio.txt)
+    endif()
 endif()
 if(TARGET mkaudio_opus) # to hear a clip as the export packs it
     target_link_libraries(MkAudio PRIVATE mkaudio_opus)

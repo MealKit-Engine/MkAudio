@@ -100,6 +100,7 @@ void App::startAudio(const std::string& projectDir) {
         std::lock_guard<std::mutex> lock(m_pendingMutex); // waveforms are read on another thread
         m_audioLog.push_back(text);
     };
+    d.languageOf = [this](const std::string& file) { return m_project.empty() ? std::string() : spokenIn(pathOf(assetsDir()), file); }; // one line can be there only in the fallback
 #ifdef MKAUDIO_TOOL_STEAM
     // Without them there are no directions for headphones
     for (const std::filesystem::path& file : earFiles(projectDir)) {

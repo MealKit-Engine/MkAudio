@@ -102,6 +102,14 @@ inline std::string resolveVoice(const std::filesystem::path& assets, const std::
         if (std::string found = file(voicePath(name, l)); !found.empty()) return found;
     return {};
 }
+// The language of a file resolveVoice found, by its folder. Empty: it is the same in all of them
+inline std::string spokenIn(const std::filesystem::path& assets, const std::string& file) {
+    const std::string name = utf8Text(utf8Path(file).lexically_relative(assets));
+    if (!isVoice(name)) return {};
+    const size_t end = name.find('/', kVoices.size());
+    const std::string language = end == std::string::npos ? std::string() : name.substr(kVoices.size(), end - kVoices.size());
+    return languageName(language) ? language : std::string();
+}
 // "voices/en/guard/hurt.wav" is "voices/guard/hurt.wav" in an event
 inline std::string withoutLanguage(const std::string& name) {
     if (!isVoice(name)) return name;
@@ -412,24 +420,17 @@ inline constexpr const char* kNoteFile = "a clip name can't have spaces or \"..\
 inline constexpr const char* kNoteClips = "the event plays more than one clip, they stay: %s";
 inline constexpr const char* kNoteColumn = "a column nobody knows, left out: %s";
 
-inline bool validUtf8(std::string_view s) {
-    for (size_t i = 0; i < s.size();) {
-        const auto c = static_cast<unsigned char>(s[i]);
-        const size_t more = c < 0x80 ? 0 : c >= 0xC2 && c < 0xE0 ? 1 : c >= 0xE0 && c < 0xF0 ? 2 : c >= 0xF0 && c < 0xF5 ? 3 : 4;
-        if (more > 3 || more >= s.size() - i) return false;
-        for (size_t k = 1; k <= more; ++k)
-            if ((static_cast<unsigned char>(s[i + k]) & 0xC0) != 0x80) return false;
-        i += more + 1;
-    }
-    return true;
+// What readTable says, for the translation: the number of a line apart from the words. text "": the detail is the whole text, a format without %s
+inline TableNote tableError(const std::string& error) {
+    constexpr std::string_view kLine = "line ", kQuote = ": a quote isn't closed"; // parseCsv
+    const std::string_view all = error;
+    if (all.starts_with(kLine) && all.ends_with(kQuote) && all.size() > kLine.size() + kQuote.size())
+        return {"line %s: a quote isn't closed", std::string(all.substr(kLine.size(), all.size() - kLine.size() - kQuote.size()))};
+    return {"", error};
 }
 
 // The first row names the columns. error: nothing can be read
 inline bool readTable(std::string_view text, Table& out, std::vector<TableNote>& notes, std::string& error) {
-    if (!validUtf8(text)) {
-        error = "the file isn't UTF-8: save it as \"CSV UTF-8\"";
-        return false;
-    }
     std::vector<std::vector<std::string>> rows;
     if (!parseCsv(text, rows, error)) return false;
     if (rows.empty()) {

@@ -98,7 +98,7 @@ private:
     // Project/file
     bool openProject(const std::string& dir);
     void startAudio(const std::string& projectDir);
-    [[maybe_unused]] bool m_ears = false; // the headphones have their measured data
+    bool m_ears = false; // the headphones have their measured data
     std::string assetsDir() const;
     std::string eventsPath() const;
     std::string resolveClip(const std::string& name) const;

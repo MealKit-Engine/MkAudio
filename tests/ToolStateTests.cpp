@@ -612,6 +612,9 @@ void testDialogueTable() {
     applyImport(file, texts, plan);
     CHECK(file.events.size() == 3 && file.events[1].cues.size() == 2 && !file.events[1].cues[0].language.empty());
     CHECK(piecesOf(file.events[1], texts, "ko")[1].at == 3.0f && piecesOf(file.events[1], texts, "en")[1].at == 2.4f);
+    CHECK(!readTable("id,file\n\"a\n\",b\n\"c\n", table, notes, error));
+    CHECK(std::string(tableError(error).text) == "line %s: a quote isn't closed" && tableError(error).detail == "4");
+    CHECK(!*tableError("the table is empty").text);
     CHECK(!readTable("name\nx\n", table, notes, error) && !readTable("id\n\xFF\n", table, notes, error));
 }
 
@@ -715,6 +718,7 @@ void testVoices() {
     CHECK((voiceLanguages(assets) == std::vector<std::string>{"en", "ko"}));
     CHECK(resolveVoice(assets, "voices/a.wav", "ko", "en").ends_with("en/a.wav") && resolveVoice(assets, "voices/b.wav", "en", "en").ends_with("ko/b.wav"));
     CHECK(resolveVoice(assets, "voices/c.wav", "ko", "en").empty());
+    CHECK(spokenIn(assets, resolveVoice(assets, "voices/a.wav", "ko", "en")) == "en" && spokenIn(assets, utf8Text(assets / "voices" / "a.wav")).empty() && spokenIn(assets, utf8Text(assets / "a.wav")).empty());
     CHECK(writePlaceholders(assets, {{"en/a.wav", {hashOf("one")}}}));
     CHECK(recordingOf(assets, readPlaceholders(assets), "en/a.wav") == Recording::Placeholder);
     CHECK(writeWhole(assets / "voices" / "en" / "a.wav", "a real one")); // recorded over it

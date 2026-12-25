@@ -36,7 +36,8 @@ namespace {
     trn("a clip name can't have spaces or \"..\", left as it was: %s"),
     trn("the event plays more than one clip, they stay: %s"),
     trn("a column nobody knows, left out: %s"),
-    trn("the file isn't UTF-8: save it as \"CSV UTF-8\""),
+    trn("the table isn't UTF-8, save it as \"CSV UTF-8\""),
+    trn("line %s: a quote isn't closed"),
     trn("the table is empty"),
     trn("the table has no column \"id\""),
 };
@@ -637,7 +638,8 @@ void App::tookFile(FileAsk what, const std::string& path) {
         std::vector<TableNote> notes;
         std::string error;
         if (!readTable(*text, table, notes, error)) {
-            notify(trf("Nothing was imported: %s", tr(error.c_str())), true);
+            const TableNote why = tableError(error);
+            notify(trf("Nothing was imported: %s", (*why.text ? trf(why.text, why.detail.c_str()) : std::string(tr(error.c_str()))).c_str()), true);
             return;
         }
         m_importTable = std::move(table);
