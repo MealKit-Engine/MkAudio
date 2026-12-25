@@ -176,6 +176,10 @@ bool App::openProject(const std::string& dir) {
     m_mixer.stopAll();
     m_mixer.stopMusic(0.1f);
     m_sound = m_music = {};
+    m_musicTry = {};
+    m_musicParams.clear();
+    m_sectionShown.clear();
+    m_playlistShown.clear();
     m_soundFor = -1;
     m_project = utf8Of(std::filesystem::absolute(root, ec));
     mkcontract::readProject(m_project, m_info); // without mealkit.project the folder's name is shown
@@ -1207,199 +1211,6 @@ bool busCombo(const char* label, std::string& bus, const EventFile& file, bool a
     return changed;
 }
 
-// ---------------------------------------------------------------- Music
-
-void App::drawMusic() {
-    const bool focused = std::exchange(m_musicFocused, false);
-    bool* open = m_shell.dock.panel("Music"); // nullptr: closed
-    if (!open) return;
-    dockWithEvent();
-    ImGui::Begin(panelTitle(kIconMusic, "Music").c_str(), open);
-    // An open menu has the focus itself: its commands are still about the panel that had it before
-    m_musicFocused = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup) ? focused : ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
-    if (iconButton(kIconAdd, tr("New music track"))) {
-        MusicDef d;
-        int n = 1;
-        do d.name = "track" + std::to_string(n++);
-        while (std::any_of(m_file.music.begin(), m_file.music.end(), [&](const MusicDef& o) { return o.name == d.name; }));
-        m_file.music.push_back(d);
-        m_musicSelected = static_cast<int>(m_file.music.size()) - 1;
-    }
-    ImGui::SameLine();
-    const bool has = m_musicSelected >= 0 && m_musicSelected < static_cast<int>(m_file.music.size());
-    ImGui::BeginDisabled(!has);
-    if (iconButton(kIconRemove, tr("Delete music track"))) {
-        m_file.music.erase(m_file.music.begin() + m_musicSelected);
-        m_musicSelected = std::min(m_musicSelected, static_cast<int>(m_file.music.size()) - 1);
-    }
-    ImGui::EndDisabled();
-    if (!has) {
-        mkkit::emptyState(tr("Add a track. Game code: ctx.audio.playMusic(\"name\")."));
-        ImGui::End();
-        return;
-    }
-    // Track list on the left, the selected track on the right; a narrow panel has the list in the button row
-    const float dpi = form::dpi();
-    m_musicSelected = std::clamp(m_musicSelected, 0, std::max(static_cast<int>(m_file.music.size()) - 1, 0)); // one may have been deleted just now
-    if (m_file.music.empty()) {
-        ImGui::End();
-        return;
-    }
-    if (ImGui::GetContentRegionAvail().x < 560.0f * dpi) {
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x, 220.0f * dpi));
-        if (ImGui::BeginCombo("##pick", m_file.music[static_cast<size_t>(m_musicSelected)].name.c_str())) {
-            for (int i = 0; i < static_cast<int>(m_file.music.size()); ++i)
-                if (ImGui::Selectable(m_file.music[static_cast<size_t>(i)].name.c_str(), i == m_musicSelected)) m_musicSelected = i;
-            ImGui::EndCombo();
-        }
-    } else {
-        ImGui::BeginChild("##tracks", ImVec2(180.0f * dpi, 0), ImGuiChildFlags_ResizeX);
-        for (int i = 0; i < static_cast<int>(m_file.music.size()); ++i) {
-            const MusicDef& track = m_file.music[static_cast<size_t>(i)];
-            ImGui::PushID(i);
-            const mkkit::ListRowResult row = mkkit::listRow({.id = "track",
-                                                             .name = track.name,
-                                                             .detail = trf("%d stem(s), %.0f BPM", static_cast<int>(track.stems.size()), static_cast<double>(track.bpm)),
-                                                             .state = {},
-                                                             .picture = {},
-                                                             .selected = i == m_musicSelected});
-            ImGui::PopID();
-            if (row.clicked) m_musicSelected = i;
-            if (row.opened) playMusic(std::string(track.name), 0.0);
-        }
-        ImGui::EndChild();
-        ImGui::SameLine();
-    }
-    ImGui::BeginChild("##track");
-    MusicDef& d = m_file.music[static_cast<size_t>(m_musicSelected)];
-    const bool onDeck = m_music.name == d.name;
-
-    // ---- Transport: the same buttons as the event's, then where it is in the music
-    if (m_audio) {
-        const Wave* first = d.stems.empty() ? nullptr : wave(d.stems.front().name);
-        const Deck deck = onDeck ? m_music : Deck{.kind = DeckKind::Music, .name = d.name, .handle = {}};
-        if (transport(deck, !d.stems.empty(), first ? first->seconds : 0.0)) toggleMusic(std::string(d.name));
-        const MusicInfo info = m_mixer.music();
-        if (onDeck && m_music.active && !m_music.paused && !m_music.waiting) {
-            const std::string bar = trf("bar %u  beat %.1f", info.bar + 1, static_cast<double>(info.beat + 1.0f));
-            form::sameLineIfFits(ImGui::CalcTextSize(bar.c_str()).x);
-            ImGui::TextDisabled("%s", bar.c_str());
-        } else if (!onDeck && !info.track.empty()) {
-            const std::string other = trf("%s plays; this one takes over at its next beat or bar", info.track.c_str());
-            form::sameLineIfFits(ImGui::CalcTextSize(other.c_str()).x);
-            form::fitText(other.c_str(), ImGui::GetContentRegionAvail().x, ImGuiCol_TextDisabled);
-        }
-        if (!d.stemParam.empty()) {
-            form::label(d.stemParam.c_str());
-            if (form::slider("##stemPreview", &m_stemParam, std::min(d.paramMin, d.paramMax), std::max(d.paramMin, d.paramMax)))
-                m_mixer.setGlobalParam(d.stemParam, m_stemParam);
-        }
-        if (eventSelected()) { // always there: a row that comes with the music would move the waveforms from under the mouse
-            const std::string event = m_file.events[static_cast<size_t>(m_selected)].name;
-            ImGui::BeginDisabled(!onDeck || !m_music.active || m_music.paused);
-            form::label(tr("Stinger"), trf("Plays %s, the event selected in the list, in time with the music", event.c_str()).c_str());
-            if (ImGui::Button(tr("next beat"))) m_mixer.stinger(event, Quantize::Beat);
-            form::sameLineIfFits(ImGui::CalcTextSize(tr("next bar")).x + ImGui::GetStyle().FramePadding.x * 2.0f);
-            if (ImGui::Button(tr("next bar"))) m_mixer.stinger(event, Quantize::Bar);
-            ImGui::EndDisabled();
-        }
-    }
-
-    form::section(tr("Stems (same length, played together)"));
-    int removeAt = -1;
-    for (size_t i = 0; i < d.stems.size(); ++i) {
-        ImGui::PushID(static_cast<int>(i));
-        const std::string& stem = d.stems[i].name;
-        const bool missing = resolveClip(stem).empty();
-        if (clipButton(stem) && m_music.active && !m_music.paused) toggleMusic(std::string(m_music.name)); // alone means without the music
-        ImGui::SameLine();
-        const std::string text = missing ? trf("%s (missing)", stem.c_str()) : stem + (i == 0 && !d.stemParam.empty() ? tr("  (always on)") : "");
-        if (missing) ImGui::PushStyleColor(ImGuiCol_Text, mkkit::danger());
-        form::fitText(text.c_str(), ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() - ImGui::GetStyle().ItemSpacing.x);
-        if (missing) ImGui::PopStyleColor();
-        ImGui::SameLine();
-        if (iconButton(kIconRemove, tr("Remove"))) removeAt = static_cast<int>(i);
-        if (i == 0) {
-            drawMusicEditor(d, onDeck);
-        } else if (const Wave* w = wave(stem)) {
-            double seconds = 0.0;
-            const WavePick pick = waveStrip(w, 28.0f, onDeck && m_music.active && !m_music.waiting ? m_music.at : -1.0, onDeck ? m_music.start : 0.0, seconds);
-            // Every move would open the files again: it goes there once, on release
-            if (pick == WavePick::Released) {
-                if (onDeck && m_music.active) seekDeck(m_music, seconds);
-                else playMusic(std::string(d.name), seconds);
-            }
-            waveMenu([&] { playMusic(std::string(d.name), 0.0); }, false);
-        }
-        ImGui::PopID();
-    }
-    if (removeAt >= 0) d.stems.erase(d.stems.begin() + removeAt);
-    ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x, form::kValueWidth * dpi));
-    if (const std::string file = clipCombo("##addstem", tr("+ Add stem from assets/")); !file.empty()) d.stems.push_back({file, {}});
-
-    const bool wide = ImGui::GetContentRegionAvail().x >= 720.0f * dpi;
-    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(wide ? 12.0f * dpi : 0.0f, 0.0f));
-    const bool table = ImGui::BeginTable("##columns", wide ? 2 : 1, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX);
-    ImGui::PopStyleVar();
-    if (table) {
-        ImGui::TableNextColumn();
-        form::section(tr("Track"));
-        std::string error;
-        if (nameField((std::string(tr("Name")) + "##music").c_str(), d.name, m_musicRename, sizeof(m_musicRename), m_musicRenaming, m_musicSelected,
-                      [&](const std::string& n) { return std::any_of(m_file.music.begin(), m_file.music.end(), [&](const MusicDef& o) { return &o != &d && o.name == n; }); },
-                      error, trf("game code: playMusic(\"%s\")", d.name.c_str()).c_str()))
-            m_music = {}; // the runtime knows it by its old name
-        if (!error.empty()) notify(error, true);
-        form::label(tr("Volume"));
-        form::slider("##musicvolume", &d.volume, 0.0f, 2.0f, "%.2f");
-        form::label(tr("Bus"));
-        busCombo("##musicbus", d.bus, m_file, false);
-        form::label(tr("Loop"));
-        if (iconButton(kIconLoop, tr("Loop"), false, tr("Plays again from the start until the game stops it"), d.loop)) d.loop = !d.loop;
-        if (d.loop) {
-            const float width = form::label(tr("Loop from, to"), tr("What is before the first time plays once (an intro). The second one at 0 is the end of the file."));
-            ImGui::SetNextItemWidth((width - ImGui::GetStyle().ItemSpacing.x) * 0.5f);
-            ImGui::DragFloat("##loopStart", &d.loopStart, 0.01f, 0.0f, 3600.0f, "%.3f s", ImGuiSliderFlags_AlwaysClamp);
-            ImGui::SameLine();
-            ImGui::SetNextItemWidth((width - ImGui::GetStyle().ItemSpacing.x) * 0.5f);
-            ImGui::DragFloat("##loopEnd", &d.loopEnd, 0.01f, 0.0f, 3600.0f, d.loopEnd > 0.0f ? "%.3f s" : tr("the end"), ImGuiSliderFlags_AlwaysClamp);
-        }
-
-        if (wide) ImGui::TableNextColumn();
-        form::section(tr("Timing"));
-        form::label(tr("BPM"));
-        ImGui::DragFloat("##bpm", &d.bpm, 0.5f, 20.0f, 400.0f, "%.1f");
-        d.bpm = std::max(d.bpm, 1.0f);
-        int beats = static_cast<int>(d.beatsPerBar);
-        form::label(tr("Beats per bar"));
-        if (form::slider("##beats", &beats, 1, 12)) d.beatsPerBar = static_cast<uint32_t>(beats);
-        form::label(tr("Pickup before beat 1"));
-        ImGui::DragFloat("##pickup", &d.offset, 0.005f, 0.0f, 10.0f, "%.3f s");
-        int transition = static_cast<int>(d.transition);
-        const char* transitions[] = {tr("once (right away)"), tr("next beat"), tr("next bar")};
-        form::label(tr("Switch to this at"));
-        if (ImGui::Combo("##transition", &transition, transitions, 3)) d.transition = static_cast<Quantize>(transition);
-        form::label(tr("Crossfade"));
-        ImGui::DragFloat("##crossfade", &d.crossfade, 0.005f, 0.0f, 4.0f, "%.2f s");
-        if (form::foldSection(tr("Stem parameter"), d.stemParam.empty() ? tr("none") : d.stemParam.c_str(), !d.stemParam.empty())) {
-            char param[64];
-            std::snprintf(param, sizeof(param), "%s", d.stemParam.c_str());
-            form::label(tr("Name"));
-            if (ImGui::InputTextWithHint("##stemparam", tr("e.g. tension"), param, sizeof(param))) d.stemParam = param;
-            ImGui::SetItemTooltip("%s", tr("No parameter: every stem plays. With one, stems after the first come in one by one as it rises."));
-            form::label(tr("Range"));
-            ImGui::DragFloatRange2("##stem", &d.paramMin, &d.paramMax, 0.05f);
-            form::label(tr("Stem fade"));
-            ImGui::DragFloat("##stemfade", &d.stemFade, 0.01f, 0.0f, 10.0f, "%.2f s");
-        }
-        drawMusicMarkers(d);
-        ImGui::EndTable();
-    }
-    ImGui::EndChild();
-    ImGui::End();
-}
-
 // ---------------------------------------------------------------- Loudness
 
 void App::measureAll() {
@@ -1407,7 +1218,8 @@ void App::measureAll() {
     m_measureQueue.clear();
     m_measuredText = writeEvents(m_file);
     for (const EventDef& e : m_file.events) m_measureQueue.push_back({.name = e.name, .info = {}, .error = {}});
-    for (const MusicDef& d : m_file.music) m_measureQueue.push_back({.name = d.name, .music = true, .info = {}, .error = {}});
+    for (const MusicDef& d : m_file.music)
+        if (d.tracks.empty()) m_measureQueue.push_back({.name = d.name, .music = true, .info = {}, .error = {}});
     std::reverse(m_measureQueue.begin(), m_measureQueue.end()); // taken from the back
     m_measureAsked = true;
 }

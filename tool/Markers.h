@@ -2,6 +2,7 @@
 
 // Markers of events and music (MarkerDef) without any drawing: where one lies on a clip's file, beats to snap to, names, and the file of the header
 // of names (mkaudio/Names.h), which App and `MkAudio --header` write the same way.
+#include "MusicEdit.h" // beats to snap to
 #include "mkaudio/Events.h"
 
 #include <algorithm>
@@ -53,18 +54,7 @@ inline std::vector<int> byTime(const std::vector<MarkerDef>& markers) {
 
 // The name, or one like it that no marker of the track has yet
 inline std::string freeMarker(const MusicDef& music, std::string_view wish) {
-    EventDef e;
-    e.markers = music.markers;
-    return freeId(e, wish);
-}
-
-// The beat next to a time of the track. Before the first beat (a pickup) that one, or the start of the file
-inline double nearestBeat(const MusicDef& music, double seconds) {
-    if (music.bpm <= 0.0f) return seconds;
-    const double beat = 60.0 / static_cast<double>(music.bpm), first = std::max(static_cast<double>(music.offset), 0.0);
-    const double n = std::round((seconds - first) / beat);
-    if (n > 0.0) return first + n * beat;
-    return seconds < first * 0.5 ? 0.0 : first;
+    return freeMusicName(wish, [&](const std::string& n) { return holds(music.markers, n); });
 }
 
 // The marker a problem is about: its text starts with the name

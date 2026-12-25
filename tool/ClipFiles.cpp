@@ -202,67 +202,6 @@ void App::playSeam(const EventDef& e, const NodeDef& n, double end) {
     m_sound.start = 0.0;
 }
 
-// The first stem of a music track: where the music loops
-void App::drawMusicEditor(MusicDef& d, bool onDeck) {
-    const std::string path = d.stems.empty() ? std::string() : resolveClip(d.stems.front().name);
-    const Wave* w = path.empty() ? nullptr : waveOf(path);
-    if (!w) return;
-    const FineWave* fine = fineWave(path);
-    WaveShape shape;
-    shape.trims = false;
-    shape.loop = d.loop;
-    shape.loopFrom = d.loopStart, shape.loopTo = d.loopEnd;
-    const double length = fine ? fine->seconds : w->seconds;
-    WaveMarks marked;
-    for (const MarkerDef& m : d.markers) marked.items.push_back({m.name, static_cast<double>(m.at), 0.0, length});
-    marked.snap = [&](double at, double) { return nearestBeat(d, at); };
-    WaveView& view = waveView("music " + path);
-    const WaveEdit edit = waveEditor(view, fine, w->peaks, length, shape, onDeck && m_music.active && !m_music.waiting ? m_music.at : -1.0, 84.0f, &marked);
-    if (edit.marker >= 0) d.markers[static_cast<size_t>(edit.marker)].at = rounded(marked.items[static_cast<size_t>(edit.marker)].at);
-    if (edit.changed) d.loopStart = rounded(shape.loopFrom), d.loopEnd = rounded(shape.loopTo);
-    if (edit.holding && m_music.active) m_holdApply = true;
-    // Every move would open the files again: it goes there once, on release
-    if (edit.released) {
-        if (onDeck && m_music.active) seekDeck(m_music, edit.at);
-        else playMusic(std::string(d.name), edit.at);
-    }
-    waveMenu([&] { playMusic(std::string(d.name), 0.0); }, false, [&] {
-        if (!ImGui::MenuItem(tr("Add a marker here"))) return;
-        const std::string name = freeMarker(d, "marker");
-        d.markers.push_back({name, rounded(nearestBeat(d, view.menuAt))});
-        showMarker("music", d.name, name, false);
-    });
-    bool row = false;
-    if (d.loop) {
-        const double end = d.loopEnd > 0.0f ? static_cast<double>(d.loopEnd) : w->seconds;
-        ImGui::BeginDisabled(!m_audio);
-        if (ImGui::Button(tr("Play the seam"))) playMusic(std::string(d.name), std::max(end - 1.0, 0.0));
-        ImGui::EndDisabled();
-        ImGui::SetItemTooltip("%s", tr("From a second before the loop goes back"));
-        row = true;
-    }
-    if (!fine) return;
-    const WavMarks& marks = fine->marks;
-    const bool loop = marks.loop && !(d.loop && close(d.loopStart, marks.loopFrom) && (close(d.loopEnd, marks.loopTo) || (d.loopEnd == 0.0f && close(marks.loopTo, fine->seconds))));
-    const auto known = [&](const WavMarks::Mark& m) { return std::any_of(d.markers.begin(), d.markers.end(), [&](const MarkerDef& o) { return o.name == m.name; }); };
-    const bool markers = !std::all_of(marks.marks.begin(), marks.marks.end(), known);
-    if (!loop && !markers) return;
-    const char* text = loop && markers ? tr("Markers and loop in the file") : loop ? tr("Loop in the file") : tr("Markers in the file");
-    if (row) form::sameLineIfFits(ImGui::CalcTextSize(text).x + ImGui::CalcTextSize(tr("Copy into the track")).x + ImGui::GetStyle().FramePadding.x * 2.0f);
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextDisabled("%s", text);
-    ImGui::SameLine();
-    if (ImGui::Button(tr("Copy into the track"))) {
-        if (loop) {
-            d.loop = true;
-            d.loopStart = rounded(marks.loopFrom);
-            d.loopEnd = close(marks.loopTo, fine->seconds) ? 0.0f : rounded(marks.loopTo);
-        }
-        for (const WavMarks::Mark& m : marks.marks)
-            if (!known(m)) d.markers.push_back({freeMarker(d, m.name), rounded(m.at)});
-    }
-}
-
 // ---------------------------------------------------------------- Dropped files
 
 void App::onEvent(const SDL_Event& event) {

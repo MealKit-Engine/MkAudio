@@ -37,6 +37,7 @@ const char* noticeText(NoticeKind k) {
     case NoticeKind::Ended: return tr("Ended");
     case NoticeKind::MusicMarker:
     case NoticeKind::Marker: return tr("Marker");
+    case NoticeKind::MusicSection: return tr("Section");
     case NoticeKind::MusicBar: return tr("Bar");
     case NoticeKind::MusicBeat: return tr("Beat");
     }
@@ -170,7 +171,7 @@ bool App::drawMarkerSection(std::vector<MarkerDef>& markers, const std::vector<M
         {
             const OwnFont font(base && (!was || was->at != m.at));
             ImGui::SetNextItemWidth(std::max(width - time - square - gap * 2.0f, 40.0f * d));
-            partName(m.name, [&](const std::string& n) { return freeName(n) == n; });
+            partName(m.name, [&](const std::string& n) { return freeName(n) == n; }, owner.rfind("music/", 0) == 0);
             ImGui::SameLine();
             ImGui::SetNextItemWidth(time);
             if (ImGui::DragFloat("##at", &m.at, 0.005f, 0.0f, 3600.0f, "%.3f s", ImGuiSliderFlags_AlwaysClamp)) dragged(m.at, 1.0f);
@@ -201,8 +202,14 @@ void App::drawEventMarkers(EventDef& e) {
     showMarker(presetShown() ? "preset" : "event", e.name, name, false);
 }
 
-void App::drawMusicMarkers(MusicDef& d) {
-    if (!drawMarkerSection(d.markers, nullptr, false, "music/" + d.name, [&](const std::string& wish) { return freeMarker(d, wish); })) return;
+void App::drawMusicMarkers(size_t index) {
+    MusicDef& d = m_file.music[index];
+    const std::vector<MarkerDef> before = d.markers;
+    const bool add = drawMarkerSection(d.markers, nullptr, false, "music/" + d.name, [&](const std::string& wish) { return freeMarker(d, wish); });
+    if (before.size() == d.markers.size())
+        for (size_t i = 0; i < before.size(); ++i)
+            if (before[i].name != d.markers[i].name) renameMarker(m_file.music, index, before[i].name, std::string(d.markers[i].name)); // jumps and transitions name it
+    if (!add) return;
     const std::string name = freeMarker(d, "marker");
     d.markers.push_back({name, shortTime(playheadOf(d))});
     showMarker("music", d.name, name, false);
@@ -230,7 +237,7 @@ void App::drawCallbacks() {
         ImGui::TextUnformatted(noticeText(n.kind));
         ImGui::TableNextColumn();
         std::string text = n.name.empty() ? std::string(tr("clip alone")) : n.name.substr(0, n.name.find(kCopyMark)); // playFile has no name; a soundboard row may play a copy
-        if (n.kind == NoticeKind::Marker || n.kind == NoticeKind::MusicMarker) text += ": " + n.marker;
+        if (n.kind == NoticeKind::Marker || n.kind == NoticeKind::MusicMarker || n.kind == NoticeKind::MusicSection) text += ": " + n.marker;
         if (n.kind == NoticeKind::Ended || n.kind == NoticeKind::MusicEnded) text += ": " + std::string(reasonText(n.reason));
         if (n.kind == NoticeKind::MusicBar || n.kind == NoticeKind::MusicBeat) text += ": " + std::to_string(n.bar + 1) + (n.kind == NoticeKind::MusicBeat ? "." + std::to_string(n.beat + 1) : std::string());
         form::fitText(text.c_str(), ImGui::GetContentRegionAvail().x);
@@ -243,7 +250,7 @@ void App::drawCallbacks() {
 void App::updateCallbacks() {
     uint32_t kinds = 0;
     if (std::exchange(m_callbacksShown, false) && m_audio) {
-        for (const NoticeKind k : {NoticeKind::MusicEnded, NoticeKind::MusicStarted, NoticeKind::MusicMarker, NoticeKind::Started, NoticeKind::Marker, NoticeKind::Ended}) kinds |= noticeBit(k);
+        for (const NoticeKind k : {NoticeKind::MusicEnded, NoticeKind::MusicStarted, NoticeKind::MusicSection, NoticeKind::MusicMarker, NoticeKind::Started, NoticeKind::Marker, NoticeKind::Ended}) kinds |= noticeBit(k);
         if (m_callbackBeats) kinds |= noticeBit(NoticeKind::MusicBar) | noticeBit(NoticeKind::MusicBeat);
     }
     if (kinds == m_callbackKinds) return;

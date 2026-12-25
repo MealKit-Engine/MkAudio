@@ -183,7 +183,8 @@ int runLoudness(const std::string& project, const std::string& only, float maxPe
                     static_cast<double>(i.maxMomentary), static_cast<double>(i.integrated), static_cast<double>(i.truePeak));
     };
     for (const mkaudio::EventDef& e : file.events) one(false, e.name);
-    for (const mkaudio::MusicDef& d : file.music) one(true, d.name);
+    for (const mkaudio::MusicDef& d : file.music)
+        if (d.tracks.empty()) one(true, d.name); // a playlist: its tracks are in the list
     if (!only.empty() && count == 0) {
         std::printf("LOUDNESS FAIL no event or music named %s\n", only.c_str());
         ++failed;
@@ -193,8 +194,9 @@ int runLoudness(const std::string& project, const std::string& only, float maxPe
     return failed ? 1 : 0;
 }
 
-// Golden render tests: a missing golden file is written (new), --update rewrites all, otherwise each render is compared with its file
-int runGolden(const std::string& project, bool update, const std::string& only) {
+// Golden render tests: a missing golden file is written (new), --update rewrites all, otherwise each render is compared with its file. music: also
+// the music tracks, each with what <track>.script beside it does (mkaudio/Golden.h)
+int runGolden(const std::string& project, bool update, const std::string& only, bool music) {
     mkaudio::EventFile file;
     if (!loadProject(project, file)) {
         std::printf("GOLDEN FAIL cannot read %s/assets/sounds.events\n", project.c_str());
@@ -204,46 +206,57 @@ int runGolden(const std::string& project, bool update, const std::string& only) 
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
     int failed = 0, count = 0;
-    for (const mkaudio::EventDef& e : file.events) {
-        if (!only.empty() && e.name != only) continue;
+    const auto textOf = [](const std::filesystem::path& path) {
+        std::ifstream in(path, std::ios::binary);
+        std::stringstream text;
+        text << in.rdbuf();
+        return text.str();
+    };
+    // An event and a track can have the same name: the files of tracks say what they are
+    const auto one = [&](const std::string& name, const std::string& fileName, const auto& render) {
+        if (!only.empty() && name != only) return;
         ++count;
         mkaudio::Envelope actual;
         std::string error;
-        if (!mkaudio::renderEnvelope(file, e.name, actual, error)) {
-            std::printf("GOLDEN FAIL %s: %s\n", e.name.c_str(), error.c_str());
+        if (!render(actual, error)) {
+            std::printf("GOLDEN FAIL %s: %s\n", name.c_str(), error.c_str());
             ++failed;
-            continue;
+            return;
         }
-        const std::filesystem::path golden = dir / (e.name + ".golden");
-        std::ifstream in(golden, std::ios::binary);
-        std::stringstream text;
-        text << in.rdbuf();
-        const bool exists = static_cast<bool>(in);
-        in.close();
+        const std::filesystem::path golden = dir / pathOf(fileName + ".golden");
+        const bool exists = std::filesystem::is_regular_file(golden, ec);
         if (update || !exists) {
             std::ofstream(golden, std::ios::binary) << mkaudio::writeEnvelope(actual);
-            std::printf("GOLDEN %s %s (%.2f s)\n", exists ? "updated" : "new", e.name.c_str(),
+            std::printf("GOLDEN %s %s (%.2f s)\n", exists ? "updated" : "new", name.c_str(),
                         static_cast<double>(actual.rms.size()) * actual.blockFrames / actual.sampleRate);
-            continue;
+            return;
         }
         mkaudio::Envelope expected;
-        if (!mkaudio::parseEnvelope(text.str(), expected, error)) {
-            std::printf("GOLDEN FAIL %s: %s: %s\n", e.name.c_str(), utf8Of(golden).c_str(), error.c_str());
+        if (!mkaudio::parseEnvelope(textOf(golden), expected, error)) {
+            std::printf("GOLDEN FAIL %s: %s: %s\n", name.c_str(), utf8Of(golden).c_str(), error.c_str());
             ++failed;
-            continue;
+            return;
         }
         const mkaudio::GoldenDiff diff = mkaudio::compareEnvelopes(expected, actual);
-        if (diff.same) std::printf("GOLDEN ok %s\n", e.name.c_str());
-        else {
-            std::printf("GOLDEN FAIL %s: %s (rewrite with --update if intended)\n", e.name.c_str(), diff.reason.c_str());
+        if (diff.same) {
+            std::printf("GOLDEN ok %s\n", name.c_str());
+        } else {
+            std::printf("GOLDEN FAIL %s: %s (rewrite with --update if intended)\n", name.c_str(), diff.reason.c_str());
             ++failed;
         }
-    }
+    };
+    for (const mkaudio::EventDef& e : file.events)
+        one(e.name, e.name, [&](mkaudio::Envelope& out, std::string& error) { return mkaudio::renderEnvelope(file, e.name, out, error); });
+    if (music)
+        for (const mkaudio::MusicDef& d : file.music)
+            one(d.name, d.name + ".music", [&](mkaudio::Envelope& out, std::string& error) {
+                return mkaudio::renderMusicEnvelope(file, d.name, textOf(dir / pathOf(d.name + ".script")), out, error);
+            });
     if (!only.empty() && count == 0) {
-        std::printf("GOLDEN FAIL no event named %s\n", only.c_str());
+        std::printf("GOLDEN FAIL no event%s named %s\n", music ? " or music" : "", only.c_str());
         ++failed;
     }
-    std::printf("GOLDEN %s: %d event(s), %d failed\n", failed ? "FAIL" : "PASS", count, failed);
+    std::printf("GOLDEN %s: %d %s(s), %d failed\n", failed ? "FAIL" : "PASS", count, music ? "sound" : "event", failed);
     std::fflush(stdout);
     return failed ? 1 : 0;
 }
@@ -252,13 +265,14 @@ int runGolden(const std::string& project, bool update, const std::string& only) 
 
 int main(int argc, char** argv) {
     std::string project, onlyEvent, renderTo, header;
-    bool golden = false, update = false, loudness = false, check = false, strict = false;
+    bool golden = false, music = false, update = false, loudness = false, check = false, strict = false;
     float maxPeak = 1000.0f, maxMemory = 0.0f;
     mkkit::CommonArgs common; // --frames, --capture, --lang, --select (mkkit/AppFrame.h)
     for (int i = 1; i < argc; ++i) {
         if (common.take(i, argc, argv)) continue;
         if (std::strcmp(argv[i], "--project") == 0 && i + 1 < argc) project = argv[++i];
         else if (std::strcmp(argv[i], "--golden") == 0) golden = true;
+        else if (std::strcmp(argv[i], "--music") == 0) music = true;
         else if (std::strcmp(argv[i], "--loudness") == 0) loudness = true;
         else if (std::strcmp(argv[i], "--check") == 0) check = true;
         else if (std::strcmp(argv[i], "--strict") == 0) strict = true;
@@ -282,7 +296,7 @@ int main(int argc, char** argv) {
         if (check) return runCheck(project, maxMemory, strict, header);
         if (!renderTo.empty()) return runRender(project, renderTo, onlyEvent);
         if (!golden && !loudness) return runHeader(project, header);
-        return golden ? runGolden(project, update, onlyEvent) : runLoudness(project, onlyEvent, maxPeak);
+        return golden ? runGolden(project, update, onlyEvent, music) : runLoudness(project, onlyEvent, maxPeak);
     }
     mkaudio::tool::App app;
     mkkit::SdlAppHooks hooks;

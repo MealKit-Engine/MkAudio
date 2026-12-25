@@ -57,6 +57,7 @@ void App::playClip(const std::string& path, double from) {
 
 void App::playMusic(const std::string& name, double from) {
     if (!m_audio || name.empty()) return;
+    m_musicTry = {};
     // Another track goes over to this one at its transition point, as in the game; else it starts right there
     if (m_music.active && !m_music.paused && m_music.name != name && from <= 0.0) m_mixer.playMusic(name);
     else m_mixer.playMusicFrom(name, from);
@@ -134,6 +135,7 @@ bool App::stopToEnd() {
 
 // Everything that sounds. When nothing does, the decks go back to the beginning
 void App::stopAll() {
+    m_musicTry = {};
     if (m_boardFrom < 0.0 && stopToEnd()) return;
     stopRows();
     const bool idle = !m_sound.active && !m_music.active && m_mixer.stats().realVoices + m_mixer.stats().virtualVoices == 0;
@@ -190,9 +192,10 @@ void App::updateDecks() {
     m_parts.clear();
     if (m_sound.active) m_mixer.parts(m_sound.handle, m_parts);
     updateValues();
+    if (!m_musicTry.to.empty() && m_time >= m_musicTry.when) playMusic(std::string(m_musicTry.to), 0.0); // goes over as in the game
     if (m_music.active && !m_music.paused) {
         const MusicInfo info = m_mixer.music();
-        m_music.waiting = info.track != m_music.name;
+        m_music.waiting = info.track != m_music.name && info.playlist != m_music.name; // of a playlist, `track` is the one it is at
         if (!m_music.waiting && info.length > 0.0) m_music.at = info.seconds;
         if (m_music.waiting && info.next != m_music.name && m_time - m_music.began > 0.3) { // ended, or never started
             m_music.active = m_music.waiting = false;

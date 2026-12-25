@@ -91,8 +91,8 @@ const T* named(const std::vector<T>* items, const std::string& name) {
 }
 
 // Fields of the event editor (EventParams.cpp). idField: the name of a part of an event, applied when typing ends, and only if it is free; true when
-// it changed. dragged: a value the mouse just changed gets a short number, a typed one stays
-bool idField(std::string& id, const std::function<bool(const std::string&)>& free, std::string& error);
+// it changed. music: words with a meaning in music are refused too. dragged: a value the mouse just changed gets a short number, a typed one stays
+bool idField(std::string& id, const std::function<bool(const std::string&)>& free, std::string& error, bool music = false);
 void dragged(float& v, float range);
 
 // A name field that only takes valid, unused names; the renaming happens when editing ends. status: why not (App.cpp)

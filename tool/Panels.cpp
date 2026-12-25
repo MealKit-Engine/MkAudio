@@ -103,7 +103,10 @@ void App::goTo(const Problem& p) {
         m_shell.dock.show("Event");
     } else if (p.kind == "music") {
         for (size_t i = 0; i < m_file.music.size(); ++i)
-            if (m_file.music[i].name == p.name) m_musicSelected = static_cast<int>(i);
+            if (m_file.music[i].name == p.name) {
+                m_musicSelected = static_cast<int>(i);
+                if (const std::string section = markerIn(p.detail); holds(m_file.music[i].sections, section)) m_sectionShown = section;
+            }
         m_shell.dock.show("Music");
     } else if (p.kind == "mixbus") {
         m_shell.dock.show("Buses");

@@ -1,8 +1,9 @@
-// What the tool keeps by the name of an event, through undo, redo and a reload (tool/ToolState.h), its edits of effects and snapshots (tool/Mixing.h), markers (tool/Markers.h), and its files in the user's folder (tool/UserStore.h)
+// What the tool keeps by the name of an event, through undo, redo and a reload (tool/ToolState.h), its edits of effects and snapshots (tool/Mixing.h), markers (tool/Markers.h), music (tool/MusicEdit.h), and its files in the user's folder (tool/UserStore.h)
 #include "TestKit.h"
 
 #include "../tool/Markers.h"
 #include "../tool/Mixing.h"
+#include "../tool/MusicEdit.h"
 #include "../tool/ToolState.h"
 #include "../tool/UserStore.h"
 
@@ -13,6 +14,7 @@
 #include <sstream>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 using namespace mkaudio;
@@ -350,6 +352,129 @@ void testNameHeader() {
     std::filesystem::remove_all(dir, ec);
 }
 
+void testMusicBars() {
+    const auto near = [](double a, double b) { return std::fabs(a - b) < 1e-5; };
+    MusicDef d;
+    d.bpm = 120.0f, d.offset = 0.5f; // bars of 2 s from 0.5
+    CHECK(near(nearestBar(d, 2.4), 2.5) && near(nearestBar(d, 0.1), 0.0) && near(nearestBeat(d, 2.8), 3.0));
+    // At 5.5 s, one second into the third bar, 3/4 at 60: that bar ends early and still counts
+    TempoDef slow;
+    slow.at = 5.5f, slow.bpm = 60.0f, slow.beats = 3;
+    d.tempos = {slow};
+    const std::vector<TempoPart> map = tempoMap(d);
+    CHECK(map.size() == 2 && map[1].bar == 3 && map[1].beats == 3 && near(map[1].beat, 1.0));
+    CHECK(near(nearestBar(d, 5.3), 5.5) && near(nearestBar(d, 8.0), 8.5) && near(nearestBeat(d, 7.4), 7.5));
+    // One without beats keeps them; one that goes back in time isn't used
+    TempoDef fast, back;
+    fast.at = 11.5f, fast.bpm = 180.0f;
+    back.at = 3.0f, back.bpm = 90.0f;
+    d.tempos = {slow, fast, back};
+    CHECK(tempoMap(d).size() == 3 && tempoMap(d)[2].beats == 3 && tempoMap(d)[2].bar == 5);
+}
+
+void testMusicSections() {
+    const auto near = [](double a, double b) { return std::fabs(a - b) < 1e-5; };
+    MusicDef d;
+    d.name = "battle";
+    d.loop = true, d.loopStart = 8.0f;
+    useSections(d);
+    CHECK(d.sections.size() == 2 && d.sections[0].name == "intro" && d.sections[1].name == "main");
+    CHECK(d.jumps.size() == 1 && d.jumps[0].from == "main" && d.jumps[0].to == "main" && d.jumps[0].at == "end" && d.jumps[0].conditions.empty());
+    CHECK(near(sectionEnd(d, 0, 40.0), 8.0) && near(sectionEnd(d, 1, 40.0), 40.0));
+    CHECK(sectionAt(d, 3.0, 40.0) == 0 && sectionAt(d, 8.0, 40.0) == 1 && sectionAt(d, 40.0, 40.0) == -1);
+    MusicDef once;
+    once.loop = false;
+    useSections(once);
+    CHECK(once.sections.size() == 1 && once.jumps.empty()); // it ends, as before
+
+    // The second half is where the section ends now, so its jump goes there
+    CHECK(splitSection(d, 24.0, 40.0) == "section" && d.sections.size() == 3 && d.jumps[0].from == "section" && d.jumps[0].to == "main");
+    CHECK(near(sectionEnd(d, 1, 40.0), 24.0) && splitSection(d, 24.0, 40.0).empty());
+
+    // Borders of sections that touch move together, and no section disappears
+    moveSectionEnd(d, 0, 10.0, 40.0);
+    CHECK(near(d.sections[0].to, 10.0) && near(d.sections[1].from, 10.0));
+    moveSectionStart(d, 1, 30.0, 40.0);
+    CHECK(d.sections[1].from < 24.0f && d.sections[0].to == d.sections[1].from);
+    moveSectionEnd(d, 2, 36.0, 40.0);
+    CHECK(near(d.sections[2].to, 36.0));
+    moveSection(d, 2, 100.0, 40.0);
+    CHECK(near(d.sections[2].from, 28.0) && near(d.sections[2].to, 40.0));
+
+    CHECK(freeSection(d, "intro") == "intro_2" && freeSection(d, "end") == "end_2" && freeMarker(d, "same") == "same_2" && reservedInMusic("none") && !reservedInMusic("main"));
+    std::vector<int> items{1, 2, 3, 4};
+    moveItem(items, 0, 2);
+    CHECK(items == std::vector<int>({2, 3, 1, 4}));
+    moveItem(items, 3, 0);
+    CHECK(items == std::vector<int>({4, 2, 3, 1}));
+}
+
+void testMusicRenames() {
+    std::vector<MusicDef> music(4);
+    music[0].name = "boss", music[1].name = "boss.phase2", music[2].name = "calm", music[3].name = "list";
+    SectionDef a, b;
+    a.name = "a", b.name = "phase2", b.from = 8.0f;
+    music[0].sections = {a, b};
+    music[0].markers = {{"drop", 2.0f}};
+    JumpDef j;
+    j.from = "a", j.to = "phase2", j.at = "drop";
+    music[0].jumps = {j};
+    EnterDef track, section, marker, any;
+    track.from = "boss.phase2"; // the track of that name, not the section
+    section.from = "boss.a";
+    marker.from = "boss", marker.at = "drop";
+    any.from = "*", any.at = "drop";
+    music[2].enters = {track, section, marker, any};
+    music[3].tracks = {"calm", "boss"};
+    CHECK(enterFrom(music, "boss.phase2") == std::pair(std::string("boss.phase2"), std::string()) && enterFrom(music, "boss.a") == std::pair(std::string("boss"), std::string("a")));
+
+    renameSection(music, 0, "a", "intro");
+    renameMarker(music, 0, "drop", "hit");
+    CHECK(music[0].jumps[0].from == "intro" && music[0].jumps[0].at == "hit" && music[2].enters[1].from == "boss.intro" && music[2].enters[2].at == "hit" && music[2].enters[3].at == "drop");
+    renameTrack(music, "boss", "king");
+    CHECK(music[0].name == "king" && music[2].enters[0].from == "boss.phase2" && music[2].enters[1].from == "king.intro" && music[2].enters[2].from == "king");
+    CHECK(music[3].tracks == std::vector<std::string>({"calm", "king"}));
+    removeSection(music, 0, "intro");
+    CHECK(music[0].sections.size() == 1 && music[0].jumps.empty() && music[2].enters.size() == 3);
+}
+
+void testMusicStems() {
+    MusicDef d;
+    d.stems = {{"music/bass.wav", {}}, {"music/drums.wav", {}}, {"other/bass.wav", {}}};
+    d.stemParam = "tension";
+    CHECK(ownStems(d) && d.stems.empty() && d.stemParam.empty() && d.stemItems.size() == 3);
+    CHECK(d.stemItems[0].name == "bass" && d.stemItems[1].name == "drums" && d.stemItems[2].name != "bass");
+    // The first always plays, the second comes in over the first half of the range, the third over the second
+    CHECK(d.params.size() == 1 && d.params[0].name == "tension" && d.curves.size() == 2 && d.curves[0].target == "drums.volume");
+    CHECK(curveValue(d.curves[0].points, 0.25f) == 0.5f && curveValue(d.curves[0].points, 0.5f) == 1.0f);
+    CHECK(curveValue(d.curves[1].points, 0.5f) == 0.0f && curveValue(d.curves[1].points, 1.0f) == 1.0f);
+
+    renameStem(d, "drums", "beat");
+    renameMusicParam(d, "tension", "threat");
+    CHECK(d.stemItems[1].name == "beat" && d.curves[0].target == "beat.volume" && d.curves[0].from == "threat");
+    StemGroupDef outer, inner;
+    outer.name = "all", inner.name = "low", inner.in = "all";
+    d.groups = {outer, inner};
+    d.stemItems[0].in = "low";
+    CHECK(insideGroup(d, "low", "all") && !insideGroup(d, "all", "low"));
+    renameStemGroup(d, "low", {}); // gone: what was in it moves up
+    CHECK(d.groups.size() == 1 && d.stemItems[0].in == "all");
+    renameStem(d, "beat", {});
+    CHECK(d.stemItems.size() == 2 && d.curves.size() == 1);
+
+    MusicDef odd;
+    odd.stems = {{"a.wav", {}}, {"b.wav", {}}};
+    odd.stemParam = "two words"; // can't be declared: nothing changes
+    CHECK(!ownStems(odd) && odd.stems.size() == 2);
+
+    ParamDef p;
+    p.name = "threat";
+    p.states = {{"calm", 0.0f}, {"boss", 1.0f}};
+    CHECK(conditionText(newCondition(p)) == "threat = calm");
+    p.states.clear();
+    CHECK(conditionText(newCondition(p)) == "threat >= 0.5");
+}
+
 } // namespace
 
 // Called by main() of MixerTests.cpp
@@ -367,4 +492,8 @@ void toolStateTests() {
     testOutputs();
     testMarkers();
     testNameHeader();
+    testMusicBars();
+    testMusicSections();
+    testMusicRenames();
+    testMusicStems();
 }

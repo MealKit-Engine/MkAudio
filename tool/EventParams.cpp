@@ -4,6 +4,7 @@
 #include "AppShared.h"
 #include "CurveEditor.h"
 #include "EffectEditor.h"
+#include "MusicEdit.h"
 #include "Shorthand.h"
 #include "Strings.h"
 
@@ -132,13 +133,14 @@ CurveView viewOf(const EventDef& e, const std::string& target, float xMin, float
 } // namespace
 
 // The name of a part of an event: applied when typing ends, and only if it is free. True when it changed
-bool idField(std::string& id, const std::function<bool(const std::string&)>& free, std::string& error) {
+bool idField(std::string& id, const std::function<bool(const std::string&)>& free, std::string& error, bool music) {
     char text[64];
     std::snprintf(text, sizeof(text), "%s", id.c_str());
     ImGui::InputText("##id", text, sizeof(text));
     if (!ImGui::IsItemDeactivatedAfterEdit() || id == text) return false;
     const std::string next = text;
     if (!validId(next)) error = tr("Names of parts use letters, digits, _ and - only");
+    else if (music && reservedInMusic(next)) error = trf("%s has a meaning of its own in jumps and transitions", next.c_str());
     else if (!free(next)) error = trf("Name already used: %s", next.c_str());
     else {
         id = next;
@@ -173,11 +175,11 @@ bool App::partHeader(const std::string& name, const std::string& detail, bool ow
 }
 
 // With several events selected a new name would look like one part gone and another one added, and the others would lose their values: it is off then
-bool App::partName(std::string& id, const std::function<bool(const std::string&)>& free) {
+bool App::partName(std::string& id, const std::function<bool(const std::string&)>& free, bool music) {
     const bool many = !m_others.empty();
     std::string next = id, error;
     ImGui::BeginDisabled(many);
-    const bool renamed = idField(next, free, error) && !many; // typing may end because more events were selected
+    const bool renamed = idField(next, free, error, music) && !many; // typing may end because more events were selected
     ImGui::EndDisabled();
     if (many) ImGui::SetItemTooltip("%s", tr("Select one event to rename its parts"));
     else if (!error.empty()) notify(error, true);

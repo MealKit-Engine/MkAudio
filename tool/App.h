@@ -260,7 +260,6 @@ private:
     void setPart(const std::string& key, const NodeDef& before, const NodeDef& after);
     // Clip files (ClipFiles.cpp): the waveform editor, dropped files, clips that another program renders over
     void drawClipEditor(EventDef& e, const std::string& key, const std::string& clip, const PartInfo* now);
-    void drawMusicEditor(MusicDef& d, bool onDeck);
     void playSeam(const EventDef& e, const NodeDef& n, double end);
     const FineWave* fineWave(const std::string& path);
     void updateFines();
@@ -365,7 +364,7 @@ private:
     bool drawMarkerSection(std::vector<MarkerDef>& markers, const std::vector<MarkerDef>* base, bool mixed, const std::string& owner,
                            const std::function<std::string(const std::string&)>& freeName);
     void drawEventMarkers(EventDef& e);
-    void drawMusicMarkers(MusicDef& d);
+    void drawMusicMarkers(size_t index); // of m_file.music
     struct MarkerRows { // as the list shows them
         std::string owner; // "event/ui.click"
         std::vector<int> order;
@@ -436,8 +435,49 @@ private:
     }
     std::string clipCombo(const char* id, const char* preview);
     std::string clipList(); // the same in a popup that is open
+    // Music (MusicPanel.cpp, MusicTimeline.cpp). index: of m_file.music, where a rename reaches other tracks too
     void drawMusic();
-    bool partName(std::string& id, const std::function<bool(const std::string&)>& free); // idField, off while several events are selected (EventParams.cpp)
+    void drawMusicTransport(MusicDef& d, bool onDeck);
+    void drawMusicInGame(const MusicDef& d);
+    bool musicInGames() const;
+    void musicInGame(const std::string& body); // POST audio/music
+    void drawMusicTimeline(MusicDef& d, bool onDeck);
+    void drawMusicRibbon(MusicDef& d, bool onDeck, WaveView& view, double length);
+    static void eachBar(const MusicDef& d, const WaveView& view, double length, double scale, double room, const std::function<void(double, uint32_t)>& visit);
+    void drawSections(size_t index);
+    void drawConditions(const MusicDef& d, JumpDef& j);
+    void drawFill(FillDef& f);
+    void drawStems(MusicDef& d, bool onDeck);
+    void drawStem(MusicDef& d, StemDef& s);
+    void drawStemGroups(MusicDef& d);
+    static void stemGroupCombo(const MusicDef& d, std::string& in, const std::string& self);
+    static void orderCombo(const char* id, Container& order);
+    void drawMusicParams(MusicDef& d);
+    void drawEnters(MusicDef& d);
+    static void drawLanding(const MusicDef& d, EnterDef& e, bool silence);
+    void tryEnter(const MusicDef& d, const EnterDef& e);
+    void drawPlaylist(MusicDef& d);
+    void drawTrackFields(size_t index, bool playlist);
+    struct MusicRibbon { // what the mouse holds of the ruler and the sections
+        enum class Drag : uint8_t { None, Seek, Tempo, Start, End, Whole };
+        std::string track;
+        Drag drag = Drag::None, menu = Drag::None;
+        int index = -1, menuIndex = -1;
+        double grab = 0.0, menuAt = 0.0;
+        bool moved = false;
+    };
+    MusicRibbon m_ribbon;
+    std::string m_sectionShown;  // whose jumps the panel shows
+    std::string m_playlistShown; // stays a playlist while its last track is gone
+    struct MusicTry {
+        std::string to;
+        double when = 0.0; // m_time
+    };
+    MusicTry m_musicTry;                        // the switch "Try" makes after the other track played a little
+    std::map<std::string, float> m_musicParams; // what the preview says for global parameters, by name
+    std::vector<uint32_t> m_noMusicOrders;      // running games (pid) whose engine doesn't know audio/music
+    // idField, off while several events are selected (EventParams.cpp). music: also without the words `jump` and `enter` have (reservedInMusic)
+    bool partName(std::string& id, const std::function<bool(const std::string&)>& free, bool music = false);
     // Effects and sends, of a bus or an event (EffectEditor.cpp)
     void drawEffect(EffectDef& d, const EffectDef* base, const std::string& bus, float gain);
     void drawEffectList(std::vector<EffectDef>& effects, const std::vector<EffectDef>* base, size_t most, const std::string& bus, const std::vector<EffectInfo>* now,
@@ -702,7 +742,6 @@ private:
     std::map<std::string, std::deque<std::pair<double, float>>> m_trails; // of its modulators: m_time, value
     float m_distance = 3.0f;
     float m_occlusion = 0.0f;
-    float m_stemParam = 0.0f;
     ReverbParams m_reverb;
     int m_musicSelected = -1;
     char m_musicRename[64] = {};
