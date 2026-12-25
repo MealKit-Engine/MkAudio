@@ -78,7 +78,6 @@ void App::updateProblems() {
             m_problems = std::move(done.problems);
             m_checkedText = std::move(done.text);
             m_surfaces = std::move(done.surfaces);
-            m_playedKinds = std::move(done.played);
         }
     }
     if (m_project.empty() || !std::exchange(m_checkAsked, false)) return;
@@ -89,16 +88,16 @@ void App::updateProblems() {
     CheckOptions options;
     options.audioFiles = m_clipFiles;
     m_checkJob = std::async(std::launch::async, [text = writeEvents(m_file), file = std::move(resolved), options = std::move(options), assets = pathOf(assetsDir()), texts = m_allTexts, project = pathOf(m_project)]() mutable {
-        std::map<std::string, PlayedKind> played;
-        codeOptions(project, codeFolders(project), file, options, &played);
+        codeOptions(project, codeFolders(project), file, options);
         voiceOptions(assets, texts, options);
         options.surfaces = sceneSurfaces(assets);
-        return CheckJob{text, checkEvents(file, options), options.surfaces, std::move(played)};
+        return CheckJob{text, checkEvents(file, options), options.surfaces};
     });
 }
 
 // Shows what a problem is about
 void App::goTo(const Problem& p) {
+    if (p.issue == Issue::UnknownPlayed) return; // there is nothing yet
     if (p.issue == Issue::MarkerOutside) showMarker(p.kind, p.name, markerIn(p.detail), true);
     if (p.kind == "event") {
         select(p.name);
@@ -155,7 +154,7 @@ void App::drawProblems() {
             ImGui::TableNextColumn();
             if (ImGui::Selectable(p.name.empty() ? tr("whole project") : p.name.c_str(), false, ImGuiSelectableFlags_SpanAllColumns)) goTo(p);
             const std::string played = p.issue == Issue::UnknownPlayed ? playedIn(p.detail) : std::string();
-            const PlayedKind kind = playedKind(m_playedKinds, p.detail);
+            const PlayedKind kind = playedKind(p.kind);
             if (!played.empty() && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) create = played, createAs = kind;
             if (!played.empty() && ImGui::BeginPopupContextItem("##create")) {
                 if (ImGui::MenuItem(kind == PlayedKind::Music ? tr("Create this track") : kind == PlayedKind::Snapshot ? tr("Create this snapshot") : tr("Create this event"))) create = played, createAs = kind;

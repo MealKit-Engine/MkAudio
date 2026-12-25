@@ -83,9 +83,8 @@ inline std::vector<std::filesystem::path> codeFolders(const std::filesystem::pat
         if (std::filesystem::is_directory(project / folder, ec)) out.push_back(project / folder);
     return out;
 }
-// Fills CheckOptions::code and ::played. Without code nothing is said about names: they would all look unused. kinds: for playedKind
-inline void codeOptions(const std::filesystem::path& project, const std::vector<std::filesystem::path>& folders, const EventFile& file, CheckOptions& out,
-                        std::map<std::string, PlayedKind>* kinds = nullptr) {
+// Fills CheckOptions::code and ::played. Without code nothing is said about names: they would all look unused
+inline void codeOptions(const std::filesystem::path& project, const std::vector<std::filesystem::path>& folders, const EventFile& file, CheckOptions& out) {
     std::error_code ec;
     bool any = false;
     const auto files = [&](const std::filesystem::path& root, const auto& visit) {
@@ -114,10 +113,6 @@ inline void codeOptions(const std::filesystem::path& project, const std::vector<
             any = true;
             for (PlayedName& n : playedNames(*text)) {
                 n.file = shown(p);
-                if (kinds && n.call && !n.prefix && !n.constant) {
-                    kinds->emplace(n.name, n.kind); // the first one counts, as in checkPlayed
-                    kinds->emplace(n.name + " (" + n.file + ":" + std::to_string(n.line) + ")", n.kind); // a track and an event can have the same name
-                }
                 out.played.push_back(std::move(n));
             }
         });
@@ -141,11 +136,8 @@ inline void codeOptions(const std::filesystem::path& project, const std::vector<
 }
 // "push (src/Push.cpp:41)" of Issue::UnknownPlayed: the name
 inline std::string playedIn(std::string_view detail) { return std::string(detail.substr(0, detail.find(" ("))); }
-// What it would have to be there as
-inline PlayedKind playedKind(const std::map<std::string, PlayedKind>& kinds, const std::string& detail) {
-    const auto exact = kinds.find(detail), named = exact != kinds.end() ? exact : kinds.find(playedIn(detail));
-    return named == kinds.end() ? PlayedKind::Event : named->second;
-}
+// What it has to be there as, by Problem::kind of that issue
+inline PlayedKind playedKind(std::string_view kind) { return kind == "music" ? PlayedKind::Music : kind == "snapshot" ? PlayedKind::Snapshot : PlayedKind::Event; }
 
 // ---------------------------------------------------------------- How clips are packed
 

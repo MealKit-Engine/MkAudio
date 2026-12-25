@@ -845,13 +845,11 @@ private:
         std::string text; // the events as they were checked
         std::vector<Problem> problems;
         std::vector<std::string> surfaces;
-        std::map<std::string, PlayedKind> played;
     };
     void checkProblems();
     void updateProblems();
     void goTo(const Problem& p);
     std::vector<Problem> m_problems;
-    std::map<std::string, PlayedKind> m_playedKinds; // names the code plays and nobody defined: what they would be
     std::string m_checkedText;
     bool m_checkAsked = false;
     std::future<CheckJob> m_checkJob;

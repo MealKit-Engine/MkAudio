@@ -19,7 +19,6 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
-#include <map>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -892,9 +891,16 @@ void testSoundNames() {
     CHECK(eventBehind(std::string(1, kFileMark) + "a.wav").empty() && eventBehind("").empty());
     CHECK(heardFile("synth-123.wav") && heardFile("shipped-9.opus") && !heardFile("synth-wind.wav") && !heardFile("synth-.wav") && !heardFile("synth-12") && !heardFile("a.wav"));
     CHECK(namesSounds(".fx") && namesSounds(".bindings") && namesSounds(".c") && !namesSounds(".events") && !namesSounds(".wav"));
-    std::map<std::string, PlayedKind> kinds = {{"calm", PlayedKind::Music}, {"calm (src/A.cpp:4)", PlayedKind::Music}, {"calm (src/B.cpp:9)", PlayedKind::Event}, {"night", PlayedKind::Snapshot}};
-    CHECK(playedKind(kinds, "calm (src/B.cpp:9)") == PlayedKind::Event && playedKind(kinds, "calm (elsewhere)") == PlayedKind::Music);
-    CHECK(playedKind(kinds, "night (src/A.cpp:1)") == PlayedKind::Snapshot && playedKind(kinds, "push (src/A.cpp:1)") == PlayedKind::Event);
+    // As checkEvents tells it: the kind of what has to be made, and its name
+    EventFile file;
+    CheckOptions options;
+    options.code = true;
+    options.played = playedNames("play(\"push\");\nplayMusic(\"calm\");\nsetSnapshot(\"night\", true);\n");
+    for (PlayedName& n : options.played) n.file = "src/A.cpp";
+    std::vector<std::pair<std::string, PlayedKind>> unknown;
+    for (const Problem& p : checkEvents(file, options))
+        if (p.issue == Issue::UnknownPlayed) unknown.emplace_back(playedIn(p.detail), playedKind(p.kind));
+    CHECK((unknown == std::vector<std::pair<std::string, PlayedKind>>{{"push", PlayedKind::Event}, {"calm", PlayedKind::Music}, {"night", PlayedKind::Snapshot}}));
 }
 
 void testGameSession() {
