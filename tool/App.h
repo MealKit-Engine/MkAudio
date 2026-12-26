@@ -23,6 +23,7 @@
 #include <mkkit/Shell.h>
 #include <mkkit/Status.h>
 #include <mkkit/Strings.h>
+#include <mkkit/Recovery.h>
 #include <mkkit/UndoStack.h>
 
 #include <mkcontract/Client.h>
@@ -550,6 +551,8 @@ private:
     void drawProblems();
     void drawLive();
     void drawUnsavedDialog();
+    void keepUnsaved(); // for a crash, and the question about what one left (mkkit/Recovery.h)
+    mkkit::Recovery m_recovery;
     void drawStatusBar();
     void layoutDocks(unsigned dockspace);
 

@@ -142,6 +142,7 @@ bool App::init(const std::string& projectDir, const std::string& userDir) {
 }
 
 void App::shutdown() {
+    m_recovery.close();
     m_livePreview.stop(); // the games go back to the saved file
     stopCallbacks();
     stopVoices();
@@ -275,6 +276,7 @@ bool App::openProject(const std::string& dir) {
     m_sayGiven.clear();
     refreshVoices();
     load();
+    m_recovery.open(m_userDir, m_project);
     scanClips();
     refreshLive(true);
     return true;
@@ -604,6 +606,7 @@ void App::frame(double dt) {
         applyAudition();
         applyToMixer();
         applyOutput();
+        keepUnsaved();
         snapshot();
         updateLivePreview();
     }
@@ -1681,6 +1684,27 @@ void App::drawLive() {
 }
 
 // Before a quit or another project: nothing is saved or dropped without the answer
+// The events with the dialogue texts that aren't written yet, as an undo step holds them
+void App::keepUnsaved() {
+    const std::string file = std::string("assets/") + kEventsFile;
+    const bool ok = m_recovery.update(m_time, [&] {
+        std::vector<mkkit::RecoveryFile> files;
+        if (dirty()) files.push_back({file, stateText()});
+        return files;
+    });
+    if (!ok) m_notices.warn(mkkit::recoveryWriteProblem());
+    if (mkkit::recoveryDialog(m_recovery, iconFont) != mkkit::RecoveryAnswer::Recover) return;
+    for (const mkkit::RecoveryFile& f : m_recovery.take()) {
+        if (f.path != file) continue;
+        const Shown shown = shownNow();
+        parseEvents(f.text, m_file);
+        m_texts = readNote(f.text);
+        foldTexts();
+        showAgain(shown);
+        if (m_selected < 0 && !m_file.events.empty()) m_selected = 0;
+    } // snapshot() makes it one undo step
+}
+
 void App::drawUnsavedDialog() {
     const bool asked = m_quitAsked || !m_nextProject.empty();
     if (!asked) m_sessionLeave = false;

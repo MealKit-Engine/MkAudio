@@ -8,7 +8,7 @@
 #   MKAUDIO_OPUS_DIR        source folder of libopus 1.5.2 with a config.h: Ogg Opus clips, target mkaudio_opus (mkaudio/Opus.h)
 #   MKAUDIO_OPUS_TARGET     a target that is built from it already (MealKit has one)
 cmake_minimum_required(VERSION 3.25)
-project(mkaudio VERSION 0.18.0 LANGUAGES C CXX)
+project(mkaudio VERSION 0.18.1 LANGUAGES C CXX)
 
 if(NOT MKAUDIO_MINIAUDIO_DIR)
     set(MKAUDIO_MINIAUDIO_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/miniaudio)

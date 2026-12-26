@@ -53,6 +53,15 @@ constexpr Translation kKorean[] = {
     {"and %d more", "외 %d개"},
     {"Save", "저장"},
     {"Don't save", "저장 안 함"},
+    // Recovery after a crash
+    {"Unsaved work", "저장하지 않은 작업"},
+    {"The program ended without saving. Recover the changes?", "저장하지 않고 프로그램이 끝났어요. 변경한 내용을 복구할까요?"},
+    {"Kept %s", "%s에 보관"},
+    {"* The file has changed since. Saving the recovered version replaces it.", "* 그 뒤에 파일이 바뀌었어요. 복구한 내용을 저장하면 파일을 덮어써요."},
+    {"Recover", "복구"},
+    {"Delete", "삭제"},
+    {"Ask later", "나중에 묻기"},
+    {"Unsaved work can't be kept for recovery (disk full or no access). Save often.", "복구용으로 작업을 보관할 수 없어요 (디스크가 가득 찼거나 접근할 수 없음). 자주 저장하세요."},
 };
 
 const Strings& table() {

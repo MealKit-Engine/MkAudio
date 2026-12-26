@@ -10,7 +10,7 @@
 # Functions: mkkit_embed_file(<target> <file> <symbol>) (cmake/EmbedFile.cmake), for the app icon PNG
 # Standalone (the kit's own tests): cmake -S . -B build/linux -G Ninja && cmake --build build/linux && ctest --test-dir build/linux
 cmake_minimum_required(VERSION 3.25)
-project(mkkit VERSION 0.13.0 LANGUAGES CXX)
+project(mkkit VERSION 0.14.0 LANGUAGES CXX)
 
 option(MKKIT_BUILD_TESTS "Build MkKit tests" ${PROJECT_IS_TOP_LEVEL})
 set(MKKIT_IMGUI_VERSION "1.92.9b")
@@ -37,6 +37,8 @@ add_library(mkkit_strings ${MKKIT_LIBRARY_TYPE}
     include/mkkit/FuzzyMatch.h
     include/mkkit/UndoStack.h
     include/mkkit/KitText.h
+    include/mkkit/Recovery.h
+    src/Recovery.cpp
     src/Strings.cpp
     src/Language.cpp
     src/KitText.cpp)
