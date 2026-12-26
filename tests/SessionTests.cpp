@@ -275,6 +275,7 @@ void testSound() {
     float heard = 0.0f, mixed = 0.0f; // mono
     for (const float x : s) heard = std::fmax(heard, std::fabs(x));
     for (size_t i = 0; i + 1 < with.size(); i += 2) mixed = std::fmax(mixed, std::fabs(0.5f * (with[i] + with[i + 1])));
+    mixed = std::fmin(mixed, 1.0f); // a recording holds no more
     CHECK(mixed > 0.01f && heard > 0.6f * mixed && heard < 1.3f * mixed);
 }
 

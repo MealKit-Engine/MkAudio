@@ -92,12 +92,12 @@ void testPlays() {
         const auto free = twice(""), again = twice(""), own = twice("air.seed 7\n");
         CHECK(free[0] != free[1] && free == again && own[0] == own[1]);
     }
-    { // a tone repeats when its event loops
+    { // a tone repeats when its event loops. The first update of a loop moves it on by its own time, 1/60 s
         Quiet q;
         q.mixer.setEvents(eventsOf("event t\nspatial false\nloop true\nsynth a ui\na.length 0.1\na.decay 0.02\n"));
         q.mixer.play2D("t");
         const std::vector<float> s = renderLeft(q.mixer, 1.0);
-        for (const double at : {0.0, 0.3, 0.8}) CHECK(peakOf(s, at, at + 0.03) > 0.1f);
+        for (const double at : {0.08, 0.28, 0.78}) CHECK(peakOf(s, at, at + 0.03) > 0.1f && peakOf(s, at + 0.05, at + 0.09) < 0.01f);
     }
     { // on a timeline, with a mark
         Quiet q;

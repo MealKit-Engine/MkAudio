@@ -239,6 +239,7 @@ void testSurround() {
         p.mixer.stop(h);
         p.run(0.1);
         p.mixer.play2D("flat"); // front left and right, as in stereo
+        p.run(0.05);            // miniaudio plays a chunk again that a bus held when its last sound ended
         s = p.run(0.2);
         CHECK(closeTo(s[0], kLevel, 0.01) && closeTo(s[1], kLevel, 0.01) && s[2] == 0.0f && s[3] == 0.0f && s[4] == 0.0f && s[5] == 0.0f);
     }
@@ -277,7 +278,7 @@ void testSub() {
     p.mixer.setSnapshots({deep});
     p.mixer.play2D("low");
     CHECK(p.settled()[3] == 0.0f);
-    p.mixer.setSnapshot("deep");
+    p.mixer.setSnapshot("deep", true);
     CHECK(p.settled()[3] > 0.8f * kLevel);
 }
 

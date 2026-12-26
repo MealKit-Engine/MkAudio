@@ -4,6 +4,7 @@
 #include "TestKit.h"
 
 #include "../src/Vorbis.h"
+#include "mkaudio/Check.h"
 
 #include <algorithm>
 #include <string>
@@ -17,6 +18,9 @@ namespace {
 constexpr uint64_t kAhead = 2400;  // frames playMusic starts after its call
 constexpr uint64_t kBar = 19200;   // 600 beats a minute, 4 in a bar
 constexpr uint64_t kBeat = 4800;
+// Miniaudio's resampler holds a frame back wherever it is: in both buses (music and master), so all of it is heard that much later, and in events and tracks
+// without sections, which are one more behind. Sections go without it
+constexpr uint64_t kDelay = 2, kPlain = 1;
 const std::string kSong = "mkaudio_m_song.wav", kOther = "mkaudio_m_other.wav", kStemA = "mkaudio_m_a.wav", kStemB = "mkaudio_m_b.wav", kStemC = "mkaudio_m_c.wav",
                   kFill = "mkaudio_m_fill.wav";
 const std::string kGoldenMusic = std::string(MKAUDIO_TESTS_DIR) + "/golden/music";
@@ -51,8 +55,9 @@ struct Player { // a mixer that decodes its music whole, and all it played (left
             for (uint64_t i = 0; i < n; ++i) left.push_back(out[static_cast<size_t>(i) * 2]);
         }
     }
-    float at(uint64_t frame) const { return frame < left.size() ? left[static_cast<size_t>(frame)] : -1.0f; }
+    float at(uint64_t frame) const { return frame + kDelay < left.size() ? left[static_cast<size_t>(frame + kDelay)] : -1.0f; } // that was due then
     bool is(uint64_t from, uint64_t to, float level) const { // all of [from, to)
+        if (to <= left.size()) to = std::min(to, left.size() - kDelay); // the rest is still on its way
         for (uint64_t i = from; i < to; ++i)
             if (std::fabs(at(i) - level) > 0.001f) {
                 std::printf("  frame %llu is %g, not %g\n", static_cast<unsigned long long>(i), static_cast<double>(at(i)), static_cast<double>(level));
@@ -192,6 +197,8 @@ void testFlow() {
         p.run(10 * kBar);
         sounds[sections ? 1 : 0] = p.left;
     }
+    sounds[0].erase(sounds[0].begin(), sounds[0].begin() + kPlain);
+    sounds[1].resize(sounds[0].size());
     CHECK(sounds[0] == sounds[1]);
     { // "Use sections" on a track that loops
         Player p;
@@ -201,6 +208,7 @@ void testFlow() {
         p.mixer.setMusic({d});
         p.mixer.playMusic("song");
         p.run(10 * kBar);
+        p.left.resize(sounds[0].size());
         CHECK(p.left == sounds[0]);
     }
 }
@@ -216,7 +224,7 @@ void testFills() {
         p.mixer.playMusic("song");
         p.run(kAhead + 3 * kBar);
         const uint64_t out = kAhead + kBar, in = out + 2 * kBeat;
-        CHECK(p.is(out - 100, out, 0.1f) && p.is(out, in, there ? 0.05f : 0.0f) && p.is(in, in + kBar, 0.4f));
+        CHECK(p.is(out - 100, out, 0.1f) && p.is(out + kPlain, in, there ? 0.05f : 0.0f) && p.is(in + kPlain, in + kBar, 0.4f));
         CHECK(culls(p.mixer, "roll", "missing fill") == (there ? 0u : 1u));
     }
     { // Loaded again while the fill plays: it still goes where it was about to
@@ -230,8 +238,8 @@ void testFills() {
         p.run(out + 960);
         d.bus = "ui"; // all files are opened again
         p.mixer.setMusic({d});
-        p.run(kBar + 2 * kBeat);
-        CHECK(p.is(out + 960, in, 0.05f) && p.is(in, in + kBar - 1000, 0.4f) && p.mixer.music().section == "c");
+        p.run(kBar + 2 * kBeat - 1920); // c still plays
+        CHECK(p.is(out + 960, in, 0.05f) && p.is(in + kPlain, in + kBar - 1000, 0.4f) && p.mixer.music().section == "c");
     }
     { // Another word before the jump takes it back, and its fill
         Player p;
@@ -274,6 +282,7 @@ void testTransitions() {
         if (at) p.mixer.playMusic("other", *at);
         else p.mixer.playMusic("other");
         p.run(3 * kBar);
+        p.left.erase(p.left.begin(), p.left.begin() + kDelay);
         return p.left;
     };
     const auto change = [](const std::vector<float>& s) { // the first frame of the other one
@@ -282,15 +291,15 @@ void testTransitions() {
     // From a: at the next beat, and at the same bar and beat. Bar 1 of a slower song is at twice the time: 0.5 plays up to bar 1
     std::vector<float> s = play(kBar + 100, nullptr);
     uint64_t at = change(s);
-    CHECK(at == kAhead + kBar + kBeat && closeTo(s[static_cast<size_t>(at)], 0.6, 0.001)); // bar 1, beat 1
+    CHECK(at == kAhead + kBar + kBeat + kPlain && closeTo(s[static_cast<size_t>(at)], 0.6, 0.001)); // bar 1, beat 1
     const Quantize bar = Quantize::Bar; // it takes the place of the point only
     s = play(kBar + 100, &bar);
     at = change(s);
-    CHECK(at == kAhead + 2 * kBar && closeTo(s[static_cast<size_t>(at)], 0.5, 0.001)); // bar 2 is past the end of it: around, to bar 0
+    CHECK(at == kAhead + 2 * kBar + kPlain && closeTo(s[static_cast<size_t>(at)], 0.5, 0.001)); // bar 2 is past the end of it: around, to bar 0
     // From another section: at its end, on the marker
     s = play(100, nullptr);
     at = change(s);
-    CHECK(at == kAhead + kBar && closeTo(s[static_cast<size_t>(at)], 0.6, 0.001));
+    CHECK(at == kAhead + kBar + kPlain && closeTo(s[static_cast<size_t>(at)], 0.6, 0.001));
 
     { // Plain tracks have a table, too
         Player p;
@@ -303,7 +312,7 @@ void testTransitions() {
         p.run(kAhead + 100);
         p.mixer.playMusic("other");
         p.run(kBar);
-        CHECK(change(p.left) == kAhead + kBeat && closeTo(p.at(kAhead + kBeat), 0.6, 0.001));
+        CHECK(change(p.left) == kAhead + kBeat + kDelay + kPlain && closeTo(p.at(kAhead + kBeat + kPlain), 0.6, 0.001));
     }
 }
 
@@ -436,7 +445,7 @@ void testPlaylists() {
         else if (way == 1) p.mixer.musicNext();
         else p.mixer.playMusic("other", Quantize::Bar);
         p.run(kAhead + 4800);
-        CHECK(p.is(at - 100, at, 0.0f) && p.is(at, at + 4800, way == 1 ? 0.1f : 0.5f));
+        CHECK(p.is(at - 100, at, 0.0f) && p.is(at + kPlain, at + 4800, way == 1 ? 0.1f : 0.5f));
         CHECK(p.mixer.music().track == (way == 1 ? "two" : "other") && p.mixer.music().playlist == (way == 1 ? "list" : ""));
     }
     { // On to the next one, and out of the list
@@ -552,7 +561,7 @@ void testOgg() {
         config.ppCustomBackendVTables = backends;
         config.customBackendCount = 1;
         ma_decoder decoder;
-        CHECK(ma_decoder_init_file(tone.c_str(), &config, &decoder) == MA_SUCCESS);
+        CHECK(ma_decoder_init_vfs(nullptr, tone.c_str(), &config, &decoder) == MA_SUCCESS); // as the mixer opens files: by a path alone miniaudio takes its own decoder
         CHECK(decoder.pBackendVTable == &g_vorbisDecoder);
         ma_uint64 length = 0, got = 0;
         CHECK(ma_decoder_get_length_in_pcm_frames(&decoder, &length) == MA_SUCCESS && length == 48000);
@@ -632,7 +641,7 @@ void testChanges() {
         const uint64_t at = p.left.size() + kAhead;
         p.mixer.playMusic("other", Quantize::Immediate);
         p.run(kBar);
-        CHECK(p.is(at - 100, at, 0.1f) && p.is(at, at + 9600, 0.5f));
+        CHECK(p.is(at - 100, at, 0.1f) && p.is(at + kPlain, at + 9600, 0.5f));
     }
     { // A long time between two updates: the jump comes late, and lands where it would be by then
         Player p;

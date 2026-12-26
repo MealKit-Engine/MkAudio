@@ -209,7 +209,7 @@ void testReturns() {
     }()});
     q.mixer.setAudition({.soloEvents = {"other"}});
     for (int again = 0; again < 2; ++again) {
-        q.mixer.playFile(kTone, 1.0f, true);
+        q.mixer.playFile(kTone, 1.0f, 0.0, true);
         renderLeft(q.mixer, 0.2);
         CHECK(closeTo(peakOf(renderLeft(q.mixer, 0.1), 0.0, 0.1) / full, 1.5, 0.01));
     }

@@ -84,7 +84,7 @@ bool Mixer::Impl::openStem(MusicTrack& t, const MusicDef& d, uint32_t index, uin
         }
         int64_t loopFrom = 0, loopTo = 0;
         const bool loop = g.program.region(section, loopFrom, loopTo);
-        if (!openMusic(s->sound, d.name, clip, bus(t.bus), static_cast<uint64_t>(from), loop, static_cast<uint64_t>(loopFrom), static_cast<uint64_t>(loopTo))) return false;
+        if (!openMusic(s->sound, d.name, clip, bus(t.bus), static_cast<uint64_t>(from), loop, static_cast<uint64_t>(loopFrom), static_cast<uint64_t>(loopTo), true)) return false;
         const uint64_t after = engineFrame(); // a device goes on while the file is opened
         if (at >= after + frames(kLate) || tries == 3) break;
         ma_sound_uninit(&s->sound); // once more, further on: a stream that seeks now wouldn't be in step
@@ -219,7 +219,7 @@ void Mixer::Impl::runGraph(MusicTrack& t, const MusicDef& d) {
         for (const uint32_t k : s.jumps) {
             const JumpDef& j = d.jumps[k];
             if (j.at != "immediate" || r.start >= soon || at <= soon || rule) continue;
-            if (std::find(r.missed.begin(), r.missed.end(), k) != r.missed.end() || !holds(d, j, value)) continue;
+            if (std::find(r.missed.begin(), r.missed.end(), k) != r.missed.end() || !mkaudio::holds(d, j, value)) continue;
             if (lucky(j)) rule = &j;
             else r.missed.push_back(k); // once in each run
         }
@@ -232,7 +232,7 @@ void Mixer::Impl::runGraph(MusicTrack& t, const MusicDef& d) {
             const JumpDef& j = d.jumps[k];
             if (ends && static_cast<int>(k) == s.line) break; // Section::way
             if (late && !ends && (j.at == "bar" || j.at == "beat")) continue; // the next one is as good
-            if (!holds(d, j, value) || !lucky(j)) continue;
+            if (!mkaudio::holds(d, j, value) || !lucky(j)) continue;
             rule = &j;
             break;
         }

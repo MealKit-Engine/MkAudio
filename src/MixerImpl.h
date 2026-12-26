@@ -298,6 +298,7 @@ struct MusicTrack {
     uint64_t risen = 0;          // its fade in is over
     bool held = false;           // as MusicStem::held, for `stems`
     bool filled = false;         // a fill plays before it
+    bool queued = false;         // its playlist went on to it by itself: until it begins, musicNext means this one
     uint64_t noticed = 0;        // beats and markers before this frame are told
     bool told = false, over = false; // its start, its end
     bool goesOn = false;         // restartMusic: another one plays on in its place, and it has no end
@@ -997,7 +998,8 @@ struct Mixer::Impl {
     void freeTrack(MusicTrack& t);
     // from: frames of the file. list: the playlist it plays in. as: it goes on with what this one had picked. false: no stem of it could be opened
     bool startTrack(const MusicDef& d, uint64_t at, uint64_t from, uint64_t fade, const std::string& list = {}, const MusicState* as = nullptr);
-    bool openMusic(ma_sound& s, const std::string& track, const ClipRef& clip, uint32_t bus, uint64_t from, bool loop, uint64_t loopFrom, uint64_t loopTo);
+    // exact: without the resampler, which holds a frame back. Tracks without sections go through it, as they always did
+    bool openMusic(ma_sound& s, const std::string& track, const ClipRef& clip, uint32_t bus, uint64_t from, bool loop, uint64_t loopFrom, uint64_t loopTo, bool exact = false);
     void playMusic(std::string_view name, const Quantize* at);
     void playMusicFrom(std::string_view name, double seconds);
     // Puts a track in the place of what plays. The engine frame it begins at, UINT64_MAX: it couldn't
@@ -1039,7 +1041,7 @@ struct Mixer::Impl {
     static uint32_t barsAt(const MusicState& g, const MusicRun& r, int64_t pos); // MusicInfo::bar
     bool startGraph(MusicTrack& t, const MusicDef& d, uint64_t at, int64_t from, uint64_t fade, const MusicState* as);
     bool openStem(MusicTrack& t, const MusicDef& d, uint32_t index, uint64_t at, uint32_t section, int64_t from, uint64_t fade);
-    static void stopStem(MusicStem& s, uint64_t at, uint64_t fade);
+    void stopStem(MusicStem& s, uint64_t at, uint64_t fade);
     void freeStems(MusicState& g, uint64_t frame); // those that are over
     void addRun(MusicState& g, uint64_t start, uint64_t left, uint32_t section, int64_t from); // left: the last one ends
     void runGraph(MusicTrack& t, const MusicDef& d); // decides what is due

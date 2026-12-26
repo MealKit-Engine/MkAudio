@@ -58,6 +58,7 @@ struct SpatialNode {
 namespace detail {
 
 inline std::atomic<uint32_t> g_spatialsMade{0};
+constexpr float kNothing = 1e-7f; // -140 dB. A lowpass before it never comes to 0 by itself
 
 inline void spatialProcess(ma_node* node, const float** in, ma_uint32* framesIn, float** out, ma_uint32* framesOut) {
     SpatialNode& n = *reinterpret_cast<SpatialNode*>(node);
@@ -69,7 +70,7 @@ inline void spatialProcess(ma_node* node, const float** in, ma_uint32* framesIn,
         to[0] = n.left[n.at];
         to[1] = n.right[n.at];
         n.mono[n.at] = 0.5f * (from[0] + from[1]);
-        silent = from[0] == 0.0f && from[1] == 0.0f ? std::min(silent + 1, 1u << 20) : 0;
+        silent = std::fabs(from[0]) < kNothing && std::fabs(from[1]) < kNothing ? std::min(silent + 1, 1u << 20) : 0;
         if (++n.at < kSpatialBlock) continue;
         n.at = 0;
         float* const ears[] = {n.left, n.right};

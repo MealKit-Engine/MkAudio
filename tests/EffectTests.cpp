@@ -5,6 +5,7 @@
 #include "../src/EffectDefs.h"
 #include "../src/Effects.h"
 #include "../src/Fft.h"
+#include "mkaudio/Events.h"
 
 #include <algorithm>
 #include <memory>

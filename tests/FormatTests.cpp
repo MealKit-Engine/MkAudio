@@ -338,7 +338,7 @@ void testFormat3Bad() {
                                "g.in g\n"
                                "marker k soon\n"         // 21
                                "none sounds\n"           // 22
-                               "synth s noise\n"         // 23 warning: of a later version
+                               "synth s noise\n"         // 23 a kind of a later version: kept
                                "g.weights 1 -1\n"        // 24
                                "chance nan\n"            // 25
                                "base a b\n"              // 26
@@ -350,9 +350,9 @@ void testFormat3Bad() {
     std::vector<uint32_t> errors, warnings;
     for (const ParseMessage& m : messages) (m.error ? errors : warnings).push_back(m.line);
     CHECK(errors == std::vector<uint32_t>({3, 4, 5, 8, 9, 10, 11, 12, 13, 15, 16, 19, 21, 22, 24, 25, 26}));
-    CHECK(warnings == std::vector<uint32_t>({6, 7, 18, 23, 27, 28}));
+    CHECK(warnings == std::vector<uint32_t>({6, 7, 18, 27, 28}));
     CHECK(e.params.size() == 1 && e.params[0].max == 1.0f && e.params[0].states.empty() && e.curves.size() == 1 && e.curves[0].points[1].y == 2.0f && e.modulators.size() == 1);
-    CHECK(e.nodes.size() == 1 && e.nodes[0].container == Container::Random && e.nodes[0].in == "g" && e.markers.empty() && e.chance == 1.0f && e.base.empty());
+    CHECK(e.nodes.size() == 2 && e.nodes[0].container == Container::Random && e.nodes[0].in == "g" && e.nodes[1].synth.other == "noise" && e.markers.empty() && e.chance == 1.0f && e.base.empty());
     CHECK(writeEvents(clean(writeEvents(f))) == writeEvents(f));
 
     std::string many = "event big\n";
@@ -1010,7 +1010,7 @@ void testMusicChecks() {
     CHECK(has(all, Issue::UnknownSection, "! song: x") && has(all, Issue::UnknownSection, "! song: y") && has(all, Issue::UnknownSection, "! song: z") && has(all, Issue::UnknownSection, "! song: q"));
     CHECK(has(all, Issue::UnknownSection, "! song: other.x") && has(all, Issue::UnknownSection, "! song: nowhere") && has(all, Issue::UnknownTrack, "! song: gone") && has(all, Issue::JumpHidden, "song: *"));
     CHECK(has(all, Issue::UnknownSource, "song: p") && has(all, Issue::UnknownFill, "! song: b -> b: gone") && has(all, Issue::FillLength, "song: b -> a: roll") && has(all, Issue::TempoOrder, "! song: 3"));
-    all = found("music song\nsection a 0 4\nsection b 4 6\nsection c 6\njump a a\nstem s bar\nstem t bar\nt.in nobody\ngroup g random\nparameter p\np.min 0\np.max 1\np.initial 2\ncurve p u.volume 1:0 0:1\ncurve q s.volume 0:0 1:1\n\n"
+    all = found("music song\nsection a 0 4\nsection b 4 6\nsection c 6\njump a a\nstem s bar\nstem t bar\nt.in nobody\ngroup g random\nparameter p\np.min 0\np.max 1\np.default 2\ncurve p u.volume 1:0 0:1\ncurve q s.volume 0:0 1:1\n\n"
                 "music list\ntracks song list nothing\n\nmusic none\nbpm 100\n");
     CHECK(has(all, Issue::NeverReached, "song: b") && has(all, Issue::NeverReached, "song: c") && has(all, Issue::UnknownParent, "! song: t") && has(all, Issue::EmptyGroup, "song: g"));
     CHECK(has(all, Issue::ParamRange, "song: p") && has(all, Issue::UnknownTarget, "song: u.volume") && has(all, Issue::CurveOrder, "song: p -> u.volume") && has(all, Issue::UnknownSource, "song: q"));

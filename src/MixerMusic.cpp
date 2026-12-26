@@ -85,10 +85,11 @@ void Mixer::Impl::freeTrack(MusicTrack& t) {
     t.freed = true;
 }
 
-bool Mixer::Impl::openMusic(ma_sound& s, const std::string& track, const ClipRef& clip, uint32_t on, uint64_t from, bool loop, uint64_t loopFrom, uint64_t loopTo) {
+bool Mixer::Impl::openMusic(ma_sound& s, const std::string& track, const ClipRef& clip, uint32_t on, uint64_t from, bool loop, uint64_t loopFrom, uint64_t loopTo, bool exact) {
     ma_sound_config config = ma_sound_config_init_2(&engine);
     config.pFilePath = clip.file.c_str();
     config.flags = static_cast<ma_uint32>(desc.decodeMusic ? MA_SOUND_FLAG_DECODE : MA_SOUND_FLAG_STREAM) | static_cast<ma_uint32>(MA_SOUND_FLAG_NO_SPATIALIZATION);
+    if (exact) config.flags |= MA_SOUND_FLAG_NO_PITCH; // the resampler holds a frame back: between a stem that stops and one that starts it would be silent
     config.initialSeekPointInPCMFrames = from; // before the first page is read, so the stems stay in step
     if (loop) { // from the start: the first pages of the stream are read right here
         config.flags |= MA_SOUND_FLAG_LOOPING;
@@ -101,6 +102,8 @@ bool Mixer::Impl::openMusic(ma_sound& s, const std::string& track, const ClipRef
         log(LogLevel::Warn, "music " + track + ": cannot open stem " + clip.name);
         return false;
     }
+    if (ma_uint64 length = 0; loop && desc.decodeMusic && loopTo == UINT64_MAX && ma_sound_get_length_in_pcm_frames(&s, &length) == MA_SUCCESS && length > loopFrom)
+        ma_data_source_set_loop_point_in_pcm_frames(ma_sound_get_data_source(&s), loopFrom, length); // with an open end a decoded file goes back to its very start
     ma_node_attach_output_bus(&s, 0, &buses[on]->group, 0);
     ma_sound_set_looping(&s, loop);
     return true;
@@ -361,7 +364,9 @@ void Mixer::Impl::runList() {
             cur->finish = at;
         }
     }
-    if (startTrack(*next, when, from, row && row->in > 0.0f ? frames(row->in) : 0, l.name)) tracks.back()->filled = row && when > at;
+    if (!startTrack(*next, when, from, row && row->in > 0.0f ? frames(row->in) : 0, l.name)) return;
+    tracks.back()->filled = row && when > at;
+    tracks.back()->queued = true;
 }
 
 void Mixer::Impl::musicNext(Quantize at) {
@@ -369,8 +374,10 @@ void Mixer::Impl::musicNext(Quantize at) {
     MusicList& l = lists.back();
     const MusicDef* d = findMusic(l.name);
     if (!d) return;
-    const MusicDef* next = l.chosen ? findMusic(l.next) : nextTrack(l, *d);
-    l.chosen = false;
+    const MusicTrack* const waiting = current();
+    const bool queued = waiting && waiting->queued && waiting->playlist == l.name && waiting->start > engineFrame(); // the one that comes next is there already, in the gap
+    const MusicDef* next = queued ? findMusic(waiting->name) : l.chosen ? findMusic(l.next) : nextTrack(l, *d);
+    if (!queued) l.chosen = false;
     if (next) {
         switchMusic(*next, &at, l.name);
         return;
@@ -417,6 +424,7 @@ bool Mixer::Impl::reopenMusic(MusicTrack& t, const MusicDef& d, const MusicDef& 
     now.told = begun; // for the listeners it is still the same one
     now.over = t.over;
     now.filled = filled;
+    now.queued = t.queued;
     t.goesOn = true;
     if (now.graph) {
         if (begun) now.graph->runs[0].bars = bars;

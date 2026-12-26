@@ -147,7 +147,9 @@ void testMeanwhile() {
         const std::vector<float> s = steady(0.07, [&](std::chrono::milliseconds wait) {
             m.stopAll();
             m.play2D("a");
-            return renderLeft(m, 0.3, [](int) {}, wait);
+            std::vector<float> all = renderLeft(m, 0.3, [](int) {}, wait);
+            while (!all.empty() && all.back() == 0.0f) all.pop_back(); // it is over before
+            return all;
         });
         CHECK(peakOf(s, 0.0, 0.3) > 0.3f && j.log.empty() && j.waiting.size() == 2); // two jobs at a time
         CHECK(j.wait("level"));

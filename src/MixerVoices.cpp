@@ -155,7 +155,8 @@ bool Mixer::Impl::openLayer(Layer& l, const Voice& v, uint32_t clip, bool lowpas
     if (v.spatial && surround() && (l.around = openSurround(engine, target))) target = &l.around->base;
     if (v.eared && (l.ears = openSpatial(engine, target, *desc.spatializer, {seenBy(heads[v.head], heardAt(v)), v.focus, false}))) target = &l.ears->base;
     if (lowpass) {
-        if (openLowpass(l.lpf, engine, cutoff) == MA_SUCCESS) {
+        const bool own = e.def.lowpassAtMin > 0.0f || e.def.lowpassAtMax > 0.0f || (v.spatial && e.def.occlusionLowpass > 0.0f);
+        if (openLowpass(l.lpf, engine, cutoff, !own) == MA_SUCCESS) {
             l.lpf_ = true;
             l.cutoff = cutoff;
             ma_node_attach_output_bus(&l.lpf.base, 0, target, 0);

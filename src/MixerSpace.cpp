@@ -232,7 +232,8 @@ void Mixer::Impl::moveWalls(Voice& v, float step) {
 }
 
 void Mixer::Impl::addLowpass(Layer& l, const Voice& v, float cutoff) {
-    if (openLowpass(l.lpf, engine, cutoff) != MA_SUCCESS) return;
+    if (openLowpass(l.lpf, engine, kOpenCutoff, true) != MA_SUCCESS) return; // the sound plays already: it closes from open
+    l.lpf.cutoff.store(cutoff, std::memory_order_relaxed);
     ma_node_attach_output_bus(&l.lpf.base, 0, placer(l) ? placer(l) : wayOut(v), 0);
     ma_node_attach_output_bus(&l.sound, 0, &l.lpf.base, 0);
     l.lpf_ = true;

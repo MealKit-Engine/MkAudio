@@ -53,7 +53,7 @@ void surroundGains(Vec3 to, float focus, uint32_t channels, float (&gains)[kMaxC
         const Speaker &left = ring[i], &right = ring[(i + 1) % ring.size()];
         const auto past = [&](float a) { return a < left.angle ? a + 360.0f - left.angle : a - left.angle; };
         const float at = past(angle), wide = past(right.angle);
-        if (at >= wide) continue; // between two others
+        if (at > wide) continue; // between two others. The far end counts: a hair before a speaker rounds to being at it
         const float t = at / wide * 1.5707963f;
         gains[left.channel] = std::cos(t);
         gains[right.channel] = std::sin(t);

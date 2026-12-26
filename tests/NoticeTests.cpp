@@ -53,11 +53,11 @@ void run(Mixer& mixer, uint64_t frames, uint64_t block = 480) {
 }
 
 // The markers told, against the frames they belong to
-void markersAre(const Heard& heard, const std::vector<std::pair<std::string, uint64_t>>& want, int line) {
+void markersAre(const Heard& heard, const std::vector<std::pair<std::string, uint64_t>>& want, int line, double tolerance = 2.0) {
     const std::vector<Notice> got = heard.of(NoticeKind::Marker);
     bool same = got.size() == want.size();
     for (size_t i = 0; same && i < got.size(); ++i)
-        same = got[i].marker == want[i].first && closeTo(static_cast<double>(got[i].frame), static_cast<double>(want[i].second), 2.0);
+        same = got[i].marker == want[i].first && closeTo(static_cast<double>(got[i].frame), static_cast<double>(want[i].second), tolerance);
     CHECK(same);
     if (same) return;
     std::printf("  line %d:", line);
@@ -217,7 +217,7 @@ void testMarkers() {
         Heard heard(q.mixer);
         q.mixer.play2D("loop");
         run(q.mixer, 36000);
-        markersAre(heard, {{"zero", 0}, {"m", 4320}, {"zero", 11520}, {"m", 16320}, {"zero", 23520}, {"m", 28320}}, __LINE__);
+        markersAre(heard, {{"zero", 0}, {"m", 4320}, {"zero", 11520}, {"m", 16320}, {"zero", 23520}, {"m", 28320}, {"zero", 35520}}, __LINE__);
     }
     { // Virtual: too far away
         Quiet q;
@@ -283,7 +283,7 @@ void testMarkers() {
             run(q.mixer, 480);
         }
         run(q.mixer, 9600);
-        markersAre(heard, {{"a", 4800}, {"b", 14400}}, __LINE__);
+        markersAre(heard, {{"a", 4800}, {"b", 14400}}, __LINE__, 480.0); // by the place the sound is read at, which is up to a chunk ahead
         CHECK(heard.count(NoticeKind::Started) == 0);
     }
 }
