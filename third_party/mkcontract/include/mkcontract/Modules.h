@@ -4,7 +4,7 @@
 #include <vector>
 
 // Source module list (docs/CONTRACT.md "Module list"): what the engine's `tools\module.ps1 search -Tsv -Project <folder>` prints,
-// one tab-separated line per item. The editor [Modules] window and MealKit Manager read it. Unknown lines are skipped.
+// one tab-separated line per item. The editor [Modules] window and MkManager read it. Unknown lines are skipped.
 //   installed <name> <version> <modified> <pending> <source> [<type> <title> <summary> <tags> <icon>]
 //   module    <name> <version or -> <latest> <latestEngine> <title> <summary> <tags> <author> <repo> [<icon>]
 // Bracketed columns came later (contract 0.2): an older engine leaves them out and they read as blank.

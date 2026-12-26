@@ -344,7 +344,7 @@ It has to write a WAV file to `{out}` within 60 seconds and exit with 0. The set
 
 **File > Export Event to WAV...** writes the selected event as the game would play it alone (24-bit, 48 kHz, with its bus effects). `MkAudio --render <out folder> --project <folder> [--event <name>]` does it for every event. The library side is `renderEvent` and `writeWav` in `mkaudio/Golden.h`.
 
-The MealKit editor lists it in its **Tools** menu when the folder with `MkAudio` and `mealkit-tool.txt` is in `%LOCALAPPDATA%\MealKit\tools\` (or pass `--tool-path build/<os>/bin` to the editor). Built with SDL3 and Dear ImGui.
+MkEditor lists it in its **Tools** menu when the folder with `MkAudio` and `mealkit-tool.txt` is in `%LOCALAPPDATA%\MealKit\tools\` (or pass `--tool-path build/<os>/bin` to the editor). Built with SDL3 and Dear ImGui.
 
 ## Build
 

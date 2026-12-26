@@ -13,13 +13,13 @@ namespace {
 
 #if defined(_WIN32)
 constexpr const char* kOs = "windows";
-constexpr const char* kEditor = "MealKitEditor.exe";
+constexpr const char* kExe = ".exe";
 #elif defined(__APPLE__)
 constexpr const char* kOs = "macos";
-constexpr const char* kEditor = "MealKitEditor";
+constexpr const char* kExe = "";
 #else
 constexpr const char* kOs = "linux";
-constexpr const char* kEditor = "MealKitEditor";
+constexpr const char* kExe = "";
 #endif
 
 bool isFile(const fs::path& path) {
@@ -105,7 +105,16 @@ std::string engineEditor(const std::string& engineDirectory) {
     if (engineDirectory.empty()) return {};
     const fs::path build = pathOf(engineDirectory) / "build";
     for (const fs::path& tree : {build / kOs / "Editor", build / "Editor"})
-        if (isFile(tree / "bin" / kEditor)) return utf8Of(tree / "bin" / kEditor);
+        for (const char* name : {kEditorExe, kOldEditorExe})
+            if (const fs::path exe = tree / "bin" / (std::string(name) + kExe); isFile(exe)) return utf8Of(exe);
+    return {};
+}
+
+std::string installedManager() {
+    const std::string folder = userPath("manager");
+    if (folder.empty()) return {};
+    for (const char* name : {kManagerExe, kOldManagerExe})
+        if (const fs::path exe = pathOf(folder) / (std::string(name) + kExe); isFile(exe)) return utf8Of(exe);
     return {};
 }
 

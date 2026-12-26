@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-// The per-user MealKit folder shared by the editor, MealKit Manager and tools (docs/CONTRACT.md "User folder").
+// The per-user MealKit folder shared by the editor, MkManager and tools (docs/CONTRACT.md "User folder").
 namespace mkcontract {
 
 inline constexpr const char* kRecentProjects = "recent_projects.txt";     // project folders, most recently opened first

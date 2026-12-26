@@ -1,7 +1,7 @@
 #pragma once
 
 // The suite language (engine docs/TOOL_DESIGN.md section 4 "Language"): the "language" line of editor_settings.txt in the
-// MealKit user folder (MealKit-Contract "User folder"), which MealKit Manager and every Mk tool read and write, so changing
+// MealKit user folder (MealKit-Contract "User folder"), which MkManager and every Mk tool read and write, so changing
 // it anywhere changes it everywhere, also in tools that are open (followLanguage).
 #include "Strings.h"
 

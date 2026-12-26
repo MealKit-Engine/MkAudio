@@ -108,7 +108,7 @@ std::vector<AvailableTool> readAvailableTools() {
 }
 
 bool writeAvailableTools(const std::vector<AvailableTool>& tools) {
-    std::vector<std::string> lines = {"# Tools MealKit Manager can install (name, version, summary, icon). Rewritten by the Manager",
+    std::vector<std::string> lines = {"# Tools MkManager can install (name, version, summary, icon). Rewritten by the Manager",
                                       std::string("@format available-tools 1")};
     auto clean = [](std::string s) {
         for (char& c : s)

@@ -20,7 +20,7 @@ struct Language {
 };
 inline constexpr Language kLanguages[] = {{"ko", "\xED\x95\x9C\xEA\xB5\xAD\xEC\x96\xB4"}, {"en", "English"}}; // 한국어
 
-void setLanguage(const std::string& code); // anything but "en" is Korean, like MealKit Manager
+void setLanguage(const std::string& code); // anything but "en" is Korean, like MkManager
 const char* language();                    // "ko" or "en"
 
 // Marks text in a static table for the Korean table and its test; the code calls tr() on it where it is shown

@@ -563,7 +563,7 @@ void App::frame(double dt) {
     if (!m_project.empty()) watchClips();
     updateDrops();
     sampleProfile();
-    if (languageOverride.empty()) mkkit::followLanguage(); // MealKit Manager or another Mk tool changed the suite language
+    if (languageOverride.empty()) mkkit::followLanguage(); // MkManager or another Mk tool changed the suite language
 
     m_shell.frame([this](const char* query, const mkkit::Palette::Add& add) { paletteItems(query, add); });
 
@@ -1627,7 +1627,7 @@ void App::drawLive() {
     ImGui::Begin(panelTitle(kIconConnect, "Live").c_str(), open);
     if (m_live.empty()) {
         mkkit::emptyState(tr("No running game or editor for this project."));
-        ImGui::SetItemTooltip("%s", tr("Run a development build of the game (or the MealKit editor) for this project: it appears here. Saving updates it at once."));
+        ImGui::SetItemTooltip("%s", tr("Run a development build of the game (or MkEditor) for this project: it appears here. Saving updates it at once."));
         ImGui::End();
         return;
     }

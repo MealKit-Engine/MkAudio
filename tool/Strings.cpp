@@ -160,7 +160,7 @@ constexpr mkkit::Translation kKorean[] = {
     {"Width", "폭"},
     {"No running game answered (is it a development build of this project?)", "실행 중인 게임이 응답하지 않아요 (이 프로젝트의 개발 빌드인가요?)"},
     {"No running game or editor for this project.", "이 프로젝트를 실행 중인 게임이나 에디터가 없어요."},
-    {"Run a development build of the game (or the MealKit editor) for this project: it appears here. Saving updates it at once.", "이 프로젝트의 개발 빌드 게임(또는 MealKit 에디터)을 실행하면 여기에 나와요. 저장하면 바로 반영돼요."},
+    {"Run a development build of the game (or MkEditor) for this project: it appears here. Saving updates it at once.", "이 프로젝트의 개발 빌드 게임(또는 MkEditor)을 실행하면 여기에 나와요. 저장하면 바로 반영돼요."},
     {"%s (pid %u, engine %s)", "%s (pid %u, 엔진 %s)"},
     {"protocol %u (tool %u)", "프로토콜 %u (도구 %u)"},
     {"Play in game", "게임에서 재생"},

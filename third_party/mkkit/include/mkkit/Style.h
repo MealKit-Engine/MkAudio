@@ -1,7 +1,7 @@
 #pragma once
 
 // The suite's Dear ImGui theme (engine docs/TOOL_DESIGN.md section 3): token colors as ImVec4 and applyStyle. The values come
-// from the MealKit editor's applyStyle (module-debug src/mealkit/debug/ImGuiLayer.cpp); keep the two in step until the editor
+// from MkEditor's applyStyle (module-debug src/mealkit/debug/ImGuiLayer.cpp); keep the two in step until the editor
 // uses this kit.
 #include "Tokens.h"
 
@@ -25,7 +25,7 @@ inline ImVec4 good() { return rgb(tokens::kGood); }
 // The two kinds of screens of TOOL_DESIGN section 1
 enum class Screen {
     Work,       // the editor and the tools: docked panels over the gutter, tight spacing
-    Occasional, // MealKit Manager: one window that is the gutter, pages on panel-colored children, roomier frames; pages and
+    Occasional, // MkManager: one window that is the gutter, pages on panel-colored children, roomier frames; pages and
                 // dialogs push their own WindowPadding (the style keeps it tooltip-tight)
 };
 

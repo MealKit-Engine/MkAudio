@@ -3,9 +3,11 @@
 #include "mkcontract/Text.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <fstream>
 #include <iterator>
+#include <random>
 #include <system_error>
 
 namespace mkcontract {
@@ -36,10 +38,42 @@ bool writeFile(const std::string& path, std::string_view text) {
     std::error_code ec;
     const fs::path p = pathOf(path);
     if (p.has_parent_path()) fs::create_directories(p.parent_path(), ec);
-    std::ofstream out(p, std::ios::binary | std::ios::trunc);
-    if (!out) return false;
-    out.write(text.data(), static_cast<std::streamsize>(text.size()));
-    return static_cast<bool>(out);
+    const auto writeTo = [&](const fs::path& to, bool& opened) {
+        std::ofstream out(to, std::ios::binary | std::ios::trunc);
+        opened = static_cast<bool>(out);
+        if (!opened) return false;
+        out.write(text.data(), static_cast<std::streamsize>(text.size()));
+        out.close(); // a full disk may only show here
+        return !out.fail();
+    };
+    bool opened = false;
+    const fs::file_status status = fs::status(p, ec);
+    const bool exists = fs::exists(status);
+    if (exists && !fs::is_regular_file(status)) return writeTo(p, opened);
+    if (exists && (status.permissions() & fs::perms::owner_write) == fs::perms::none) return false; // read-only stays read-only
+    fs::path target = p;
+    if (exists && fs::is_symlink(p, ec)) { // the link stays, the file it names is replaced
+        target = fs::canonical(p, ec);
+        if (ec) return false;
+    }
+    // Written beside the file and moved over it, so a failed write (full disk, crash) leaves the old file as it was
+    static std::atomic<unsigned> counter{0};
+    static const unsigned run = std::random_device{}();
+    fs::path temp = target;
+    temp += "." + std::to_string(run) + "-" + std::to_string(++counter) + ".tmp";
+    if (!writeTo(temp, opened)) {
+        if (opened) {
+            fs::remove(temp, ec);
+            return false;
+        }
+        return writeTo(target, opened); // no new file allowed in this folder: the file itself may still be writable
+    }
+    if (exists) fs::permissions(temp, status.permissions(), ec);
+    fs::rename(temp, target, ec);
+    if (!ec) return true;
+    std::error_code ignored;
+    fs::remove(temp, ignored);
+    return false;
 }
 
 std::vector<std::string> readList(const std::string& path) {

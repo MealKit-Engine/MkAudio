@@ -29,6 +29,10 @@ inline constexpr size_t kLogOps = 20000; // ops kept for editors that come back
 inline constexpr size_t kTableFiles = 256; // table and tuning files in one session
 inline constexpr size_t kAssetOps = 100000; // Asset ops kept for newcomers (more: newcomers are turned away until the session restarts)
 
+// May a co-edit op name this file? Asset paths only: relative, no "..", no drive. Asset and Table ops with another path are answered
+// with ok 0, and parseServerLine never hands one out as ok
+bool safeAssetPath(std::string_view path);
+
 class Server {
 public:
     struct Out {
@@ -49,6 +53,7 @@ public:
     const Doc& doc() const { return m_doc; }
     uint64_t seq() const { return m_seq; }
     size_t participants() const { return m_joined.size(); }
+    bool joined(uint32_t peer) const { return m_joined.count(peer) != 0; } // said hello and was let in
     uint64_t opsDropped() const { return m_dropped; }
     size_t assetOps() const { return m_assets.size(); }
     const std::map<std::string, TableDoc>& tables() const { return m_tables; }

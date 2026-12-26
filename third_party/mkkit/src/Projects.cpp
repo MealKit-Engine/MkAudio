@@ -93,7 +93,7 @@ ProjectPick ProjectPicker::startScreen(const char* title, const char* sentence) 
     ImGui::SameLine(std::max(0.0f, width - actionButtonWidth(kIconFolder, browse, {.iconFont = iconFont})));
     if (actionButton(kIconFolder, browse, {.primary = true, .iconFont = iconFont})) pick = ProjectPick::Browse;
     ImGui::Dummy(ImVec2(0.0f, 4.0f * dpi));
-    if (m_projects.empty()) ImGui::TextDisabled("%s", kitText(trn("No projects yet. Make one in MealKit Manager, or open a folder.")));
+    if (m_projects.empty()) ImGui::TextDisabled("%s", kitText(trn("No projects yet. Make one in MkManager, or open a folder.")));
     else if (rows("", 0.0f, true)) pick = ProjectPick::Open;
     ImGui::EndChild();
     return pick;
@@ -106,8 +106,8 @@ void ProjectPicker::openInItems(const mkcontract::ProjectInfo& project) {
         m_editorFor = project.directory;
         m_editor = mkcontract::engineEditor(mkcontract::projectEngine(project));
     }
-    if (ImGui::MenuItem(kitText(trn("MealKit Editor")), nullptr, false, !m_editor.empty()))
-        launch(kitText(trn("MealKit Editor")), {m_editor, "--project", project.directory});
+    if (ImGui::MenuItem(kitText(trn("MkEditor")), nullptr, false, !m_editor.empty()))
+        launch(kitText(trn("MkEditor")), {m_editor, "--project", project.directory});
     if (m_editor.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("%s", kitText(trn("This project's engine has no built editor on this computer")));
     for (const mkcontract::ToolManifest& tool : m_tools)

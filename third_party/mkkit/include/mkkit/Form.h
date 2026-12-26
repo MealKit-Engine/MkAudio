@@ -197,7 +197,7 @@ inline bool slider(const char* id, int* v, int lo, int hi, const char* format = 
     return changed;
 }
 
-// One choice of a segmented control (pages of one window, like MealKit Manager's [Projects | Tools]): call between
+// One choice of a segmented control (pages of one window, like MkManager's [Projects | Tools]): call between
 // beginSegments and endSegments, one per choice. The picked one is a raised gray pill, the rest plain text. True when clicked
 inline void beginSegments() {
     const float height = ImGui::GetFrameHeight();

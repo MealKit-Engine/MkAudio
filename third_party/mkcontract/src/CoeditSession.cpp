@@ -27,7 +27,27 @@ bool number(std::string_view s, T& out) {
     return ec == std::errc() && end == s.data() + s.size();
 }
 
+// Ops that name a file: the others write it into their project, so it must stay inside assets/
+bool safeFile(const Op& op) { return (op.type != OpType::Asset && op.type != OpType::Table) || safeAssetPath(op.key); }
+
 } // namespace
+
+bool safeAssetPath(std::string_view path) {
+    if (path.empty() || path.front() == '/' || path.front() == '\\') return false;
+    size_t from = 0;
+    for (size_t i = 0; i <= path.size(); ++i) {
+        if (i < path.size()) {
+            const unsigned char c = static_cast<unsigned char>(path[i]);
+            if (c < 0x20 || c == ':') return false; // a drive, a Windows stream
+            if (c != '/' && c != '\\') continue;
+        }
+        std::string_view part = path.substr(from, i - from);
+        while (!part.empty() && part.back() == ' ') part.remove_suffix(1); // Windows drops spaces at the end of a name
+        if (part == "..") return false;
+        from = i + 1;
+    }
+    return true;
+}
 
 Server::Server(const std::string& sceneText, std::string hash, uint32_t idBlock, std::string token)
     : m_hash(std::move(hash)), m_idBlock(idBlock ? idBlock : 1000), m_token(std::move(token)) {
@@ -141,8 +161,10 @@ std::vector<Server::Out> Server::receive(uint32_t peer, std::string_view line) {
         Member& member = m_members[me];
         if (cseq <= member.lastCseq) return out; // sent again after a reconnect: the server has it already (the answer is in the log)
         member.lastCseq = cseq;
-        bool ok = true;
-        if (op.type == OpType::Table) {
+        bool ok = safeFile(op);
+        if (!ok) {
+            // a file outside the project: dropped for everybody, the answer tells the sender
+        } else if (op.type == OpType::Table) {
             const auto at = m_tables.find(op.key);
             if (op.how == "o") { // the first editor to open a file makes it; the others get the server's version
                 TableDoc made;
@@ -222,14 +244,14 @@ bool parseServerLine(std::string_view line, ServerEvent& out, std::string& error
         if (p.size() < 6 || !number(p[1], e.seq) || !number(p[2], e.peer) || !number(p[3], e.cseq) || !number(p[4], ok) || !unescapeText(p[5], text) ||
             !parseOp(text, e.op, error))
             return fail("bad op message");
-        e.ok = ok != 0;
+        e.ok = ok != 0 && safeFile(e.op); // a host of an older version may let it through
     } else if (p[0] == "table") {
         e.kind = ServerEvent::Kind::Table;
-        if (p.size() < 3 || !unescapeText(p[1], e.name) || !unescapeText(p[2], e.text)) return fail("bad table message");
+        if (p.size() < 3 || !unescapeText(p[1], e.name) || !unescapeText(p[2], e.text) || !safeAssetPath(e.name)) return fail("bad table message");
     } else if (p[0] == "asset") {
         e.kind = ServerEvent::Kind::Asset;
         std::string text;
-        if (p.size() < 2 || !unescapeText(p[1], text) || !parseOp(text, e.op, error)) return fail("bad asset message");
+        if (p.size() < 2 || !unescapeText(p[1], text) || !parseOp(text, e.op, error) || !safeFile(e.op)) return fail("bad asset message");
     } else if (p[0] == "ids") {
         e.kind = ServerEvent::Kind::Ids;
         if (p.size() < 3 || !number(p[1], e.idStart) || !number(p[2], e.idCount)) return fail("bad ids");

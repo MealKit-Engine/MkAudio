@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <random>
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -68,11 +69,14 @@ constexpr int kSendFlags = MSG_NOSIGNAL;
 constexpr int kSendFlags = 0;
 #endif
 
-constexpr size_t kMaxLine = 256u * 1024u * 1024u; // a whole scene fits; a line longer than this is not ours
+constexpr size_t kReadPerPoll = 32u * 1024u * 1024u; // a sender that never pauses can't hold up the frame
+
+constexpr auto kHelloTime = std::chrono::seconds(10);
+constexpr auto kLeaveTime = std::chrono::seconds(2); // for the reject line to arrive
 
 } // namespace
 
-Connection::Connection(Connection&& other) noexcept : m_socket(other.m_socket), m_in(std::move(other.m_in)), m_out(std::move(other.m_out)) { other.m_socket = kNone; }
+Connection::Connection(Connection&& other) noexcept { *this = std::move(other); }
 
 Connection& Connection::operator=(Connection&& other) noexcept {
     if (this != &other) {
@@ -80,6 +84,10 @@ Connection& Connection::operator=(Connection&& other) noexcept {
         m_socket = other.m_socket;
         m_in = std::move(other.m_in);
         m_out = std::move(other.m_out);
+        m_ready = std::move(other.m_ready);
+        m_sent = other.m_sent;
+        m_scanned = other.m_scanned;
+        m_lineLimit = other.m_lineLimit;
         other.m_socket = kNone;
     }
     return *this;
@@ -91,6 +99,7 @@ void Connection::adopt(Handle socket) {
     m_in.clear();
     m_out.clear();
     m_ready.clear();
+    m_sent = m_scanned = 0;
     if (socket != kNone) {
         setNonBlocking(static_cast<Sock>(socket));
         noDelay(static_cast<Sock>(socket));
@@ -157,6 +166,7 @@ bool Connection::connect(const std::string& host, uint16_t port, int timeoutMs, 
     m_in.clear();
     m_out.clear();
     m_ready.clear();
+    m_sent = m_scanned = 0;
     return true;
 }
 
@@ -172,10 +182,10 @@ std::vector<std::string> Connection::poll() {
     m_ready.clear();
     if (!open()) return lines;
     const Sock s = static_cast<Sock>(m_socket);
-    while (!m_out.empty()) {
-        const int n = static_cast<int>(::send(s, m_out.data(), static_cast<int>(std::min<size_t>(m_out.size(), 1u << 20)), kSendFlags));
+    while (m_sent < m_out.size()) {
+        const int n = static_cast<int>(::send(s, m_out.data() + m_sent, static_cast<int>(std::min<size_t>(m_out.size() - m_sent, 1u << 20)), kSendFlags));
         if (n > 0) {
-            m_out.erase(0, static_cast<size_t>(n));
+            m_sent += static_cast<size_t>(n);
         } else if (n < 0 && wouldBlock()) {
             break;
         } else {
@@ -183,12 +193,23 @@ std::vector<std::string> Connection::poll() {
             return lines;
         }
     }
+    if (m_sent == m_out.size()) {
+        m_out.clear();
+        m_sent = 0;
+    } else if (m_sent > (8u << 20) && m_sent > m_out.size() / 2) { // a slow reader: drop what is gone now and then, not on every send
+        m_out.erase(0, m_sent);
+        m_sent = 0;
+    }
     char buffer[65536];
-    for (;;) {
+    size_t lineStart = 0; // of the line that is still coming in
+    for (size_t got = 0; got < kReadPerPoll;) {
         const int n = static_cast<int>(recv(s, buffer, sizeof(buffer), 0));
         if (n > 0) {
+            got += static_cast<size_t>(n);
             m_in.append(buffer, static_cast<size_t>(n));
-            if (m_in.size() > kMaxLine) {
+            if (const size_t end = m_in.rfind('\n'); end != std::string::npos && end >= m_scanned) lineStart = end + 1;
+            m_scanned = m_in.size();
+            if (m_in.size() - lineStart > m_lineLimit) {
                 close();
                 break;
             }
@@ -207,7 +228,8 @@ std::vector<std::string> Connection::poll() {
         from = at + 1;
     }
     m_in.erase(0, from);
-    if (!open()) m_in.clear();
+    m_scanned = m_in.size();
+    if (!open()) m_in.clear(), m_scanned = 0;
     return lines;
 }
 
@@ -259,6 +281,70 @@ std::vector<Connection> Listener::accept() {
         out.push_back(std::move(connection));
     }
     return out;
+}
+
+std::string roomToken() {
+    std::random_device device;
+    std::string text;
+    for (int i = 0; i < 12; ++i) text += "0123456789abcdef"[device() % 16];
+    return text;
+}
+
+void Host::close() {
+    m_remote.clear();
+    m_listener.close();
+}
+
+void Host::route(const std::vector<Server::Out>& out, const Local& local) {
+    for (const Server::Out& o : out) {
+        if (o.peer == 0) {
+            if (local) local(o.line);
+        } else if (const auto it = m_remote.find(o.peer); it != m_remote.end()) {
+            it->second.link.send(o.line);
+        }
+    }
+}
+
+void Host::poll(Server& server, const Local& local) {
+    const auto now = Clock::now();
+    size_t waiting = 0;
+    for (const auto& [peer, remote] : m_remote) waiting += remote.in ? 0 : 1;
+    for (Connection& c : m_listener.accept()) {
+        if (m_remote.size() >= kConnections || waiting >= kWaiting) continue; // closed by its destructor
+        c.setLineLimit(kHelloLine);
+        Remote& remote = m_remote[m_next++];
+        remote.link = std::move(c);
+        remote.since = now;
+        ++waiting;
+    }
+    for (auto it = m_remote.begin(); it != m_remote.end();) {
+        const uint32_t peer = it->first;
+        Remote& remote = it->second;
+        const std::vector<std::string> lines = remote.link.poll();
+        const bool open = remote.link.open();
+        for (const std::string& line : lines) {
+            if (remote.leaving) break;
+            route(server.receive(peer, line), local);
+            const bool in = server.joined(peer);
+            if (in && !remote.in) remote.link.setLineLimit(Connection::kMaxLine);
+            if (!in) { // turned away, or said bye
+                remote.leaving = true;
+                remote.since = now;
+            }
+            remote.in = in;
+        }
+        if (remote.in && !server.joined(peer)) { // the same editor came back on another connection
+            remote.in = false;
+            remote.leaving = true;
+            remote.since = now;
+        }
+        if (!open || (!remote.in && now - remote.since > (remote.leaving ? kLeaveTime : kHelloTime))) {
+            it = m_remote.erase(it);
+            route(server.disconnect(peer), local);
+        } else {
+            ++it;
+        }
+    }
 }
 
 } // namespace mkcontract::coedit::net

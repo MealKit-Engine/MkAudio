@@ -2,7 +2,7 @@
 
 // The line at the bottom of a work screen (engine docs/TOOL_DESIGN.md section 4 "Status bar"): only what changes and needs a
 // look. Unsaved work and problems on the left with the text of what is selected, a connection on the right. Occasional screens
-// (MealKit Manager) have none.
+// (MkManager) have none.
 #include <imgui.h>
 
 #include <functional>

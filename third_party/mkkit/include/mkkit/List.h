@@ -32,7 +32,7 @@ struct ListRowResult {
 // One selectable row. It stays the last item, so a context menu or a tooltip can follow it
 ListRowResult listRow(const ListRow& row);
 
-// The two text lines of a row between x `left` and `right`, cut with an ellipsis. For a row that draws itself (MealKit Manager's
+// The two text lines of a row between x `left` and `right`, cut with an ellipsis. For a row that draws itself (MkManager's
 // project rows with their buttons)
 struct RowText {
     std::string name, detail;

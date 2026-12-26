@@ -41,7 +41,7 @@ std::vector<std::string> toolSearchRoots(const std::vector<std::string>& extra =
 // For the same name the first found wins. Sorted by name. Unreadable manifests go to errors ("<folder>: <reason>")
 std::vector<ToolManifest> findTools(const std::vector<std::string>& roots, std::vector<std::string>* errors = nullptr);
 
-// Tools MealKit Manager can install for this PC (its release index, filtered to the installed engines and this protocol), so other
+// Tools MkManager can install for this PC (its release index, filtered to the installed engines and this protocol), so other
 // hosts can offer them too: <user folder>/available_tools.txt, "@format available-tools 1" then "name<TAB>version<TAB>summary<TAB>icon" lines.
 // Written by the Manager whenever it reads the index; installed tools may be listed too (hosts skip names they found installed)
 inline constexpr const char* kAvailableTools = "available_tools.txt";
