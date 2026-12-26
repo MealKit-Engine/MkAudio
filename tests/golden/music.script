@@ -1,0 +1,8 @@
+# For renderMusicEnvelope (Golden.h)
+0 play calm
+1.2 play battle
+2.4 param threat boss
+3.5 stinger hit
+4.4 param threat calm
+5.6 goto b
+6.5 play calm

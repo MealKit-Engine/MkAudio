@@ -1,6 +1,8 @@
 // The Profiler and Problems panels and the WAV export of App (App.h).
 #include "App.h"
 #include "AppShared.h"
+#include "Markers.h"
+#include "Space.h"
 #include "Strings.h"
 
 #include <mkkit/Controls.h>
@@ -23,8 +25,6 @@ namespace form = mktool::form;
 namespace {
 
 constexpr double kProfileSeconds = 30.0;
-
-float mib(uint64_t bytes) { return static_cast<float>(bytes) / 1048576.0f; }
 
 } // namespace
 
@@ -77,32 +77,48 @@ void App::updateProblems() {
         if (!m_checkAsked) { // else it is out of date already
             m_problems = std::move(done.problems);
             m_checkedText = std::move(done.text);
+            m_surfaces = std::move(done.surfaces);
         }
     }
     if (m_project.empty() || !std::exchange(m_checkAsked, false)) return;
     scanClips();
+    refreshVoices();
     EventFile resolved = m_file;
     resolveClips(resolved, [this](const std::string& name) { return resolveClip(name); });
     CheckOptions options;
     options.audioFiles = m_clipFiles;
-    m_checkJob = std::async(std::launch::async, [text = writeEvents(m_file), file = std::move(resolved), options = std::move(options)] {
-        return CheckJob{text, checkEvents(file, options)};
+    m_checkJob = std::async(std::launch::async, [text = writeEvents(m_file), file = std::move(resolved), options = std::move(options), assets = pathOf(assetsDir()), texts = m_allTexts, project = pathOf(m_project)]() mutable {
+        codeOptions(project, codeFolders(project), file, options);
+        voiceOptions(assets, texts, options);
+        options.surfaces = sceneSurfaces(assets);
+        return CheckJob{text, checkEvents(file, options), options.surfaces};
     });
 }
 
 // Shows what a problem is about
 void App::goTo(const Problem& p) {
+    if (p.issue == Issue::UnknownPlayed) return; // there is nothing yet
+    if (p.issue == Issue::MarkerOutside) showMarker(p.kind, p.name, markerIn(p.detail), true);
     if (p.kind == "event") {
         select(p.name);
         m_shell.dock.show("Event");
+    } else if (p.kind == "preset") {
+        for (size_t i = 0; i < m_file.presets.size(); ++i)
+            if (m_file.presets[i].name == p.name) selectPreset(static_cast<int>(i));
+        m_shell.dock.show("Event");
     } else if (p.kind == "music") {
         for (size_t i = 0; i < m_file.music.size(); ++i)
-            if (m_file.music[i].name == p.name) m_musicSelected = static_cast<int>(i);
+            if (m_file.music[i].name == p.name) {
+                m_musicSelected = static_cast<int>(i);
+                if (const std::string section = markerIn(p.detail); holds(m_file.music[i].sections, section)) m_sectionShown = section;
+            }
         m_shell.dock.show("Music");
     } else if (p.kind == "mixbus") {
         m_shell.dock.show("Buses");
     } else if (p.kind == "snapshot") {
         m_shell.dock.show("Mix");
+    } else if (p.kind == "material" || p.issue == Issue::MaterialTwice || p.issue == Issue::MaterialUnknown) {
+        m_shell.dock.show("Materials");
     } else if (p.kind == "clip") {
         playClip(resolveClip(p.name), 0.0);
     }
@@ -119,6 +135,8 @@ void App::drawProblems() {
     const bool busy = m_checkAsked || m_checkJob.valid();
     const bool current = !m_checkedText.empty() && m_checkedText == writeEvents(m_file);
     if (!busy && !current && !ImGui::IsAnyItemActive()) checkProblems(); // checked again after every edit
+    std::string create;
+    PlayedKind createAs = PlayedKind::Event;
     ImGui::AlignTextToFramePadding();
     const int errors = static_cast<int>(std::count_if(m_problems.begin(), m_problems.end(), [](const Problem& p) { return p.error; }));
     if (m_checkedText.empty()) ImGui::TextDisabled("%s", tr("Checking..."));
@@ -135,7 +153,14 @@ void App::drawProblems() {
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
             if (ImGui::Selectable(p.name.empty() ? tr("whole project") : p.name.c_str(), false, ImGuiSelectableFlags_SpanAllColumns)) goTo(p);
-            ImGui::SetItemTooltip("%s", p.kind == "clip" ? tr("Click to hear this clip alone") : p.name.empty() ? tr("The sum of all clips") : tr("Click to show it"));
+            const std::string played = p.issue == Issue::UnknownPlayed ? playedIn(p.detail) : std::string();
+            const PlayedKind kind = playedKind(p.kind);
+            if (!played.empty() && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) create = played, createAs = kind;
+            if (!played.empty() && ImGui::BeginPopupContextItem("##create")) {
+                if (ImGui::MenuItem(kind == PlayedKind::Music ? tr("Create this track") : kind == PlayedKind::Snapshot ? tr("Create this snapshot") : tr("Create this event"))) create = played, createAs = kind;
+                ImGui::EndPopup();
+            }
+            ImGui::SetItemTooltip("%s", !played.empty() ? tr("Double-click to create it") : p.kind == "clip" ? tr("Click to hear this clip alone") : p.name.empty() ? tr("The sum of all clips") : tr("Click to show it"));
             ImGui::TableNextColumn();
             ImGui::PushStyleColor(ImGuiCol_Text, p.error ? mkkit::danger() : mkkit::warning());
             ImGui::TextWrapped("%s", trf(issueText(p.issue), p.detail.c_str()).c_str());
@@ -145,6 +170,7 @@ void App::drawProblems() {
         ImGui::EndTable();
     }
     ImGui::End();
+    if (!create.empty()) createPlayed(create, createAs);
 }
 
 // ---------------------------------------------------------------- Profiler
@@ -178,7 +204,10 @@ void App::sampleProfile() {
         std::vector<VoiceInfo> voices;
         m_mixer.voices(voices);
         for (const VoiceInfo& v : voices)
-            if (!v.waiting) add(v.event[0] == '\x01' ? std::string(tr("clip alone")) : v.event, v.virtualVoice);
+            if (!v.waiting) {
+                const std::string name = eventBehind(v.event);
+                add(name.empty() ? std::string(tr("clip alone")) : name, v.virtualVoice);
+            }
         std::vector<BusInfo> buses;
         m_mixer.buses(buses);
         if (!buses.empty()) s.peak = buses[0].peak;
@@ -188,7 +217,7 @@ void App::sampleProfile() {
 }
 
 void App::drawProfiler() {
-    m_profiling = false;
+    m_profiling = m_sessionFocused = false;
     bool* open = m_shell.dock.panel("Profiler"); // nullptr: closed
     const bool wasGame = m_profileGame;
     if (open) dockWithEvent();
@@ -196,6 +225,7 @@ void App::drawProfiler() {
     if (!shown) {
         if (open) ImGui::End();
         m_samples.clear(); // recorded only while someone can look
+        if (m_sessionPlays) playSession(false);
         return;
     }
     m_profiling = true;
@@ -206,6 +236,14 @@ void App::drawProfiler() {
     if (m_profileGame != wasGame) m_samples.clear();
     ImGui::SameLine();
     if (iconButton(kIconPause, tr("Pause"), false, tr("Keeps the picture still; the sound goes on"), m_profilePaused)) m_profilePaused = !m_profilePaused;
+    form::sameLineIfFits(100.0f * form::dpi());
+    drawSessionButtons();
+    if (m_session && m_sessionShown) {
+        m_sessionFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
+        drawSession();
+        ImGui::End();
+        return;
+    }
     if (m_profileGame && m_live.empty()) {
         mkkit::emptyState(tr("No running game or editor for this project."));
         ImGui::End();
@@ -260,14 +298,22 @@ void App::drawProfiler() {
     std::vector<int> peaks(m_sampleNames.size(), 0);
     for (const Sample& s : m_samples)
         for (const Sample::Row& r : s.rows) peaks[r.name] = std::max(peaks[r.name], r.mixed + r.silent);
-    std::vector<std::pair<std::string, std::vector<const CullInfo*>>> dropped;
-    if (!m_profileGame)
-        for (const CullInfo& c : m_mixer.culls()) { // the mixer's clock runs with m_time
-            if (c.time < begin || c.time > now) continue;
-            auto at = std::find_if(dropped.begin(), dropped.end(), [&](const auto& d) { return d.first == c.event; });
-            if (at == dropped.end()) at = dropped.insert(dropped.end(), {c.event, {}});
-            at->second.push_back(&c);
-        }
+    struct Drop {
+        double time;
+        const char* reason;
+    };
+    std::vector<std::pair<std::string, std::vector<Drop>>> dropped;
+    const auto addDrop = [&](const std::string& event, double time, const char* reason) {
+        if (time < begin || time > now) return;
+        auto at = std::find_if(dropped.begin(), dropped.end(), [&](const auto& d) { return d.first == event; });
+        if (at == dropped.end()) at = dropped.insert(dropped.end(), {event, {}});
+        at->second.push_back({time, reason});
+    };
+    if (m_profileGame) {
+        for (const LiveDrop& d : m_liveDrops.drops) addDrop(d.event, d.time, d.reason.c_str());
+    } else {
+        for (const CullInfo& c : m_mixer.culls()) addDrop(eventBehind(c.event), c.time, c.reason); // the mixer's clock runs with m_time
+    }
     std::vector<std::string> rows;
     for (size_t i = 0; i < peaks.size(); ++i)
         if (peaks[i] > 0) rows.push_back(m_sampleNames[i]);
@@ -275,6 +321,12 @@ void App::drawProfiler() {
         if (std::find(rows.begin(), rows.end(), d.first) == rows.end()) rows.push_back(d.first);
     std::sort(rows.begin(), rows.end());
     if (rows.empty()) ImGui::TextDisabled("%s", tr("Nothing has played yet."));
+    if (m_profileGame) {
+        ImGui::PushTextWrapPos(0.0f);
+        if (!m_liveDrops.known()) ImGui::TextDisabled("%s", tr("This game's engine is older: it doesn't say which sounds were dropped."));
+        else if (const uint64_t missed = m_liveDrops.missed(begin)) ImGui::TextDisabled("%s", trf("%d more were dropped between two looks", static_cast<int>(missed)).c_str());
+        ImGui::PopTextWrapPos();
+    }
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 2.0f * dpi));
     for (const std::string& name : rows) {
         const size_t index = static_cast<size_t>(std::find(m_sampleNames.begin(), m_sampleNames.end(), name) - m_sampleNames.begin());
@@ -296,30 +348,21 @@ void App::drawProfiler() {
         const char* reason = nullptr;
         for (const auto& d : dropped) {
             if (d.first != name) continue;
-            for (const CullInfo* c : d.second) {
-                const float x = min.x + static_cast<float>((c->time - begin) / kProfileSeconds) * (max.x - min.x);
+            for (const Drop& c : d.second) {
+                const float x = min.x + static_cast<float>((c.time - begin) / kProfileSeconds) * (max.x - min.x);
                 draw.AddRectFilled(ImVec2(x - dpi, min.y), ImVec2(x + dpi, max.y), ImGui::GetColorU32(mkkit::danger()));
-                if (ImGui::IsItemHovered() && std::fabs(ImGui::GetIO().MousePos.x - x) < 4.0f * dpi) reason = c->reason;
+                if (ImGui::IsItemHovered() && std::fabs(ImGui::GetIO().MousePos.x - x) < 4.0f * dpi) reason = c.reason;
             }
         }
-        if (reason) ImGui::SetTooltip("%s", trf("dropped: %s", reason).c_str());
+        if (reason) ImGui::SetTooltip("%s", trf("dropped: %s", tr(reason)).c_str());
         else if (at) ImGui::SetTooltip("%s", trf("%d mixed, %d virtual", rowOf(*at).mixed, rowOf(*at).silent).c_str());
     }
     ImGui::PopStyleVar();
 
-    if (!m_profileGame) {
-        form::section(tr("Clips in memory"));
-        std::vector<BankInfo> banks;
-        m_mixer.banks(banks);
-        for (const BankInfo& b : banks) {
-            form::label(b.name.empty() ? tr("Always loaded") : b.name.c_str());
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextUnformatted(trf("%.1f MB, %d event(s)", static_cast<double>(mib(b.bytes)), static_cast<int>(b.events)).c_str());
-        }
-        form::label(tr("Together"));
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(mkkit::format("%.1f MB", static_cast<double>(mib(m_mixer.stats().clipBytes))).c_str());
-    }
+    drawProfilerSpace();
+
+    drawCpu();
+    drawBanks();
     ImGui::End();
 }
 

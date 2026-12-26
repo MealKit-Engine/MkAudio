@@ -38,6 +38,10 @@ struct GoldenOptions {
 // Renders one event of a file whose clips are already resolved (resolveClips). false + error if the event is missing or nothing plays
 bool renderEnvelope(const EventFile& file, const std::string& event, Envelope& out, std::string& error, const GoldenOptions& options = {});
 
+// A music track with what happens to it. script: lines of `SECONDS param NAME VALUE | play TRACK | goto SECTION | stinger EVENT`, by time. It plays from
+// the start (unless a line at 0 plays another one), until 8 seconds after the last line
+bool renderMusicEnvelope(const EventFile& file, const std::string& track, const std::string& script, Envelope& out, std::string& error);
+
 std::string writeEnvelope(const Envelope& envelope);
 bool parseEnvelope(const std::string& text, Envelope& out, std::string& error);
 

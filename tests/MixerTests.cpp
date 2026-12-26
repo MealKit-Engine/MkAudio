@@ -1,4 +1,6 @@
 // mkaudio tests: mixes without a device (Desc::noDevice) and pulls output with render(). Clips are WAV files made by the test.
+#include "TestKit.h"
+
 #include "mkaudio/Capture.h"
 #include "mkaudio/Check.h"
 #include "mkaudio/Events.h"
@@ -6,6 +8,7 @@
 #include "mkaudio/Mixer.h"
 
 #include <chrono>
+#include <filesystem>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -14,69 +17,6 @@
 #include <vector>
 
 namespace {
-
-int g_failed = 0;
-int g_checks = 0;
-
-#define CHECK(cond)                                                                                                    \
-    do {                                                                                                               \
-        ++g_checks;                                                                                                    \
-        if (!(cond)) {                                                                                                 \
-            ++g_failed;                                                                                                \
-            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                                               \
-        }                                                                                                              \
-    } while (0)
-
-// 16-bit mono sine wave WAV
-bool writeWav(const std::string& path, double seconds, double hz, unsigned rate = 48000) {
-    const unsigned frames = static_cast<unsigned>(seconds * rate);
-    std::vector<short> samples(frames);
-    for (unsigned i = 0; i < frames; ++i) samples[i] = static_cast<short>(std::sin(i * hz * 6.283185307179586 / rate) * 16000.0);
-    FILE* f = std::fopen(path.c_str(), "wb");
-    if (!f) return false;
-    const unsigned data = frames * 2, riff = 36 + data, fmtSize = 16, byteRate = rate * 2;
-    const unsigned short pcm = 1, channels = 1, align = 2, bits = 16;
-    std::fwrite("RIFF", 1, 4, f);
-    std::fwrite(&riff, 4, 1, f);
-    std::fwrite("WAVEfmt ", 1, 8, f);
-    std::fwrite(&fmtSize, 4, 1, f);
-    std::fwrite(&pcm, 2, 1, f);
-    std::fwrite(&channels, 2, 1, f);
-    std::fwrite(&rate, 4, 1, f);
-    std::fwrite(&byteRate, 4, 1, f);
-    std::fwrite(&align, 2, 1, f);
-    std::fwrite(&bits, 2, 1, f);
-    std::fwrite("data", 1, 4, f);
-    std::fwrite(&data, 4, 1, f);
-    std::fwrite(samples.data(), 2, frames, f);
-    std::fclose(f);
-    return true;
-}
-
-// One frame (60 fps): update, then mix that much time and return the peak
-float frame(mkaudio::Mixer& mixer) {
-    mixer.update(1.0 / 60.0);
-    std::vector<float> out(800 * mixer.channels());
-    const uint64_t got = mixer.render(out.data(), 800);
-    float peak = 0.0f;
-    for (uint64_t i = 0; i < got * mixer.channels(); ++i) peak = std::fmax(peak, std::fabs(out[i]));
-    return peak;
-}
-
-size_t culls(const mkaudio::Mixer& mixer, const char* event, const char* reason) {
-    size_t n = 0;
-    for (const mkaudio::CullInfo& c : mixer.culls())
-        if (c.event == event && std::strcmp(c.reason, reason) == 0) ++n;
-    return n;
-}
-
-mkaudio::EventDef event(const char* name, const std::string& file) {
-    mkaudio::EventDef e;
-    e.name = name;
-    e.clips.push_back({name, file});
-    e.spatial = false;
-    return e;
-}
 
 // Event files: read/write round trip, defaults aren't written, bad lines become messages
 void testEventFile() {
@@ -132,38 +72,6 @@ void testEventFile2() {
     CHECK(mkaudio::parseEvents(written, back) && mkaudio::writeEvents(back) == written);
     mkaudio::resolveClips(back, [](const std::string& name) { return "/x/" + name; });
     CHECK(back.music[0].stems[1].file == "/x/m/drums.ogg");
-}
-
-// Mixes seconds of sound with 60 fps updates and keeps every frame (left channel)
-struct Recorder {
-    mkaudio::Mixer& mixer;
-    std::vector<float> left;
-    void run(double seconds) {
-        const int frames = static_cast<int>(seconds * 60.0 + 0.5);
-        std::vector<float> out(800 * 2);
-        for (int i = 0; i < frames; ++i) {
-            mixer.update(1.0 / 60.0);
-            const uint64_t got = mixer.render(out.data(), 800);
-            for (uint64_t k = 0; k < got; ++k) left.push_back(out[k * 2]);
-        }
-    }
-    float peak(size_t from, size_t to) const {
-        float p = 0.0f;
-        for (size_t i = from; i < to && i < left.size(); ++i) p = std::fmax(p, std::fabs(left[i]));
-        return p;
-    }
-    float last(double seconds) const { // peak of the last seconds
-        const size_t n = static_cast<size_t>(seconds * 48000.0);
-        return peak(left.size() > n ? left.size() - n : 0, left.size());
-    }
-};
-
-mkaudio::BusInfo busInfo(const mkaudio::Mixer& mixer, const char* name) {
-    std::vector<mkaudio::BusInfo> buses;
-    mixer.buses(buses);
-    for (const mkaudio::BusInfo& b : buses)
-        if (b.name == name) return b;
-    return {};
 }
 
 void testSpatialMixMusic() {
@@ -515,6 +423,57 @@ void testFileLimitAndBrokenFiles() {
     std::remove(fuzz.c_str());
 }
 
+// A file that can't be read is asked about once; after it was repaired it plays. Opening it again and again wrote to freed memory
+void testUnreadable() {
+    const std::string file = "mkaudio_t_unreadable.wav", good = "mkaudio_t_readable.wav";
+    CHECK(writeWav(good, 0.3, 440.0));
+    std::vector<uint8_t> bytes(static_cast<size_t>(std::filesystem::file_size(good)));
+    if (FILE* f = std::fopen(good.c_str(), "rb")) {
+        CHECK(std::fread(bytes.data(), 1, bytes.size(), f) == bytes.size());
+        std::fclose(f);
+    }
+    const std::string junk = "RIFFgarbage not a wav at all";
+    for (const bool packed : {false, true}) {
+        if (FILE* f = std::fopen(file.c_str(), "wb")) {
+            std::fputs(junk.c_str(), f);
+            std::fclose(f);
+        }
+        std::vector<uint8_t> pack(junk.begin(), junk.end());
+        mkaudio::Desc desc;
+        desc.noDevice = true;
+        if (packed)
+            desc.readFile = [&](const std::string&, std::vector<uint8_t>& out) {
+                out = pack;
+                return true;
+            };
+        mkaudio::Mixer mixer;
+        CHECK(mixer.init(desc));
+        const mkaudio::EventDef a = event("a", file), b = event("b", file);
+        mkaudio::EventDef c = event("c", file);
+        c.stream = true;
+        mkaudio::MusicDef song;
+        song.name = "song";
+        song.stems = {{"stem", file}};
+        mixer.setMusic({song});
+        for (int i = 0; i < 3; ++i) {
+            mixer.setEvents(i ? std::vector<mkaudio::EventDef>{a, b, c} : std::vector<mkaudio::EventDef>{a});
+            for (const char* name : {"a", "b", "c"}) mixer.play2D(name);
+            mixer.playMusic("song");
+            CHECK(frame(mixer) == 0.0f);
+        }
+        if (packed) pack = bytes;
+        else std::filesystem::copy_file(good, file, std::filesystem::copy_options::overwrite_existing);
+        mixer.setEvents({a, b, c});
+        for (const char* name : {"a", "b", "c"}) {
+            mixer.stopAll();
+            for (int i = 0; i < 4; ++i) frame(mixer);
+            mixer.play2D(name);
+            CHECK(frame(mixer) > 0.05f);
+        }
+    }
+    for (const std::string& f : {file, good}) std::remove(f.c_str());
+}
+
 // PCM streams (voice chat) play on a bus and respect its volume; the microphone ring buffer works without a device
 void testStreamAndCapture() {
     mkaudio::Desc desc;
@@ -621,6 +580,15 @@ void testLoudness() {
         meter.process(s.data(), rate, 2);
         CHECK(std::fabs(meter.info().truePeak + 6.0f) < 0.3f);
     }
+    // 5.1: the surrounds count 1.5 dB more, the LFE not at all
+    const auto one = [](uint32_t channel) {
+        mkaudio::LoudnessMeter meter(48000);
+        std::vector<float> s(48000 * 6);
+        for (uint32_t i = 0; i < 48000; ++i) s[i * 6 + channel] = 0.1f * static_cast<float>(std::sin(i * 1000.0 * 6.283185307179586 / 48000));
+        meter.process(s.data(), 48000, 6);
+        return meter.info().momentary;
+    };
+    CHECK(closeTo(one(0), one(2), 0.01) && closeTo(one(5) - one(0), 1.49, 0.02) && one(3) == mkaudio::kLoudnessFloor);
 }
 
 // Limiter: many loud sounds at once stay under the ceiling without it changing a quiet one, and the offline measures see it
@@ -685,51 +653,6 @@ void testLimiter() {
 }
 
 // ---------------------------------------------------------------- 0.7
-
-// Renders seconds with 60 updates a second and returns the left channel. each runs before every update
-template <class Each>
-std::vector<float> renderLeft(mkaudio::Mixer& mixer, double seconds, Each&& each) {
-    std::vector<float> left, out(800 * 2);
-    for (int i = 0; i < static_cast<int>(seconds * 60.0 + 0.5); ++i) {
-        each(i);
-        mixer.update(1.0 / 60.0);
-        const uint64_t got = mixer.render(out.data(), 800);
-        for (uint64_t f = 0; f < got; ++f) left.push_back(out[f * 2]);
-    }
-    return left;
-}
-std::vector<float> renderLeft(mkaudio::Mixer& mixer, double seconds) {
-    return renderLeft(mixer, seconds, [](int) {});
-}
-float peakOf(const std::vector<float>& s, double from, double to) {
-    float peak = 0.0f;
-    for (size_t i = static_cast<size_t>(from * 48000.0); i < s.size() && i < static_cast<size_t>(to * 48000.0); ++i) peak = std::fmax(peak, std::fabs(s[i]));
-    return peak;
-}
-double hzOf(const std::vector<float>& s, double from, double to) { // rising zero crossings
-    size_t first = 0, last = 0;
-    int count = -1;
-    for (size_t i = static_cast<size_t>(from * 48000.0) + 1; i < s.size() && i < static_cast<size_t>(to * 48000.0); ++i)
-        if (s[i - 1] < 0.0f && s[i] >= 0.0f) {
-            if (++count == 0) first = i;
-            last = i;
-        }
-    return count > 0 ? count * 48000.0 / static_cast<double>(last - first) : 0.0;
-}
-bool closeTo(double a, double b, double tolerance) { return std::fabs(a - b) <= tolerance; }
-
-struct Quiet { // a mixer without a device that keeps its log
-    std::vector<std::string> log;
-    mkaudio::Mixer mixer;
-    explicit Quiet(uint64_t budget = 0) {
-        mkaudio::Desc desc;
-        desc.noDevice = true;
-        desc.seed = 5;
-        desc.clipBudgetBytes = budget;
-        desc.log = [this](mkaudio::LogLevel, const std::string& text) { log.push_back(text); };
-        CHECK(mixer.init(desc));
-    }
-};
 
 void testEventFile3() {
     const char* text = "@format audio-events 2\n\nmixbus sfx\ncompressor true\nsidechain voice\nhighpass 80\neqLow -3\neqMidHz 800\ncompRatio 8\nechoTime 0.25\n\n"
@@ -1047,10 +970,12 @@ void testMusicLoop() {
     d.crossfade = 0.0f;
     d.loopStart = 0.5f;
     const auto play = [&](const mkaudio::MusicDef& def) {
-        Quiet q;
-        q.mixer.setMusic({def});
-        q.mixer.playMusic("song"); // starts 50 ms ahead
-        return renderLeft(q.mixer, 4.0, [](int) { std::this_thread::sleep_for(std::chrono::milliseconds(2)); }); // the stream is read on another thread
+        return steady(0.07, [&](std::chrono::milliseconds wait) {
+            Quiet q;
+            q.mixer.setMusic({def});
+            q.mixer.playMusic("song"); // starts 50 ms ahead
+            return renderLeft(q.mixer, 4.0, [](int) {}, wait);
+        });
     };
     std::vector<float> s = play(d);
     CHECK(closeTo(hzOf(s, 0.1, 0.5), 300.0, 4.0));
@@ -1222,7 +1147,94 @@ void testTransport() {
     std::remove(file.c_str());
 }
 
-int main() {
+// Drops are numbered, so a poller that reads culls() now and then neither misses nor repeats one
+void testDropNumbers() {
+    mkaudio::Mixer mixer;
+    mkaudio::Desc desc;
+    desc.noDevice = true;
+    CHECK(mixer.init(desc));
+    for (int i = 0; i < 300; ++i) mixer.play2D("nobody");
+    const auto& culls = mixer.culls();
+    CHECK(culls.size() == 256 && culls.front().number == 45 && culls.back().number == 300);
+    for (size_t i = 1; i < culls.size(); ++i) CHECK(culls[i].number == culls[i - 1].number + 1);
+}
+
+void formatTests(); // FormatTests.cpp
+void paramTests();  // ParamTests.cpp
+void structureTests(); // StructureTests.cpp
+void workflowTests(); // WorkflowTests.cpp
+void editTests();     // EditTests.cpp
+void toolStateTests(); // ToolStateTests.cpp
+void tapTests();       // TapTests.cpp
+void effectTests();    // EffectTests.cpp
+void mixingTests();    // MixingTests.cpp
+void noticeTests();    // NoticeTests.cpp
+void namesTests();     // NamesTests.cpp
+void musicGraphTests(); // MusicGraphTests.cpp
+void musicTests();     // MusicTests.cpp
+void spatialTests();   // SpatialTests.cpp
+void dialogueTests();  // DialogueTests.cpp
+void csvTests();       // CsvTests.cpp
+void roomsTests();     // RoomsTests.cpp
+void bankTests();      // BankTests.cpp
+void sessionTests();   // SessionTests.cpp
+void playedNamesTests(); // PlayedNamesTests.cpp
+void synthTests();     // SynthTests.cpp
+void synthMixTests();  // SynthMixTests.cpp
+#ifdef MKAUDIO_TESTS_OPUS
+void opusTests(); // OpusTests.cpp
+#endif
+#ifdef MKAUDIO_TESTS_STEAM
+void steamTests(); // SteamTests.cpp
+#endif
+int updateGolden();
+int updateWorkflowGolden();
+int updateMixingGolden();
+int updateNoticeGolden();
+int updateNamesGolden();
+int updateMusicGolden();
+int updateSpatialGolden();
+int updateDialogueGolden();
+int updateSynthGolden();
+
+// --update-golden: records tests/golden/format3.golden, workflow.golden, mixing.golden, callbacks.golden, music.golden, spatial.golden, dialogue.golden, synth.golden and names_sounds.h again (never format 2's, that is how existing projects sound)
+// --mixing: only the tests of effects, sends and what comes with them
+int main(int argc, char** argv) {
+    if (argc > 1 && std::strcmp(argv[1], "--update-golden") == 0)
+        return updateGolden() || updateWorkflowGolden() || updateMixingGolden() || updateNoticeGolden() || updateNamesGolden() || updateMusicGolden() || updateSpatialGolden() || updateDialogueGolden() || updateSynthGolden() ? 1 : 0;
+    tapTests();
+    effectTests();
+    mixingTests();
+    if (argc > 1 && std::strcmp(argv[1], "--mixing") == 0) {
+        std::printf("%s: %d check(s), %d failed\n", g_failed ? "FAIL" : "PASS", g_checks, g_failed);
+        return g_failed ? 1 : 0;
+    }
+    formatTests();
+    paramTests();
+    structureTests();
+    workflowTests();
+    editTests();
+    toolStateTests();
+    noticeTests();
+    namesTests();
+    musicGraphTests();
+    musicTests();
+    spatialTests();
+    dialogueTests();
+    csvTests();
+    roomsTests();
+    bankTests();
+    sessionTests();
+    playedNamesTests();
+    synthTests();
+    synthMixTests();
+#ifdef MKAUDIO_TESTS_OPUS
+    opusTests();
+#endif
+#ifdef MKAUDIO_TESTS_STEAM
+    steamTests();
+#endif
+    testDropNumbers();
     testEventFile3();
     testContainersAndTiming();
     testDistance();
@@ -1239,6 +1251,7 @@ int main() {
     testSpatialMixMusic();
     testReadFile();
     testFileLimitAndBrokenFiles();
+    testUnreadable();
     testStreamAndCapture();
     testSpatialStream();
     testAudition();

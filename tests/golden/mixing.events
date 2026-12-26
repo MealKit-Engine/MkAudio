@@ -1,0 +1,157 @@
+# Effects, sends, HDR, snapshots and output presets, for tests/golden/mixing.golden. The clips are those of format2.events
+@format audio-events 3
+
+mixbus hall
+effect verb convolution
+verb.ir high.wav
+verb.wet 0.8
+verb.dry 0
+
+mixbus room
+effect verb reverb
+verb.room 0.3
+verb.wet 0.6
+verb.dry 0
+
+mixbus sent
+send room 0.7
+effect glue compressor
+glue.threshold -24
+glue.ratio 6
+glue.makeup 6
+
+mixbus field
+hdrWindow 30
+hdrRelease 0.1
+
+mixbus master
+effect night compressor
+night.on false
+night.threshold -30
+night.makeup 8
+
+snapshot underwater
+fade 0.1
+priority 10
+volume sent 0.5
+set sent send.room 0
+set sent glue.makeup 0
+
+snapshot quiet
+fade 0.1
+volume sent 0.25
+
+snapshot late
+output true
+fade 0.05
+set master night.on true
+
+event fx_eq
+clips mid.wav
+effect x eq
+x.eqLow -6
+x.eqMid 9
+x.eqMidHz 660
+
+event fx_compressor
+clips mid.wav
+effect x compressor
+x.threshold -30
+x.makeup 10
+
+event fx_echo
+clips high.wav
+effect x echo
+x.time 0.12
+x.mix 0.7
+
+event fx_reverb
+clips high.wav
+effect x reverb
+x.room 0.4
+
+event fx_limiter
+clips low.wav
+effect x limiter
+x.ceiling -12
+
+event fx_distortion
+clips low.wav
+volume 0.4
+effect x distortion
+x.drive 24
+x.tone 3000
+
+event fx_chorus
+clips mid.wav
+effect x chorus
+
+event fx_flanger
+clips mid.wav
+effect x flanger
+x.feedback 0.7
+
+event fx_pitch
+clips mid.wav
+effect x pitch
+x.semitones -7
+
+event fx_tremolo
+clips long.wav
+effect x tremolo
+x.rate 6
+x.depth 0.8
+
+event fx_radio
+clips mid.wav
+effect x radio
+
+event fx_convolution
+clips high.wav
+effect x convolution
+x.ir low.wav
+x.wet 0.7
+
+event fx_stereo
+clips mid.wav
+effect x stereo
+x.width 0.5
+x.cross 0.4
+
+event sends
+clips mid.wav
+send hall 0.5
+send room 0.2
+
+event bus_send
+clips mid.wav
+bus sent
+
+event chain
+clips low.wav
+volume 0.5
+effect grit distortion
+effect hall echo
+hall.time 0.08
+send room 0.3
+parameter far
+far.default 0.5
+curve far hall.mix 0:0 1:1
+curve far send.room 0:0 1:2
+
+event drone
+clips long.wav
+loop true
+bus sent
+
+event boom
+clips long.wav
+bus field
+loudness 18
+volume 0.8
+
+event gun
+clips long.wav
+loop true
+bus field
+volume 0.5

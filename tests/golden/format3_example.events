@@ -1,0 +1,79 @@
+# Every kind of line of format 3
+@format audio-events 3
+
+preset footstep
+volumeRandom 0.1
+pitchRandom 0.05
+maxDistance 25
+chance 0.95
+
+event step
+base footstep
+container switch
+param surface
+parameter surface
+surface.max 2
+surface.state grass 0
+surface.state wood 1
+surface.state metal 2
+group grass shuffle
+grass.clips sounds/step_grass_1.wav sounds/step_grass_2.wav sounds/step_grass_3.wav
+grass.when grass
+group wood random
+wood.clips sounds/step_wood_1.wav sounds/step_wood_2.wav sounds/step_wood_3.wav
+wood.avoid 2
+wood.when wood
+clip metal sounds/step_metal.wav
+metal.when metal
+metal.volume 0.8
+
+event car
+maxDistance 120
+loop true
+fadeOut 0.15
+parameter rpm
+rpm.min 800
+rpm.max 7000
+rpm.speed 4000
+parameter far
+far.max 120
+far.source distance
+modulator shake lfo
+shake.rate 6
+curve rpm pitch 800:0.8 3000:1:smooth 7000:1.5
+curve far lowpass 10:20000:exp 120:1500
+curve shake engine.volume 0:0.9 1:1
+group engine blend
+engine.param rpm
+clip idle sounds/car_idle.wav
+idle.in engine
+idle.when 800
+clip high sounds/car_high.wav
+high.in engine
+high.when 6000
+clip ignition sounds/car_start.wav
+ignition.part start
+clip off sounds/car_stop.wav
+off.part end
+
+event explosion
+length 3
+track body
+track debris
+debris.volume 0.7
+clip boom sounds/boom.wav
+boom.in body
+boom.to 1.2
+boom.fadeOut 0.3
+group rocks random
+rocks.in debris
+rocks.at 0.35
+rocks.chance 0.8
+rocks.clips sounds/rocks_1.wav sounds/rocks_2.wav
+
+event birds
+clips sounds/bird_1.wav sounds/bird_2.wav
+repeatMin 2
+repeatMax 6
+scatterMin 5
+scatterMax 20

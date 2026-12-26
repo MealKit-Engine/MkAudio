@@ -1,9 +1,14 @@
 #include "mkaudio/Golden.h"
 
+#include "EventText.h"
+#include "Program.h"
+#include "mkaudio/Check.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <set>
 #include <sstream>
 
 namespace mkaudio {
@@ -24,6 +29,8 @@ void writeList(std::string& out, const char* key, const std::vector<float>& valu
     out += "\n";
 }
 
+constexpr double kLongestEnd = 30.0; // seconds a stopped sound may go on
+
 // Plays events of a file together on a mixer without a device, at 60 updates a second like a game, and hands every rendered chunk to sink
 // (interleaved samples, frames, channels). Loops and sounds longer than limit seconds are stopped there; tail seconds follow the end
 template <class Sink>
@@ -40,31 +47,60 @@ bool playAlone(const EventFile& file, const std::vector<std::string>& names, uin
     }
     for (const EventDef& e : file.events) mixer.loadBank(e.bank); // all clips from memory: rendering runs faster than a stream is read
     mixer.setBuses(file.buses);
-    mixer.setEvents(file.events);
+    std::vector<EventDef> events = file.events;
+    for (EventDef& e : events) // what is asked for sounds. Between the clips of a repeating event its chance stays
+        if (!(e.repeatMin > 0.0f || e.repeatMax > 0.0f) || e.loop) e.chance = 1.0f;
+    mixer.setEvents(std::move(events));
     std::vector<Handle> handles;
     for (const std::string& name : names) handles.push_back(mixer.play2D(name));
 
     const uint32_t channels = mixer.channels();
     const uint32_t frameFrames = rate / 60;
     std::vector<float> buffer(static_cast<size_t>(frameFrames) * channels);
+    // An adsr or an end part goes on after stop(). Events without parameters or parts keep the end their goldens were recorded with
+    const bool rings = std::any_of(file.events.begin(), file.events.end(), [&](const EventDef& e) {
+        return needsProgram(e) && std::find(names.begin(), names.end(), e.name) != names.end();
+    });
+    // Effects of an event ring on after it
+    const bool tails = std::any_of(file.events.begin(), file.events.end(), [&](const EventDef& e) {
+        return (!e.effects.empty() || !e.sends.empty()) && std::find(names.begin(), names.end(), e.name) != names.end();
+    });
     double time = 0.0, endedAt = -1.0;
-    bool started = false;
-    while (time < limit + tail) {
+    bool started = false, stopped = false;
+    while (time < limit + tail || ((rings || tails) && time < limit + kLongestEnd)) {
         if (endedAt < 0.0 && time >= limit) {
             for (const Handle& h : handles) mixer.stop(h);
             endedAt = time;
+            stopped = true;
         }
         mixer.update(1.0 / 60.0);
         const bool playing = std::any_of(handles.begin(), handles.end(), [&](const Handle& h) { return mixer.playing(h); });
         started = started || playing;
         if (started && !playing && endedAt < 0.0) endedAt = time;
+        if (stopped && playing && rings) endedAt = time;
         if (endedAt >= 0.0 && time >= endedAt + tail) break;
         const uint64_t got = mixer.render(buffer.data(), frameFrames);
         sink(buffer.data(), got, channels);
+        if (tails && endedAt >= 0.0 && std::any_of(buffer.begin(), buffer.end(), [](float v) { return std::fabs(v) > 0.0003f; })) endedAt = time; // -70 dB
         time += static_cast<double>(frameFrames) / rate;
     }
     if (!started) error = "the event didn't play (missing clip, or culled)";
     return started;
+}
+
+// Goes on until it is stopped: the event loops, or a clip in it
+bool endless(const EventDef& d) {
+    if (d.loop) return true;
+    if (d.length > 0.0f) return false; // it cuts them
+    return std::any_of(d.nodes.begin(), d.nodes.end(), [&](const NodeDef& n) {
+        const NodeDef* top = &n;
+        for (uint32_t depth = 0; !top->in.empty() && depth <= kMaxNesting; ++depth) {
+            const auto in = std::find_if(d.nodes.begin(), d.nodes.end(), [&](const NodeDef& other) { return other.id == top->in; });
+            if (in == d.nodes.end()) return false;
+            top = &*in;
+        }
+        return n.kind == NodeKind::Clip && n.loop && top->part == Part::Body; // start and end parts have an end
+    });
 }
 
 const EventDef* findEvent(const EventFile& file, const std::string& name, std::string& error) {
@@ -87,16 +123,14 @@ bool measure(const EventFile& file, const std::vector<std::string>& names, doubl
 
 } // namespace
 
-bool renderEnvelope(const EventFile& file, const std::string& event, Envelope& out, std::string& error, const GoldenOptions& options) {
-    out = {};
-    out.event = event;
-    const EventDef* def = findEvent(file, event, error);
-    if (!def) return false;
+namespace {
+
+// Interleaved samples to blocks
+struct EnvelopeWriter {
+    Envelope& out;
     double sumSquares = 0.0, peak = 0.0;
     uint32_t inBlock = 0;
-    const double limit = def->loop ? std::min(options.loopSeconds, options.maxSeconds) : options.maxSeconds;
-    const bool started = playAlone(file, {event}, out.sampleRate, options.seed, limit, options.tailSeconds, error,
-                                   [&](const float* samples, uint64_t frames, uint32_t channels) {
+    void add(const float* samples, uint64_t frames, uint32_t channels) {
         for (uint64_t f = 0; f < frames; ++f) {
             for (uint32_t c = 0; c < channels; ++c) {
                 const double s = samples[f * channels + c];
@@ -110,13 +144,106 @@ bool renderEnvelope(const EventFile& file, const std::string& event, Envelope& o
                 inBlock = 0;
             }
         }
-    });
-    if (!started) return false;
-    // Trailing silence is not part of the sound
-    while (!out.rms.empty() && out.rms.back() <= kGoldenFloorDb && out.peak.back() <= kGoldenFloorDb) {
-        out.rms.pop_back();
-        out.peak.pop_back();
     }
+    void trim() { // trailing silence is not part of the sound
+        while (!out.rms.empty() && out.rms.back() <= kGoldenFloorDb && out.peak.back() <= kGoldenFloorDb) {
+            out.rms.pop_back();
+            out.peak.pop_back();
+        }
+    }
+};
+
+struct ScriptLine {
+    double at = 0.0;
+    std::string what, name, value;
+};
+bool parseScript(const std::string& text, std::vector<ScriptLine>& out, std::string& error) {
+    std::istringstream in(text);
+    std::string row;
+    for (int number = 1; std::getline(in, row); ++number) {
+        std::istringstream words(row);
+        std::string at, more;
+        if (!(words >> at) || at[0] == '#') continue;
+        ScriptLine l;
+        float seconds = 0.0f;
+        const bool known = parseFinite(at, seconds) && seconds >= 0.0f && words >> l.what >> l.name &&
+                           (l.what == "play" || l.what == "goto" || l.what == "stinger" || (l.what == "param" && words >> l.value));
+        if (!known || words >> more || (!out.empty() && static_cast<double>(seconds) < out.back().at)) {
+            error = "line " + std::to_string(number) + " of the script isn't SECONDS param NAME VALUE | play TRACK | goto SECTION | stinger EVENT, by time: " + row;
+            return false;
+        }
+        l.at = static_cast<double>(seconds);
+        out.push_back(std::move(l));
+    }
+    return true;
+}
+
+} // namespace
+
+bool renderMusicEnvelope(const EventFile& file, const std::string& track, const std::string& script, Envelope& out, std::string& error) {
+    out = {};
+    out.event = track;
+    if (std::none_of(file.music.begin(), file.music.end(), [&](const MusicDef& m) { return m.name == track; })) {
+        error = "no music named " + track;
+        return false;
+    }
+    std::vector<ScriptLine> lines;
+    if (!parseScript(script, lines, error)) return false;
+    Desc desc;
+    desc.noDevice = true;
+    desc.sampleRate = out.sampleRate;
+    desc.seed = 1;
+    desc.decodeMusic = true; // rendering runs faster than a stream is read
+    Mixer mixer;
+    if (!mixer.init(desc)) {
+        error = "cannot start the mixer";
+        return false;
+    }
+    for (const EventDef& e : file.events) mixer.loadBank(e.bank);
+    mixer.setBuses(file.buses);
+    std::vector<EventDef> events = file.events;
+    for (EventDef& e : events) e.stream = false;
+    mixer.setEvents(std::move(events));
+    mixer.setMusic(file.music);
+
+    EnvelopeWriter writer{out};
+    const uint32_t channels = mixer.channels(), each = out.sampleRate / 60;
+    std::vector<float> buffer(static_cast<size_t>(each) * channels);
+    const double end = (lines.empty() ? 0.0 : lines.back().at) + 8.0;
+    size_t next = 0;
+    bool played = false;
+    for (int i = 0; static_cast<double>(i) / 60.0 < end; ++i) {
+        for (; next < lines.size() && lines[next].at <= static_cast<double>(i) / 60.0; ++next) {
+            const ScriptLine& l = lines[next];
+            float value = 0.0f;
+            if (l.what == "play") mixer.playMusic(l.name);
+            else if (l.what == "goto") mixer.musicGoTo(l.name);
+            else if (l.what == "stinger") mixer.stinger(l.name);
+            else if (parseFinite(l.value, value)) mixer.setGlobalParam(l.name, value);
+            else mixer.setGlobalParam(l.name, std::string_view(l.value));
+        }
+        if (i == 0 && mixer.music().track.empty()) mixer.playMusic(track); // a script may start with another one
+        mixer.update(1.0 / 60.0);
+        const uint64_t got = mixer.render(buffer.data(), each);
+        writer.add(buffer.data(), got, channels);
+        played = played || std::any_of(buffer.begin(), buffer.end(), [](float v) { return v != 0.0f; });
+    }
+    writer.trim();
+    if (!played) error = "the track didn't play (missing clip)";
+    return played;
+}
+
+bool renderEnvelope(const EventFile& file, const std::string& event, Envelope& out, std::string& error, const GoldenOptions& options) {
+    out = {};
+    out.event = event;
+    const EventDef* def = findEvent(file, event, error);
+    if (!def) return false;
+    EnvelopeWriter writer{out};
+    const double limit = endless(*def) ? std::min(options.loopSeconds, options.maxSeconds) : options.maxSeconds;
+    const bool started = playAlone(file, {event}, out.sampleRate, options.seed, limit, options.tailSeconds, error,
+                                   [&](const float* samples, uint64_t frames, uint32_t channels) { writer.add(samples, frames, channels); });
+    if (!started) return false;
+    writer.trim();
     return true;
 }
 
@@ -139,11 +266,16 @@ bool measureMusic(const EventFile& file, const std::string& track, LoudnessInfo&
     EventFile alone;
     alone.buses = file.buses;
     std::vector<std::string> names;
-    for (const ClipRef& stem : def->stems) { // each stem as an event, started together
+    std::vector<std::pair<ClipRef, float>> stems;
+    for (const ClipRef& stem : def->stems) stems.push_back({stem, 1.0f});
+    std::set<std::string> groups; // of a group the first one: they take turns
+    for (const StemDef& s : def->stemItems)
+        if (s.in.empty() || groups.insert(s.in).second) stems.push_back({s.clip, s.volume});
+    for (const auto& [stem, volume] : stems) { // each stem as an event, started together
         EventDef e;
         e.name = "stem" + std::to_string(names.size());
         e.clips = {stem};
-        e.volume = def->volume;
+        e.volume = def->volume * volume;
         e.bus = def->bus.empty() ? "music" : def->bus;
         e.loop = def->loop;
         e.spatial = false;
@@ -170,7 +302,7 @@ bool renderEvent(const EventFile& file, const std::string& event, Rendered& out,
     alone.buses = file.buses;
     alone.events.push_back(*def);
     alone.events[0].stream = false; // rendering runs faster than a stream is read
-    const double limit = def->loop ? std::min(options.loopSeconds, options.maxSeconds) : options.maxSeconds;
+    const double limit = endless(*def) ? std::min(options.loopSeconds, options.maxSeconds) : options.maxSeconds;
     if (!playAlone(alone, {event}, out.sampleRate, options.seed, limit, options.tailSeconds, error, [&](const float* s, uint64_t frames, uint32_t channels) {
             out.channels = channels;
             out.samples.insert(out.samples.end(), s, s + frames * channels);

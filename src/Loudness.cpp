@@ -67,13 +67,13 @@ void LoudnessMeter::reset(uint32_t sampleRate) {
 
 bool LoudnessMeter::process(const float* samples, uint64_t frames, uint32_t channels) {
     if (channels == 0) return false;
-    const int used = static_cast<int>(std::min(channels, 2u));
+    const int used = static_cast<int>(std::min(channels, 8u));
     bool stepped = false;
     for (uint64_t f = 0; f < frames; ++f) {
         for (int c = 0; c < used; ++c) {
             const float x = samples[f * channels + static_cast<uint32_t>(c)];
             const double y = m_highpass.run(m_shelf.run(x, c), c);
-            m_sum += y * y;
+            if (c != 3) m_sum += c < 4 ? y * y : y * y * 1.41;
             m_history[c][m_historyAt] = x;
             m_peak = std::max(m_peak, std::fabs(x));
             for (const float* phase : {m_phase[0], m_phase[1], m_phase[2]}) {

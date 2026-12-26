@@ -1,0 +1,37 @@
+@format audio-events 3
+
+event car
+spatial false
+loop true
+parameter rpm
+rpm.max 7000
+rpm.speed 2600
+parameter gas
+synth motor engine
+motor.cylinders 6
+motor.seed 1
+curve rpm motor.rpm 0:0 7000:7000
+curve gas motor.load 0:0 1:1
+
+event ui.confirm
+spatial false
+synth a ui
+a.at 0
+a.freq 880
+a.length 0.08
+container layer
+synth b ui
+b.at 0.07
+b.freq 1320
+
+event wind
+spatial false
+loop true
+parameter storm
+storm.speed 0.5
+synth air wind
+air.tone 400
+air.gust 0.5
+air.seed 1
+curve storm air.tone 0:250 1:900
+curve storm air.strength 0:0.2 1:1

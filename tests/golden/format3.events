@@ -1,0 +1,180 @@
+# MealKit audio events. Edit them in MkAudio or by hand: "event|preset|mixbus|snapshot|music <name>", then "key value" lines.
+# One event per thing format 3 adds that sounds. format3.golden has their sound: mkaudio_tests --update-golden writes it again
+@format audio-events 3
+
+mixbus loudbus
+parent sfx
+
+event curved
+clips long.wav
+parameter rpm
+rpm.min 0
+rpm.max 8
+rpm.default 5
+curve rpm volume 0:1 4:0.2:smooth 6:0.6
+curve rpm pitch 0:1 5:1.5:hold 8:2
+
+event stated
+clips long.wav
+parameter wet
+wet.state dry 0
+wet.state soaked 1
+wet.default 1
+curve wet lowpass 0:20000:exp 1:300
+
+event wave
+clips long.wav
+modulator shake lfo
+shake.rate 5
+curve shake volume 0:0.1 1:1
+
+event vibrato
+clips long.wav
+modulator bend lfo
+bend.rate 3
+bend.shape triangle
+curve bend pitch 0:0.8 1:1.25
+
+event chopped
+clips long.wav
+modulator cut lfo
+cut.rate 4
+cut.shape square
+curve cut volume 0:0 1:1
+
+event restless
+clips long.wav
+modulator any lfo
+any.rate 8
+any.shape random
+curve any volume 0:0.2 1:1
+
+event swelling
+clips long.wav
+loop true
+modulator life adsr
+life.attack 0.4
+life.decay 0.3
+life.sustain 0.4
+life.release 0.2
+curve life volume 0:0 1:1
+
+event leveled
+bus loudbus
+clips long.wav
+modulator ear follower
+ear.bus loudbus
+ear.min -30
+ear.max -5
+ear.attack 0.1
+curve ear volume 0:1 1:0.3
+
+event ground
+container switch
+parameter surface
+surface.max 2
+surface.state grass 0
+surface.state wood 1
+surface.default 1
+param surface
+clip soft low.wav
+soft.when grass
+group hard random
+hard.when wood
+hard.clips mid.wav high.wav
+hard.volume 0.7
+hard.volumeRandom 0.2
+hard.pitchRandom 0.1
+
+event engine
+parameter rev
+rev.max 100
+rev.default 45
+param rev
+group body blend
+clip idle low.wav
+idle.in body
+idle.when 0
+clip mid mid.wav
+mid.in body
+mid.when 30
+clip fast long.wav
+fast.in body
+fast.when 60
+fast.volume 0.8
+curve rev fast.pitch 0:1 100:2
+
+event stacked
+container layer
+clips low.wav high.wav
+clip hum long.wav
+hum.volume 0.3
+hum.loop true
+
+event tracked
+clips low.wav
+fadeIn 0.1
+track beat
+beat.volume 0.7
+clip one mid.wav
+one.in beat
+one.at 0.3
+group chord layer
+chord.in beat
+chord.at 0.6
+clip under low.wav
+under.in chord
+clip over high.wav
+over.in chord
+over.at 0.05
+track bed
+clip pad long.wav
+pad.in bed
+pad.at 0.2
+pad.volume 0.2
+
+event rounds
+loop true
+length 0.4
+loopStart 0.1
+track lead
+clip first high.wav
+first.in lead
+group turns sequence
+turns.in lead
+turns.at 0.15
+turns.clips low.wav mid.wav
+track drone
+clip hold long.wav
+hold.in drone
+hold.loop true
+hold.volume 0.2
+
+event held
+loop true
+clips long.wav
+clip rev low.wav
+rev.part start
+clip off high.wav
+off.part end
+
+event shaped
+clip slice long.wav
+slice.from 0.2
+slice.to 0.9
+slice.fadeIn 0.1
+slice.fadeOut 0.3
+
+event drawn
+loop true
+length 0.2
+track all
+group bag shuffle
+bag.in all
+bag.clips low.wav mid.wav high.wav
+group fresh random
+fresh.in all
+fresh.at 0.1
+fresh.avoid 2
+fresh.chance 0.7
+fresh.clips low.wav mid.wav high.wav

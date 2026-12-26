@@ -3,6 +3,7 @@
 #include "App.h"
 #include "AppShared.h"
 #include "Strings.h"
+#include "SynthEdit.h"
 
 #include <mkkit/Controls.h>
 #include <mkkit/Form.h>
@@ -35,14 +36,17 @@ void App::playEvent(double from) {
     const EventDef& e = m_file.events[static_cast<size_t>(m_selected)];
     if (m_previewFor != m_selected) {
         m_previewFor = m_selected;
-        m_param = e.paramMin;
+        m_params.clear();
     }
     // Plays of a short event overlap like in the game. A clip alone, a paused or an endless one makes room for the new one
     if (m_sound.active && (m_sound.kind == DeckKind::Clip || m_sound.paused || endless(m_sound.name))) m_mixer.stop(m_sound.handle);
-    m_sound = {.kind = DeckKind::Event, .name = e.name, .handle = m_mixer.play(e.name, {0, 0, m_distance}, {{e.param.c_str(), m_param}}),
+    Handle sound;
+    withParams(e, [&](std::initializer_list<Param> params) { sound = m_mixer.play(e.name, m_place, params); });
+    m_sound = {.kind = DeckKind::Event, .name = e.name, .handle = sound,
                .start = from, .at = from, .began = m_time, .active = true};
     m_soundFor = m_selected;
-    m_mixer.setOcclusion(m_sound.handle, m_occlusion);
+    sendOcclusion();
+    sendDirection();
     if (from > 0.0) m_mixer.seek(m_sound.handle, from);
 }
 
@@ -55,6 +59,7 @@ void App::playClip(const std::string& path, double from) {
 
 void App::playMusic(const std::string& name, double from) {
     if (!m_audio || name.empty()) return;
+    m_musicTry = {};
     // Another track goes over to this one at its transition point, as in the game; else it starts right there
     if (m_music.active && !m_music.paused && m_music.name != name && from <= 0.0) m_mixer.playMusic(name);
     else m_mixer.playMusicFrom(name, from);
@@ -62,8 +67,11 @@ void App::playMusic(const std::string& name, double from) {
 }
 
 bool App::endless(const std::string& event) const {
+    if (m_trial && m_trial->name == event && m_trialSeam) return true;
     return std::any_of(m_file.events.begin(), m_file.events.end(),
-                       [&](const EventDef& e) { return e.name == event && (e.loop || e.repeatMin > 0.0f || e.repeatMax > 0.0f); });
+                       [&](const EventDef& e) {
+                           return e.name == event && (e.loop || e.repeatMin > 0.0f || e.repeatMax > 0.0f || std::any_of(e.nodes.begin(), e.nodes.end(), [](const NodeDef& n) { return n.loop; }));
+                       });
 }
 
 void App::toggleSound() {
@@ -91,6 +99,10 @@ void App::toggleMusic(const std::string& name) {
 }
 
 void App::togglePlay() {
+    if (m_sessionFocused && m_session && m_sessionShown) {
+        playSession(!m_sessionPlays);
+        return;
+    }
     if (m_musicFocused && m_musicSelected >= 0 && m_musicSelected < static_cast<int>(m_file.music.size()))
         toggleMusic(std::string(m_file.music[static_cast<size_t>(m_musicSelected)].name));
     else toggleSound();
@@ -107,17 +119,37 @@ void App::playFromStart() {
 void App::sayLine() {
     if (!m_audio || !eventSelected()) return;
     const EventDef& e = m_file.events[static_cast<size_t>(m_selected)];
-    m_mixer.say2D(e.name, {{e.param.c_str(), m_param}});
+    withParams(e, [&](std::initializer_list<Param> params) { m_mixer.say2D(e.name, params); });
+}
+
+// An event with an end part goes on with that, as in the game; the rest stops. A second stop cuts it
+bool App::stopToEnd() {
+    if (!m_sound.active || m_sound.paused || m_sound.ending || m_sound.part == Part::End || m_sound.kind != DeckKind::Event) return false;
+    const auto e = std::find_if(m_file.events.begin(), m_file.events.end(), [&](const EventDef& o) { return o.name == m_sound.name; });
+    if (e == m_file.events.end() || std::none_of(e->nodes.begin(), e->nodes.end(), [](const NodeDef& n) { return n.in.empty() && n.part == Part::End; })) return false;
+    std::vector<VoiceInfo> voices;
+    m_mixer.voices(voices);
+    for (const VoiceInfo& v : voices)
+        if (v.event != m_sound.name) m_mixer.stop(v.handle); // overlapping plays of the same event end the way this one does
+    m_mixer.stopMusic(0.1f);
+    m_music.active = m_music.paused = m_music.waiting = false;
+    m_music.at = m_music.start;
+    m_mixer.stop(m_sound.handle);
+    m_sound.ending = true;
+    return true;
 }
 
 // Everything that sounds. When nothing does, the decks go back to the beginning
 void App::stopAll() {
+    m_musicTry = {};
+    if (m_boardFrom < 0.0 && stopToEnd()) return;
+    stopRows();
     const bool idle = !m_sound.active && !m_music.active && m_mixer.stats().realVoices + m_mixer.stats().virtualVoices == 0;
     m_mixer.stopAll();
     m_mixer.stopMusic(0.1f);
     for (Deck* d : {&m_sound, &m_music}) {
         if (idle) d->start = 0.0;
-        d->active = d->paused = d->waiting = false;
+        d->active = d->paused = d->waiting = d->ending = false;
         d->at = d->start;
     }
 }
@@ -152,16 +184,24 @@ void App::updateDecks() {
             m_sound.at = p.seconds;
             m_sound.clip = p.clip;
             m_sound.waiting = p.waiting;
+            m_sound.part = p.part;
+            m_sound.length = p.timeline ? p.length : 0.0;
         } else {
             const bool heard = m_time - m_sound.began > 0.05; // else it was dropped at once (no clip, cooldown): don't try forever
+            const bool ended = std::exchange(m_sound.ending, false); // by the user
             m_sound.active = m_sound.paused = m_sound.waiting = false;
+            m_sound.part = Part::Body;
             m_sound.at = m_sound.start;
-            if (m_loop && heard && m_sound.kind == DeckKind::Event) playEvent(m_sound.start);
+            if (m_loop && heard && !ended && m_sound.kind == DeckKind::Event) playEvent(m_sound.start);
         }
     }
+    m_parts.clear();
+    if (m_sound.active) m_mixer.parts(m_sound.handle, m_parts);
+    updateValues();
+    if (!m_musicTry.to.empty() && m_time >= m_musicTry.when) playMusic(std::string(m_musicTry.to), 0.0); // goes over as in the game
     if (m_music.active && !m_music.paused) {
         const MusicInfo info = m_mixer.music();
-        m_music.waiting = info.track != m_music.name;
+        m_music.waiting = info.track != m_music.name && info.playlist != m_music.name; // of a playlist, `track` is the one it is at
         if (!m_music.waiting && info.length > 0.0) m_music.at = info.seconds;
         if (m_music.waiting && info.next != m_music.name && m_time - m_music.began > 0.3) { // ended, or never started
             m_music.active = m_music.waiting = false;
@@ -209,23 +249,23 @@ App::WavePick App::waveStrip(const Wave* w, float height, double at, double star
     return WavePick::None;
 }
 
-void App::waveMenu(const std::function<void()>& fromStart, bool loop) {
+void App::waveMenu(const std::function<void()>& fromStart, bool loop, const std::function<void()>& more) {
     if (!ImGui::BeginPopupContextItem("##waveMenu")) return;
     if (ImGui::MenuItem(iconFont ? (std::string(kIconPlay) + "  " + tr("Play from the start")).c_str() : tr("Play from the start"))) fromStart();
     m_shell.commands.menuItem("Stop", false, kIconStop);
     if (loop) m_shell.commands.menuItem("Loop the preview", m_loop, kIconLoop);
+    if (more) more();
     ImGui::EndPopup();
 }
 
 // One clip file alone, without the event's volume, pitch or bus. The playhead also moves while the event plays this clip
-void App::clipWave(const std::string& clip, float height, int index) {
+void App::clipWave(const std::string& clip, float height, const PartInfo* now) {
     const Wave* w = wave(clip);
     if (!w) return;
     const std::string path = resolveClip(clip);
     const bool alone = m_sound.kind == DeckKind::Clip && m_sound.name == path;
-    const bool inEvent = m_sound.active && !m_sound.waiting && m_sound.kind == DeckKind::Event && index >= 0 && m_sound.clip == static_cast<uint32_t>(index);
     double seconds = 0.0;
-    switch (waveStrip(w, height, (alone && m_sound.active) || inEvent ? m_sound.at : -1.0, alone ? m_sound.start : 0.0, seconds)) {
+    switch (waveStrip(w, height, alone && m_sound.active ? m_sound.at : now ? now->seconds : -1.0, alone ? m_sound.start : 0.0, seconds)) {
     case WavePick::Pressed: playClip(path, seconds); break;
     case WavePick::Dragged:
         if (alone && m_sound.active) seekDeck(m_sound, seconds);
@@ -296,22 +336,31 @@ void App::drawPreview() {
     }
     if (e && m_previewFor != m_selected) {
         m_previewFor = m_selected;
-        m_param = e->paramMin;
+        m_params.clear();
     }
     // What is on the deck: the event and the clip it plays, or one clip alone
     const bool alone = m_sound.kind == DeckKind::Clip;
-    const ClipRef* clip = !alone && e && !e->clips.empty() ? &e->clips[std::min<size_t>(m_sound.clip, e->clips.size() - 1)] : nullptr;
-    const Wave* w = alone ? waveOf(m_sound.name) : clip ? wave(clip->name) : nullptr;
+    const bool timeline = !alone && e && hasTimeline(*e);
+    const auto heard = std::find_if(m_parts.begin(), m_parts.end(), [](const PartInfo& p) { return !p.waiting; });
+    const bool playsPart = !alone && e && !e->nodes.empty() && heard != m_parts.end(); // which clip of a group is up to the mixer
+    const ClipRef* clip = !alone && e ? clipAt(*e, m_sound.clip) : nullptr;
+    std::string detail = alone ? m_sound.name == m_synthFile ? "" : tr("clip alone") : playsPart ? "" : clip ? clip->name.c_str() : e && firstSynth(*e) ? synthText(firstSynth(*e)->synth) : std::string(tr("no clip"));
+    if (playsPart)
+        for (const PartInfo& p : m_parts)
+            if (!p.waiting && detail.find(p.clip) == std::string::npos) detail += (detail.empty() ? "" : ", ") + p.clip;
+    if (timeline && !playsPart) detail = trf("%d clips on a timeline", clipCount(*e) + static_cast<int>(synthCount(*e)));
+    if (timeline && m_sound.active && m_sound.part != Part::Body) detail = (m_sound.part == Part::Start ? tr("Start") : tr("End")) + (": " + detail);
+    const Wave* w = alone ? waveOf(m_sound.name) : playsPart ? soundWave(*e, heard->clip) : clip ? wave(clip->name) : e && firstSynth(*e) ? soundWave(*e, synthClip(firstSynth(*e)->id)) : nullptr;
     {
         const ImVec2 min = ImGui::GetCursorScreenPos(), size(std::max(ImGui::GetContentRegionAvail().x, 1.0f), 40.0f * form::dpi());
         ImGui::Dummy(size);
         mkkit::rowText(*ImGui::GetWindowDrawList(), min, ImVec2(min.x + size.x, min.y + size.y),
-                       {.name = alone ? utf8Of(pathOf(m_sound.name).filename()) : e ? e->name : std::string(), .detail = alone ? std::string(tr("clip alone")) : clip ? clip->name : std::string(tr("no clip"))});
+                       {.name = alone && m_sound.name == m_synthFile ? tr("Sound without a file") : alone ? utf8Of(pathOf(m_sound.name).filename()) : e ? e->name : std::string(), .detail = detail});
     }
     double seconds = 0.0;
-    switch (waveStrip(w, 48.0f, m_sound.active && !m_sound.waiting ? m_sound.at : -1.0, m_sound.start, seconds)) {
+    switch (timeline ? timelineStrip(*e, 48.0f, seconds) : waveStrip(w, 48.0f, m_sound.active && !m_sound.waiting ? m_sound.at : -1.0, m_sound.start, seconds)) {
     case WavePick::Pressed:
-        if (m_sound.active && !m_sound.waiting) seekDeck(m_sound, seconds);
+        if (m_sound.active && !m_sound.waiting && !m_sound.ending) seekDeck(m_sound, seconds);
         else if (alone) playClip(std::string(m_sound.name), seconds);
         else playEvent(seconds);
         break;
@@ -321,7 +370,7 @@ void App::drawPreview() {
     default: break;
     }
     waveMenu([&] { alone ? playClip(std::string(m_sound.name), 0.0) : playEvent(0.0); });
-    if (transport(m_sound, alone || e, w ? w->seconds : 0.0)) toggleSound();
+    if (transport(m_sound, alone || e, timeline ? (m_sound.active && m_sound.length > 0.0 ? m_sound.length : timelineLength(*e)) : w ? w->seconds : 0.0)) toggleSound();
     if (e) {
         ImGui::SameLine();
         ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight()));
@@ -338,24 +387,15 @@ void App::drawPreview() {
     const auto& culls = m_mixer.culls();
     if (e && !culls.empty() && culls.back().event == e->name && m_time - culls.back().time < 2.0 && !m_sound.active) {
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextColored(mkkit::warning(), "%s", trf("dropped: %s", culls.back().reason).c_str());
+        ImGui::TextColored(mkkit::warning(), "%s", trf("dropped: %s", tr(culls.back().reason)).c_str());
         ImGui::PopTextWrapPos();
     }
 
     // What the game would tell the event: only what changes this one
     if (e && !alone) {
         const bool event = m_sound.active && m_sound.kind == DeckKind::Event;
-        if (!e->param.empty()) {
-            const float lo = std::min(e->paramMin, e->paramMax), hi = std::max(e->paramMin, e->paramMax);
-            form::label(e->param.c_str());
-            if (form::slider("##param", &m_param, lo, hi) && event) m_mixer.setParam(m_sound.handle, e->param, m_param);
-        }
-        if (e->spatial) {
-            form::label(tr("Distance"));
-            if (form::slider("##distance", &m_distance, 0.0f, std::max(100.0f, e->maxDistance), "%.1f m", ImGuiSliderFlags_Logarithmic) && event) m_mixer.setPosition(m_sound.handle, {0, 0, m_distance});
-            form::label(tr("Occlusion"));
-            if (form::slider("##occlusion", &m_occlusion, 0.0f, 1.0f, "%.2f") && event) m_mixer.setOcclusion(m_sound.handle, m_occlusion);
-        }
+        drawPreviewParams(*e);
+        if (e->spatial) drawSpacePreview(*e, event);
     }
 
     // More than the one on the deck: loops left on, overlapping plays, lines
@@ -364,22 +404,26 @@ void App::drawPreview() {
     if (voices.size() > 1) {
         form::section(tr("Voices"));
         for (const VoiceInfo& v : voices) {
-            const std::string name = v.event[0] == '\x01' ? std::string(tr("clip alone")) : v.event; // the mixer's own event for playFile
-            form::fitText((name + (v.paused || v.waiting ? tr(" (pause)") : v.virtualVoice ? tr(" (virtual)") : v.loop ? tr(" (loop)") : "") +
+            const std::string name = eventBehind(v.event);
+            form::fitText(((name.empty() ? std::string(tr("clip alone")) : name) + (v.paused || v.waiting ? tr(" (pause)") : v.virtualVoice ? tr(" (virtual)") : v.loop ? tr(" (loop)") : "") +
                            mkkit::format("  %.2f  %.1f m", static_cast<double>(v.audibility), static_cast<double>(v.distance))).c_str(),
                           ImGui::GetContentRegionAvail().x);
         }
     }
     std::vector<LineInfo> lines;
     m_mixer.lines(lines);
-    if (!lines.empty()) {
-        form::section(tr("Dialogue lines"));
-        for (const LineInfo& l : lines) {
-            if (l.playing) ImGui::TextUnformatted(l.event.c_str());
-            else ImGui::TextDisabled("%s", trf("%s waits, %.1f s", l.event.c_str(), static_cast<double>(l.waited)).c_str());
-        }
-    }
+    drawLines(lines);
+    drawCallbacks();
     ImGui::End();
+}
+
+void drawLines(const std::vector<LineInfo>& lines) {
+    if (lines.empty()) return;
+    form::section(tr("Dialogue lines"));
+    for (const LineInfo& l : lines) {
+        if (l.playing) ImGui::TextUnformatted(l.event.c_str());
+        else ImGui::TextDisabled("%s", trf("%s waits, %.1f s", l.event.c_str(), static_cast<double>(l.waited)).c_str());
+    }
 }
 
 } // namespace mkaudio::tool
