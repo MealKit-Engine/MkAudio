@@ -36,6 +36,7 @@ add_library(mkaudio STATIC
     include/mkaudio/PlayedNames.h
     include/mkaudio/Synth.h
     src/Mixer.cpp
+    src/SharedFile.cpp
     src/MixerImpl.h
     src/MixerVoices.cpp
     src/MixerParts.cpp
@@ -110,7 +111,7 @@ target_compile_features(mkaudio PUBLIC cxx_std_20)
 target_compile_definitions(mkaudio PUBLIC MKAUDIO_VERSION="${PROJECT_VERSION}")
 if(MSVC)
     target_compile_options(mkaudio PRIVATE /permissive- /utf-8 /Zc:__cplusplus)
-    set_source_files_properties(src/Mixer.cpp src/MixerVoices.cpp src/MixerParts.cpp src/Timeline.cpp src/MixerBuses.cpp src/MixerMusic.cpp src/MixerTools.cpp src/Clips.cpp src/Program.cpp src/Slice.cpp src/Lowpass.cpp src/Events.cpp src/EventItems.cpp src/EffectDefs.cpp src/Effects.cpp src/Tap.cpp src/Hdr.cpp src/MixerSends.cpp src/MixerSnapshots.cpp src/MixerNotices.cpp src/Names.cpp src/MixerSections.cpp src/MusicGraph.cpp src/MusicItems.cpp src/CheckMusic.cpp src/MixerSpace.cpp src/Surround.cpp src/Vorbis.cpp src/MixerDialogue.cpp src/CheckDialogue.cpp src/Csv.cpp src/Rooms.cpp src/BankLoads.cpp src/Session.cpp src/PlayedNames.cpp src/SynthDefs.cpp src/Synth.cpp PROPERTIES COMPILE_OPTIONS "/W4")
+    set_source_files_properties(src/Mixer.cpp src/SharedFile.cpp src/MixerVoices.cpp src/MixerParts.cpp src/Timeline.cpp src/MixerBuses.cpp src/MixerMusic.cpp src/MixerTools.cpp src/Clips.cpp src/Program.cpp src/Slice.cpp src/Lowpass.cpp src/Events.cpp src/EventItems.cpp src/EffectDefs.cpp src/Effects.cpp src/Tap.cpp src/Hdr.cpp src/MixerSends.cpp src/MixerSnapshots.cpp src/MixerNotices.cpp src/Names.cpp src/MixerSections.cpp src/MusicGraph.cpp src/MusicItems.cpp src/CheckMusic.cpp src/MixerSpace.cpp src/Surround.cpp src/Vorbis.cpp src/MixerDialogue.cpp src/CheckDialogue.cpp src/Csv.cpp src/Rooms.cpp src/BankLoads.cpp src/Session.cpp src/PlayedNames.cpp src/SynthDefs.cpp src/Synth.cpp PROPERTIES COMPILE_OPTIONS "/W4")
     set_source_files_properties(src/MiniaudioImpl.cpp PROPERTIES COMPILE_OPTIONS "/W0") # external library implementation
 else()
     target_compile_options(mkaudio PRIVATE -Wall -Wextra)

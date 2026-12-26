@@ -55,6 +55,8 @@ constexpr double kLookahead = 0.05;      // seconds ahead music/stinger times ar
 using FileBytes = std::shared_ptr<const std::vector<uint8_t>>;
 
 // Reads clip files for miniaudio (Mixer.cpp): through Desc::readFile, or from the disk
+void shareFile(ma_vfs_file& file); // SharedFile.cpp: others may write the file while it is read
+
 struct ReaderVfs {
     ma_vfs_callbacks cb{}; // first member: miniaudio casts the ma_vfs* to ma_vfs_callbacks*
     ma_default_vfs disk;

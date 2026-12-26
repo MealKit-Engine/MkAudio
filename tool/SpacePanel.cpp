@@ -208,7 +208,7 @@ void App::drawCone(EventDef& e) {
     if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 1.0f)) setConeAngle(e, m_coneOuter, ImGui::GetIO().KeyShift ? std::round(away / 15.0f) * 15.0f : away);
     if (ImGui::IsItemHovered() || ImGui::IsItemActive()) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        ImGui::SetTooltip("%s", outer ? trf("Outer angle: %.0f\xC2\xB0", static_cast<double>(e.coneOuter)).c_str() : trf("Inner angle: %.0f\xC2\xB0", static_cast<double>(e.coneInner)).c_str());
+        ImGui::SetTooltip("%s", outer ? trf("Outer angle: %.0f°", static_cast<double>(e.coneOuter)).c_str() : trf("Inner angle: %.0f°", static_cast<double>(e.coneInner)).c_str());
     }
     ImDrawList& draw = *ImGui::GetWindowDrawList();
     draw.AddCircleFilled(middle, radius, ImGui::GetColorU32(ImGuiCol_FrameBg));

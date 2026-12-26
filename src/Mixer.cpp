@@ -28,6 +28,7 @@ ma_result vfsOpen(ma_vfs* vfs, const char* path, ma_uint32 mode, ma_vfs_file* fi
     } else if (!reader.read) {
         f->disk = &reader.disk;
         if (const ma_result r = ma_vfs_open(f->disk, path, mode, &f->file); r != MA_SUCCESS) return r;
+        shareFile(f->file);
     } else {
         std::vector<uint8_t> bytes;
         if (!(*reader.read)(path, bytes)) return MA_DOES_NOT_EXIST;
