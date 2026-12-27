@@ -150,9 +150,12 @@ int logParts(const char* parts[2], std::size_t sizes[2]) {
 
 #ifdef _WIN32
 
-LONG WINAPI onException(EXCEPTION_POINTERS* info) {
-    static volatile LONG entered = 0;
-    if (InterlockedExchange(&entered, 1)) return EXCEPTION_EXECUTE_HANDLER; // a second thread at the same time
+// The report is written by a thread of its own that waits from the start: after a stack overflow the thread that crashed has no room left
+HANDLE g_crashed = nullptr, g_written = nullptr; // events
+EXCEPTION_POINTERS* g_exception = nullptr;
+DWORD g_crashedThread = 0;
+
+void writeReport(EXCEPTION_POINTERS* info, DWORD thread) {
     CreateDirectoryW(g_root.c_str(), nullptr);
     CreateDirectoryW(g_folder.c_str(), nullptr);
     if (const char* text = g_infoNow.load()) {
@@ -165,7 +168,7 @@ LONG WINAPI onException(EXCEPTION_POINTERS* info) {
     if (g_writeDump) {
         const HANDLE file = createFile(L"crash.dmp");
         if (file != INVALID_HANDLE_VALUE) {
-            MINIDUMP_EXCEPTION_INFORMATION e{GetCurrentThreadId(), info, FALSE};
+            MINIDUMP_EXCEPTION_INFORMATION e{thread, info, FALSE};
             g_writeDump(GetCurrentProcess(), GetCurrentProcessId(), file, MiniDumpWithIndirectlyReferencedMemory, info ? &e : nullptr, nullptr, nullptr);
             CloseHandle(file);
         }
@@ -173,11 +176,57 @@ LONG WINAPI onException(EXCEPTION_POINTERS* info) {
     const EXCEPTION_RECORD* r = info ? info->ExceptionRecord : nullptr;
     char text[256];
     std::snprintf(text, sizeof text, "exception = %08lx%s\naddress = %p\nthread = %lu\n", r ? r->ExceptionCode : 0ul,
-                  r && r->ExceptionCode == kAbort ? " (abort)" : "", r ? r->ExceptionAddress : nullptr, GetCurrentThreadId());
+                  r && r->ExceptionCode == kAbort ? " (abort)" : "", r ? r->ExceptionAddress : nullptr, thread);
     const char* whole = text;
     const std::size_t size = std::strlen(text);
     writeFileNow(L"crash.txt", &whole, &size, 1); // last: it says the rest is there
-    TerminateProcess(GetCurrentProcess(), r ? r->ExceptionCode : 1);
+}
+
+DWORD WINAPI reportThread(void*) {
+    WaitForSingleObject(g_crashed, INFINITE);
+    writeReport(g_exception, g_crashedThread);
+    SetEvent(g_written);
+    return 0;
+}
+
+constexpr DWORD kCppException = 0xE06D7363; // what `throw` raises with MSVC
+
+// The words of an uncaught C++ exception. With a filter of our own the C runtime doesn't call std::terminate for it, so onTerminate
+// never sees it. What MSVC passes along: the object and the list of types it can be caught as
+void logCppException(const EXCEPTION_RECORD& r) {
+    std::string what = "Uncaught exception";
+#ifndef _MSC_VER
+    (void)r;
+#else
+    struct Throw { DWORD attributes, unwind, forward, types; };
+    struct Type { DWORD properties, descriptor; int offset, virtualBase, inVirtualBase, size; DWORD copy; };
+    struct Descriptor { const void* table; void* spare; char name[1]; };
+    const ULONG_PTR base = r.NumberParameters >= 4 ? r.ExceptionInformation[3] : 0; // the addresses in it are relative to the module (64 bit)
+    if (r.NumberParameters >= 3 && r.ExceptionInformation[1] && r.ExceptionInformation[2]) {
+        const DWORD* types = reinterpret_cast<const DWORD*>(base + reinterpret_cast<const Throw*>(r.ExceptionInformation[2])->types);
+        for (DWORD i = 0; i < types[0]; ++i) {
+            const Type& type = *reinterpret_cast<const Type*>(base + types[1 + i]);
+            if (type.virtualBase != -1 || std::strcmp(reinterpret_cast<const Descriptor*>(base + type.descriptor)->name, ".?AVexception@std@@") != 0) continue;
+            what += std::string(": ") + reinterpret_cast<const std::exception*>(r.ExceptionInformation[1] + static_cast<ULONG_PTR>(type.offset))->what();
+            break;
+        }
+    }
+#endif
+    crashLog(what, CrashLog::Error);
+}
+
+LONG WINAPI onException(EXCEPTION_POINTERS* info) { // little stack: see g_crashed
+    static volatile LONG entered = 0;
+    if (InterlockedExchange(&entered, 1)) { // a second thread: the first one ends the program
+        Sleep(INFINITE);
+        return EXCEPTION_EXECUTE_HANDLER;
+    }
+    const DWORD code = info && info->ExceptionRecord ? info->ExceptionRecord->ExceptionCode : 1;
+    if (code == kCppException) logCppException(*info->ExceptionRecord);
+    g_exception = info, g_crashedThread = GetCurrentThreadId();
+    SetEvent(g_crashed);
+    WaitForSingleObject(g_written, 10000); // a report that hangs is left
+    TerminateProcess(GetCurrentProcess(), code);
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
@@ -190,6 +239,12 @@ bool installHandler(const fs::path& root) {
     g_root = root.wstring();
     g_folder = (root / (kPending + std::to_string(_getpid()))).wstring();
     if (const HMODULE library = LoadLibraryW(L"dbghelp.dll")) g_writeDump = reinterpret_cast<WriteDump>(reinterpret_cast<void*>(GetProcAddress(library, "MiniDumpWriteDump")));
+    g_crashed = CreateEventW(nullptr, FALSE, FALSE, nullptr), g_written = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    const HANDLE thread = g_crashed && g_written ? CreateThread(nullptr, 0, reportThread, nullptr, 0, nullptr) : nullptr;
+    if (!thread) return false;
+    CloseHandle(thread);
+    ULONG room = 32 * 1024; // kept free on this thread's stack for the filter itself
+    SetThreadStackGuarantee(&room);
     SetUnhandledExceptionFilter(onException);
     std::signal(SIGABRT, onAbort);
 #ifdef _MSC_VER

@@ -1,1 +1,1 @@
-mkkit v0.16.0+86d6f94 (86d6f94) from https://github.com/MealKit-Engine/MkKit
+mkkit v0.16.0+9415e5e (9415e5e) from https://github.com/MealKit-Engine/MkKit
