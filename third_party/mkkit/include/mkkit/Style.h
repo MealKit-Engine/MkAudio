@@ -29,7 +29,7 @@ enum class Screen {
                 // dialogs push their own WindowPadding (the style keeps it tooltip-tight)
 };
 
-// Resets the style to the suite theme at the given DPI scale
+// Resets the style to the suite theme at the given scale (the display's times the user's). Between two frames it can change at any time
 void applyStyle(float scale, Screen screen = Screen::Work);
 
 } // namespace mkkit

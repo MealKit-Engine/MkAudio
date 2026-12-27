@@ -2,6 +2,8 @@
 
 // Feedback of the suite (engine docs/TOOL_DESIGN.md section 4 "Status" and "Long jobs"): the turning arc of a running job,
 // and notices - a success goes after a few seconds, a failure or a warning stays until closed, with its text to copy.
+#include "Jobs.h"
+
 #include <imgui.h>
 
 #include <functional>
@@ -14,6 +16,17 @@ namespace mkkit {
 void spinner();
 // "arc  name  12 s": a job that is running
 void jobLine(const char* name, double seconds);
+
+// The same with what is known about it: "arc  name  210 MB / 500 MB  42%  ====----  12 s  [Stop]  2 waiting"
+struct JobLine {
+    const char* name = "";
+    double seconds = 0.0;
+    JobProgress progress;     // what is not drawn: put it into the name, translated
+    int waiting = 0;          // jobs in the queue behind it
+    bool canStop = false, stopping = false;
+    bool iconFont = false;
+};
+bool jobLine(const JobLine& line); // true: [Stop] was pressed
 
 class Notices {
 public:

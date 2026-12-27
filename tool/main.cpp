@@ -424,6 +424,7 @@ int main(int argc, char** argv) {
         app.init(project, common.userDir("MealKit Audio"));
         app.shell().commandLine(common.commands, common.palette ? common.palette->c_str() : nullptr);
         if (!common.select.empty()) app.select(common.select);
+        app.showCrash(host.crashReport);
     };
     hooks.event = [&](const SDL_Event& event) { app.onEvent(event); };
     hooks.requestQuit = [&] { app.requestQuit(); };
@@ -432,5 +433,5 @@ int main(int argc, char** argv) {
     hooks.title = [&] { return app.title(); };
     hooks.stop = [&] { app.shutdown(); };
     // The layout folder keeps the name from before the MkAudio rename
-    return mkkit::runSdlApp({.title = "MkAudio", .width = 1400, .height = 860, .docking = true, .layoutName = "MealKit Audio", .iconPng = kAppIconPng, .iconPngSize = sizeof(kAppIconPng)}, common, hooks);
+    return mkkit::runSdlApp({.title = "MkAudio", .width = 1400, .height = 860, .docking = true, .layoutName = "MealKit Audio", .iconPng = kAppIconPng, .iconPngSize = sizeof(kAppIconPng), .version = MKAUDIO_VERSION}, common, hooks);
 }

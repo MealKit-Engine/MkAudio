@@ -71,6 +71,7 @@ class App {
 public:
     bool init(const std::string& projectDir, const std::string& userDir); // project picker screen if empty
     mkkit::Shell& shell() { return m_shell; }                             // command line --command, --palette
+    void showCrash(const std::string& report); // of MkAudio itself, the last time it ran (mkkit/CrashNotice.h)
     void shutdown();
     // Every frame (between ImGui NewFrame and Render). When the window is about to close, requestQuit(); canQuit() if nothing is edited or the user decides
     void frame(double dt);
@@ -112,6 +113,7 @@ private:
     std::string heardText(); // the events as the preview plays them: not saved, and with the version that is being compared
     void snapshot(); // undo record
     void undo(bool redo);
+    void drawHistory();
 
     // Commands: menus, shortcuts, palette and the shortcuts window (engine docs/TOOL_DESIGN.md section 4 "Commands")
     void buildCommands(const std::string& userDir);

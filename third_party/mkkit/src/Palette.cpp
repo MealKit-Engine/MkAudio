@@ -1,6 +1,7 @@
 #include "mkkit/Palette.h"
 
 #include "mkkit/Controls.h"
+#include "mkkit/Crash.h"
 #include "mkkit/FuzzyMatch.h"
 #include "mkkit/KitText.h"
 #include "mkkit/Strings.h"
@@ -96,6 +97,7 @@ void Palette::draw(Commands& commands, const char* hint, const Source& source) {
         ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
         m_showing = false;
+        crashLog(label);
         run();
         return;
     }

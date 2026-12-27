@@ -17,6 +17,7 @@ bool CommonArgs::take(int& i, int argc, char** argv) {
     if (std::strcmp(argv[i], "--frames") == 0) frames = std::strtol(argv[++i], nullptr, 10);
     else if (std::strcmp(argv[i], "--capture") == 0) capture = argv[++i];
     else if (std::strcmp(argv[i], "--size") == 0) std::sscanf(argv[++i], "%dx%d", &width, &height);
+    else if (std::strcmp(argv[i], "--ui-scale") == 0) uiScale = clampUiScale(static_cast<float>(std::atof(argv[++i])) / 100.0f);
     else if (std::strcmp(argv[i], "--lang") == 0) lang = argv[++i];
     else if (std::strcmp(argv[i], "--select") == 0) select = argv[++i];
     else if (std::strcmp(argv[i], "--command") == 0) commands.emplace_back(argv[++i]);

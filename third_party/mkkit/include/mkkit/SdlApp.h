@@ -20,12 +20,14 @@ struct SdlAppDesc {
     const char* layoutName = nullptr;  // prefDir folder of the saved window layout; nullptr: no layout to save
     const void* iconPng = nullptr;     // app icon PNG for the window outside Windows (Caption.h setWindowIcon); nullptr: none
     size_t iconPngSize = 0;
+    const char* version = "";          // of the app, for its crash reports (Crash.h), which need layoutName too
 };
 
 struct SdlAppHost {
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
     bool iconFont = false;
+    std::string crashReport; // of a crash since the last start, for crashNotice (CrashNotice.h); empty: none
 };
 
 // All optional except frame
@@ -37,6 +39,7 @@ struct SdlAppHooks {
     std::function<void()> requestQuit;                // close button or quit event; default: leave
     std::function<bool()> done;                       // asked after each frame was built; true: leave
     std::function<void(double)> frame;                // builds the screen; the argument is seconds since the last one
+    std::function<float()> uiScale;                   // the user's scale (clampUiScale), asked before each frame; default 1
     std::function<std::string()> title;               // the window title when it changes
     std::function<void()> stop;                       // before the backends shut down
 };
