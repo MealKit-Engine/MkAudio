@@ -686,6 +686,7 @@ constexpr mkkit::Translation kKorean[] = {
     {"Board 1", "보드 1"},
     {"Board %d", "보드 %d"},
     {"Soundboard", "사운드보드"},
+    {"History", "작업 내역"},
     {"Top view", "위에서 보기"},
     {"Play all", "모두 재생"},
     {"Each one at its start time", "소리마다 정한 시작 시간에 재생해요"},

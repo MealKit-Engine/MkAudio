@@ -25,6 +25,9 @@ constexpr Translation kKorean[] = {
     // Search, notices and jobs
     {"Nothing matches", "맞는 것이 없어요"},
     {"%d s", "%d초"},
+    {"Stop", "중지"},
+    {"Stopping...", "멈추는 중..."},
+    {"%d waiting", "%d개 대기 중"},
     {"Hide", "숨기기"},
     {"Copy", "복사"},
     {"File", "파일"},
@@ -53,11 +56,24 @@ constexpr Translation kKorean[] = {
     {"and %d more", "외 %d개"},
     {"Save", "저장"},
     {"Don't save", "저장 안 함"},
+    // History panel
+    {"History", "작업 내역"},
+    {"Start", "처음"},
+    {"No changes yet. Each one is listed here, and a click goes back to it.", "아직 변경한 내용이 없어요. 변경할 때마다 여기에 쌓이고, 클릭하면 그때로 돌아가요."},
+    // Curve, gradient, timeline
+    {"Double-click to add a point, drag to move it, right-click to remove it.", "더블클릭하면 점을 더하고, 끌면 옮기고, 오른쪽 클릭하면 지워요."},
+    {"%g s", "%g초"},
+    // Property grid
+    {"Different values", "값이 서로 달라요"},
+    {"Gives all of them the color of the last one", "모두 마지막 오브젝트의 색으로 바꿔요"},
+    {"Outside the RGB range: shown with less chroma", "RGB 범위 밖: 채도를 낮춰 표시해요"},
+    {"Back to the default", "기본값으로 되돌리기"},
     // Recovery after a crash
     {"Unsaved work", "저장하지 않은 작업"},
     {"The program ended without saving. Recover the changes?", "저장하지 않고 프로그램이 끝났어요. 변경한 내용을 복구할까요?"},
     {"Kept %s", "%s에 보관"},
     {"* The file has changed since. Saving the recovered version replaces it.", "* 그 뒤에 파일이 바뀌었어요. 복구한 내용을 저장하면 파일을 덮어써요."},
+    {"%s ended unexpectedly the last time. Click to see the report.", "%s 앱이 지난번에 예기치 않게 종료됐어요. 클릭하면 보고서를 볼 수 있어요."},
     {"Recover", "복구"},
     {"Delete", "삭제"},
     {"Ask later", "나중에 묻기"},

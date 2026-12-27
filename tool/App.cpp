@@ -11,13 +11,17 @@
 
 #include <mkkit/Style.h>
 #include <mkkit/Controls.h>
+#include <mkkit/Crash.h>
+#include <mkkit/CrashNotice.h>
 #include <mkkit/Fonts.h>
 #include <mkkit/FuzzyMatch.h>
+#include <mkkit/HistoryPanel.h>
 #include <mkkit/Form.h>
 #include <mkkit/Dialogs.h>
 #include <mkkit/Language.h>
 #include <mkkit/List.h>
 #include <mkkit/StatusBar.h>
+#include <mkkit/TextChange.h>
 
 #include <mkcontract/User.h>
 
@@ -237,6 +241,7 @@ bool App::openProject(const std::string& dir) {
     m_playlistShown.clear();
     m_soundFor = -1;
     m_project = utf8Of(std::filesystem::absolute(root, ec));
+    mkkit::crashInfo("project", m_project);
     mkcontract::readProject(m_project, m_info); // without mealkit.project the folder's name is shown
     if (m_remember && m_info.valid) mkcontract::addRecentProject(m_project);
     m_selected = m_previewFor = m_musicSelected = m_presetSelected = -1;
@@ -487,6 +492,17 @@ void App::showAgain(const Shown& was) {
     m_presetSelected = preset >= 0 ? preset : m_file.presets.size() == was.presets ? m_presetSelected : -1; // renamed, or gone: the event is shown
 }
 
+void App::drawHistory() {
+    const auto names = [this] {
+        return m_history.names(m_lastSnapshot, [](const std::string& before, const std::string& after) {
+            return mkkit::describeTextChange(before, after, {"event", "preset", "mixbus", "snapshot", "music"});
+        });
+    };
+    for (int n = mkkit::historyPanel(m_shell.dock, "Events", m_history.steps(true), names); n != 0; n += n < 0 ? 1 : -1) undo(n > 0);
+}
+
+void App::showCrash(const std::string& report) { mkkit::crashNotice(m_notices, "MkAudio", report); }
+
 void App::undo(bool redo) {
     const std::string now = m_lastSnapshot;
     if (!m_history.step(!redo, m_lastSnapshot)) return;
@@ -577,6 +593,7 @@ void App::frame(double dt) {
     } else {
         if (!m_layoutDone || m_resetLayout) layoutDocks(dock);
         drawEventList();
+        drawHistory();
         drawEventEditor();
         drawTimeline();
         drawBuses();
@@ -662,6 +679,7 @@ void App::layoutDocks(unsigned dockspace) {
     ImGui::DockBuilderSplitNode(left, ImGuiDir_Down, 0.42f, &leftBottom, &left);
     ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.32f, &bottom, &center);
     ImGui::DockBuilderDockWindow("###Events", left);
+    ImGui::DockBuilderDockWindow("###History", left);
     ImGui::DockBuilderDockWindow("###Preview", leftBottom);
     for (const char* name : {"###Event", "###Music", "###Mix", "###Top view", "###Materials", "###Dialogue", "###Recordings"}) ImGui::DockBuilderDockWindow(name, center);
     for (const char* name : {"###Buses", "###Timeline", "###Soundboard", "###Loudness", "###Profiler", "###Problems", "###Live"}) ImGui::DockBuilderDockWindow(name, bottom);
@@ -755,6 +773,7 @@ void App::buildCommands(const std::string& userDir) {
         window(trn("Profiler")),
         window(trn("Problems")),
         window(trn("Live")),
+        window(trn("History")),
         {.name = trn("Reset layout"), .enabled = project, .run = [this] { m_resetLayout = true; }, .section = trn("View")},
     });
 }
@@ -881,7 +900,7 @@ void App::drawMenu() {
         c.menuItem("Command Palette");
         c.menuItem("Keyboard Shortcuts");
         ImGui::Separator();
-        m_shell.panelItems({"Events", "Event", "Preview", "Timeline", "Buses", "Music", "Mix", "Soundboard", "Top view", "Materials", "Dialogue", "Recordings", "Loudness", "Profiler", "Problems", "Live"});
+        m_shell.panelItems({"Events", "Event", "Preview", "Timeline", "Buses", "Music", "Mix", "Soundboard", "Top view", "Materials", "Dialogue", "Recordings", "Loudness", "Profiler", "Problems", "Live", "History"});
         ImGui::Separator();
         c.menuItem("Maximize Panel", m_shell.dock.maximized());
         c.menuItem("Reset layout");

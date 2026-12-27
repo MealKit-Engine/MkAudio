@@ -1,6 +1,7 @@
 #include "mkkit/Commands.h"
 
 #include "mkkit/Controls.h"
+#include "mkkit/Crash.h"
 #include "mkkit/FuzzyMatch.h"
 #include "mkkit/KitText.h"
 #include "mkkit/Strings.h"
@@ -132,11 +133,18 @@ std::string Commands::shortcutOf(const char* name) {
     return c ? chordText(c->chord) : std::string();
 }
 
+namespace {
+void start(const Command& c) {
+    crashLog(c.name);
+    const std::function<void()> action = c.run; // it may replace the table
+    action();
+}
+} // namespace
+
 bool Commands::run(const char* name) {
     const Command* c = find(name);
     if (!c || !enabled(*c)) return false;
-    const std::function<void()> action = c->run;
-    action();
+    start(*c);
     return true;
 }
 
@@ -147,8 +155,7 @@ bool Commands::menuItem(const char* name, bool selected, const char* glyph) {
     const std::string text = (glyph ? std::string(glyph) + "  " : std::string()) + label(c->name) + "###" + c->name;
     const std::string keys = chordText(c->chord);
     if (!ImGui::MenuItem(text.c_str(), keys.empty() ? nullptr : keys.c_str(), selected, enabled(*c))) return false;
-    const std::function<void()> action = c->run;
-    action();
+    start(*c);
     return true;
 }
 
@@ -172,8 +179,7 @@ bool Commands::runShortcuts(bool blocked) {
         if (hit && enabled(c) && (!c.keysApply || c.keysApply())) {
             // Esc as a command (stop) is not a step out of the focused panel: Dear ImGui would draw its outline
             if (c.chord == ImGuiKey_Escape) ImGui::SetNavCursorVisible(false);
-            const std::function<void()> action = c.run;
-            action();
+            start(c);
             return true;
         }
     }

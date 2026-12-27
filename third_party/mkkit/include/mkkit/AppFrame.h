@@ -11,9 +11,13 @@
 
 namespace mkkit {
 
+// The user's own scale of text and controls, on top of the display's: 75 % to 200 %
+inline float clampUiScale(float scale) { return scale < 0.75f ? 0.75f : scale > 2.0f ? 2.0f : scale; }
+
 // --frames N          quit after N frames (docs and tests); the saved window layout is then neither read nor written
 // --capture <png>     with --frames: save the last frame
 // --size <w>x<h>      the window's size at 100% display scale (screen checks of narrow windows)
+// --ui-scale <percent> the size of text and controls for this run, whatever the app's setting says
 // --lang ko|en        the language of this run only, the suite setting stays as it is
 // --select <name>     what to select on start (each app decides what a name is)
 // --command <name>    run the named command (Commands.h) once the screen is up; may repeat
@@ -24,6 +28,7 @@ struct CommonArgs {
     long frames = 0;
     std::string capture, lang, select;
     int width = 0, height = 0; // --size; 0: the app's own
+    float uiScale = 0.0f;      // --ui-scale as a factor; 0: the app's own
     std::vector<std::string> commands;
     std::optional<std::string> palette;
     std::vector<std::string> inputs; // "x,y" or a key, in order

@@ -9,6 +9,12 @@ namespace mkkit {
 
 void applyStyle(float scale, Screen screen) {
     ImGuiStyle& s = ImGui::GetStyle();
+    // From the defaults each time: ScaleAllSizes also scales sizes that aren't set here, and would do so again on a new scale
+    ImGuiStyle fresh;
+    fresh.FontSizeBase = s.FontSizeBase;
+    fresh.FontScaleMain = s.FontScaleMain;
+    fresh._NextFrameFontSizeBase = s._NextFrameFontSizeBase;
+    s = fresh;
     ImGui::StyleColorsDark();
     // Shape (engine docs/TOOL_DESIGN.md 3.1): nearly square, 4 px fields, 3 px panels; tooltips and menus fully square.
     // Panels are separated by space and a darker gutter, not by lines
