@@ -135,7 +135,7 @@ void testClip(uint32_t channels) {
         float off = 0.0f, late = 0.0f;
         for (size_t i = 0; i < piece.size(); ++i) {
             off = std::fmax(off, std::fabs(piece[i] - all[at * channels + i]));
-            late = std::fmax(late, std::fabs(piece[i] - all[std::min(at * channels + i + channels * 4, all.size() - 1)]));
+            late = std::fmax(late, std::fabs(piece[i] - all[std::min<uint64_t>(at * channels + i + channels * 4, all.size() - 1)]));
         }
         CHECK(piece.size() == 400 * channels && off < 0.02f && off < late); // at that place, not a few samples beside it
     }

@@ -19,7 +19,7 @@ namespace {
 
 constexpr uint32_t kRate = 48000;
 constexpr uint32_t kMaxPacketFrames = 5760; // 120 ms
-constexpr uint32_t kPreRoll = 3840;         // 80 ms: after a seek the decoder needs this much before it sounds right (RFC 7845)
+constexpr uint32_t kPreRoll = 7680;         // 160 ms before the place of a seek. With the 80 ms of RFC 7845 a tone comes back 1 dB off, and that is a step at the seam of a loop
 constexpr uint64_t kMaxFrames = uint64_t{kRate} * 3600; // a small broken file could claim days
 
 uint32_t u16(const uint8_t* p) { return p[0] | static_cast<uint32_t>(p[1]) << 8; }

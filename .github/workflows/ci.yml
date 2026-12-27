@@ -46,3 +46,78 @@ jobs:
         run: cmake --build build
       - name: Test (no audio device)
         run: ctest --test-dir build --output-on-failure
+
+  # The parts a program can add: directions for headphones (Steam Audio) and Ogg Opus clips. Their sources are in the engine's repository.
+  # Prints how much Steam Audio adds to a program (tests/HeadphonesProbe.cpp)
+  optional:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows MSVC
+            os: windows-latest
+          - name: Linux Clang
+            os: ubuntu-latest
+            configure: -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+          - name: macOS ARM64 Clang
+            os: macos-latest
+          - name: Android ARM64 # built, not run: the runner has no such device
+            os: ubuntu-latest
+            configure: -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_LATEST_HOME/build/cmake/android.toolchain.cmake -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static
+            no_test: true
+          - name: Web (wasm, in Node)
+            os: ubuntu-latest
+            emsdk: 7.0.5
+            # The tests use threads and give Steam Audio broken files, which it answers with C++ exceptions inside
+            configure: >-
+              -DCMAKE_TOOLCHAIN_FILE=$EMSDK/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake
+              -DCMAKE_C_FLAGS="-pthread -fwasm-exceptions" -DCMAKE_CXX_FLAGS="-pthread -fwasm-exceptions"
+              -DCMAKE_EXE_LINKER_FLAGS="-pthread -sPTHREAD_POOL_SIZE=8 -sPROXY_TO_PTHREAD -sALLOW_MEMORY_GROWTH -sSTACK_SIZE=2MB -sNODERAWFS -sEXIT_RUNTIME"
+    name: Opus and Steam Audio, ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Sources of Steam Audio and Opus (MealKit)
+        uses: actions/checkout@v7
+        with:
+          repository: MealKit-Engine/MealKit
+          path: mealkit
+          sparse-checkout: |
+            third_party/steamaudio
+            third_party/opus
+      - name: MSVC environment
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | Where-Object { $_ -match '^[^=]+=' } | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Ninja
+        if: runner.os != 'Windows'
+        run: if [ "$RUNNER_OS" = macOS ]; then brew install ninja; else sudo apt-get update && sudo apt-get install -y ninja-build; fi
+      - name: Emscripten
+        if: matrix.emsdk
+        run: |
+          git clone --depth 1 https://github.com/emscripten-core/emsdk "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install ${{ matrix.emsdk }}
+          "$RUNNER_TEMP/emsdk/emsdk" activate ${{ matrix.emsdk }}
+          echo "EMSDK=$RUNNER_TEMP/emsdk" >> $GITHUB_ENV
+          echo "EM_CONFIG=$RUNNER_TEMP/emsdk/.emscripten" >> $GITHUB_ENV
+      - name: Configure
+        shell: bash
+        run: |
+          here=$(pwd -W 2>/dev/null || pwd) # D:/... on Windows
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMKAUDIO_BUILD_TOOL=OFF \
+            -DMKAUDIO_STEAMAUDIO_DIR="$here/mealkit/third_party/steamaudio" -DMKAUDIO_OPUS_DIR="$here/mealkit/third_party/opus" ${{ matrix.configure }}
+      - name: Build
+        run: cmake --build build
+      - name: Size with and without Steam Audio
+        shell: bash
+        run: |
+          size() { for f in "build/$1.wasm" "build/$1.exe" "build/$1"; do if [ -f "$f" ]; then wc -c < "$f"; return; fi; done; }
+          without=$(size mkaudio_probe); with=$(size mkaudio_probe_steam)
+          echo "${{ matrix.name }}: $((without)) bytes without Steam Audio, $((with)) with it, $((with - without)) more" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Test (no audio device)
+        if: ${{ !matrix.no_test }}
+        run: ctest --test-dir build --output-on-failure
