@@ -78,8 +78,9 @@ std::string unescape(std::string_view s) {
     return out;
 }
 
-// The printf conversions of a text, in order: a translation with other ones would make format() read arguments that aren't there
-std::string conversions(const std::string& s) {
+// The printf conversions of a text, in order: a translation with other ones would make format() read arguments that aren't there.
+// plain (of the English): "over 100 % it crackles" is no format, though printf would take "% i" for one
+std::string conversions(const std::string& s, bool* plain = nullptr) {
     std::string out;
     for (std::size_t i = 0; i < s.size(); ++i) {
         if (s[i] != '%') continue;
@@ -91,6 +92,7 @@ std::string conversions(const std::string& s) {
                 if (std::string_view("*hlLzjtqI$").find(s[k]) != std::string_view::npos) out += s[k];
             out += s[end];
             out += ' ';
+            if (plain && s.find(' ', i) < end) *plain = true;
         }
         i = end;
     }
@@ -126,9 +128,11 @@ void readTable(std::string_view file, Table& table, std::vector<std::string>& pr
             continue;
         }
         std::string english = unescape(line.substr(0, equals)), text = unescape(line.substr(equals + 3));
+        bool plain = false;
+        const std::string read = conversions(english, &plain);
         if (!here.insert(english).second) problem("a second line for \"" + english + "\"");
         else if (text.empty()) problem("no translation of \"" + english + "\"");
-        else if (conversions(english) != conversions(text)) problem("other printf formats than \"" + english + "\"");
+        else if (!plain && read != conversions(text)) problem("other printf formats than \"" + english + "\"");
         else if (!table.lines.count(english)) {
             const std::string& key = table.text.emplace_back(std::move(english));
             table.lines.emplace(key, table.text.emplace_back(std::move(text)).c_str());
