@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mkcontract/Coedit.h"
+#include "mkcontract/CoeditPaint.h"
 
 #include <cstdint>
 #include <deque>
@@ -17,7 +18,7 @@
 //   server -> editor   welcome|<peer>|<seq>|<idStart>|<idCount>|<peers>|<scene text>   reject|<reason>
 //                      presence|<peer>|<name>|<text>  (who is where: not numbered, not kept in the log; empty name: that editor left)
 //                      table|<file>|<text>  (after a welcome: one table or tuning file as it is now; not numbered)
-//                      asset|<op>  (after a welcome: one Asset op of the session so far; not numbered)
+//                      asset|<op>  (after a welcome: Asset ops that bring the painted files to what they are now; not numbered)
 //                      resumed|<peer>|<seq>|<peers>   op|<seq>|<peer>|<cseq>|<ok 0/1>|<op>   ids|<start>|<count>   peers|<n>
 // An editor that lost its connection says hello again with the same clientId and the number of the last op it got: the server gives the
 // ops after it (resumed, then the op lines) and ignores ops it already has (cseq counts per editor), so nothing is lost or doubled.
@@ -27,7 +28,6 @@ namespace mkcontract::coedit {
 inline constexpr uint32_t kProtocol = 2;
 inline constexpr size_t kLogOps = 20000; // ops kept for editors that come back
 inline constexpr size_t kTableFiles = 256; // table and tuning files in one session
-inline constexpr size_t kAssetOps = 100000; // Asset ops kept for newcomers (more: newcomers are turned away until the session restarts)
 
 // May a co-edit op name this file? Asset paths only: relative, no "..", no drive. Asset and Table ops with another path are answered
 // with ok 0, and parseServerLine never hands one out as ok
@@ -55,8 +55,14 @@ public:
     size_t participants() const { return m_joined.size(); }
     bool joined(uint32_t peer) const { return m_joined.count(peer) != 0; } // said hello and was let in
     uint64_t opsDropped() const { return m_dropped; }
-    size_t assetOps() const { return m_assets.size(); }
+    uint64_t wrongTokens() const { return m_wrongTokens; } // hellos turned away for their room token
+    // What the brush strokes made of the painted files. Give it a base reader before the first editor joins (PaintedFiles::setBaseReader):
+    // without one, strokes on scatter layers are kept one by one and newcomers are turned away after PaintedFiles::kUnresolved of them
+    PaintedFiles& painted() { return m_painted; }
+    const PaintedFiles& painted() const { return m_painted; }
     const std::map<std::string, TableDoc>& tables() const { return m_tables; }
+    // How often a table was changed since an editor opened it (0: it is as that editor had it)
+    uint64_t tableChanges(const std::string& file) const;
 
 private:
     std::vector<Out> grant(uint32_t peer, const char* what);
@@ -82,9 +88,10 @@ private:
     std::map<uint32_t, Member> m_members;      // peer number (session) -> member
     std::map<uint32_t, uint32_t> m_joined;     // transport peer -> peer number, for those connected now
     std::deque<Logged> m_log;
-    std::vector<std::string> m_assets; // every Asset op since the start (op text): newcomers get them after the welcome
-    bool m_assetsOverflow = false;
+    uint64_t m_wrongTokens = 0;
+    PaintedFiles m_painted; // newcomers get its snapshot after the welcome
     std::map<std::string, TableDoc> m_tables; // table and tuning files by path: made by an "o" op, kept up to date by the others
+    std::map<std::string, uint64_t> m_tableChanges;
     uint32_t m_nextMember = 0;
     bool m_valid = false;
     std::string m_error;

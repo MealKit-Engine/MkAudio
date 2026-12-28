@@ -44,6 +44,8 @@ bool readToolManifest(const std::string& folder, ToolManifest& out, std::string*
         } else if (key == "opens") out.opens = splitWords(value);
         else if (key == "summary") out.summary = value;
         else if (key == "icon") out.icon = value;
+        else if (key == "kind") out.kind = value;
+        else if (key == "runtime") out.runtime = value;
         else out.warnings.push_back("unknown key '" + key + "' ignored");
     }
     if (out.name.empty() || exe.empty() || out.protocol == 0) {
@@ -63,7 +65,7 @@ std::vector<std::string> toolSearchRoots(const std::vector<std::string>& extra) 
     return roots;
 }
 
-std::vector<ToolManifest> findTools(const std::vector<std::string>& roots, std::vector<std::string>* errors) {
+std::vector<ToolManifest> findTools(const std::vector<std::string>& roots, std::vector<std::string>* errors, bool all) {
     std::vector<ToolManifest> out;
     auto add = [&](const std::string& folder) {
         ToolManifest t;
@@ -88,7 +90,16 @@ std::vector<ToolManifest> findTools(const std::vector<std::string>& roots, std::
         std::sort(folders.begin(), folders.end()); // directory order differs between OSes
         for (const std::string& f : folders) add(f);
     }
+    if (!all) std::erase_if(out, [](const ToolManifest& t) { return !t.hasWindow(); });
     std::sort(out.begin(), out.end(), [](const ToolManifest& a, const ToolManifest& b) { return a.name < b.name; });
+    return out;
+}
+
+std::vector<std::string> toolCommand(const ToolManifest& tool, const std::string& project) {
+    std::vector<std::string> out;
+    if (!tool.runtime.empty()) out.push_back(tool.runtime);
+    out.push_back(tool.exe);
+    if (!project.empty()) out.insert(out.end(), {"--project", project});
     return out;
 }
 

@@ -9,18 +9,38 @@
 namespace mkcontract::coedit {
 namespace {
 
-// The keys of an entity in the order the tools' writers write them; "field" lines (any path) come last in their own order
+// The keys of an entity in the order the tools' writers write them. "override" and "field" lines repeat, each with its own name,
+// and keep their own order among themselves
+struct EntityKey {
+    const char* name;
+    bool optional = false; // the line may be absent
+    bool named = false;    // "<key> <name>": one line for each name
+};
+constexpr EntityKey kEntityKeys[] = {{"id"},       {"name"},     {"kind"},  {"parent", true}, {"folder", true}, {"layer", true}, {"prefab", true}, {"override", true, true},
+                                     {"position"}, {"rotation"}, {"scale"}, {"model", true},  {"color"},        {"flags"},       {"field", true, true}};
+constexpr int kEntityKeyCount = static_cast<int>(sizeof(kEntityKeys) / sizeof(kEntityKeys[0]));
+constexpr int kFieldRank = kEntityKeyCount - 1;
+constexpr int kOverrideRank = 7;
+static_assert(std::string_view(kEntityKeys[kOverrideRank].name) == "override");
+
 int entityRank(const std::string& key) {
-    static const char* const keys[] = {"id", "name", "kind", "parent", "folder", "position", "rotation", "scale", "model", "color", "flags"};
-    for (int i = 0; i < 11; ++i)
-        if (key == keys[i]) return i;
-    if (key.size() > 6 && key.compare(0, 6, "field ") == 0 && key.find(' ', 6) == std::string::npos) return 11;
+    for (int i = 0; i < kEntityKeyCount; ++i) {
+        const EntityKey& k = kEntityKeys[i];
+        if (!k.named && key == k.name) return i;
+        const size_t n = std::strlen(k.name);
+        if (k.named && key.size() > n + 1 && key.compare(0, n, k.name) == 0 && key[n] == ' ' && key.find(' ', n + 1) == std::string::npos) return i;
+    }
     return -1;
 }
 
 bool entityMandatory(const std::string& key) {
     const int r = entityRank(key);
-    return r >= 0 && r != 3 && r != 4 && r != 8 && r != 11; // parent, folder, model and fields may be absent
+    return r >= 0 && !kEntityKeys[r].optional;
+}
+
+// An "override" line has no value: nothing after its name, not even a space
+std::string lineText(const std::string& key, const std::string& value) {
+    return value.empty() && key.compare(0, 9, "override ") == 0 ? key : key + " " + value;
 }
 
 int headerRank(const std::string& key) {
@@ -220,12 +240,12 @@ bool Doc::parseEntity(const std::vector<std::string>& lines, Entity& out) {
         const size_t space = l.find(' ');
         const std::string key = l.substr(0, space);
         const std::string rest = space == std::string::npos ? std::string() : l.substr(space + 1);
-        if (key == "field") {
+        if (key == "field" || key == "override") {
             const size_t sp = rest.find(' ');
             const std::string path = rest.substr(0, sp);
             if (path.empty()) return false;
-            e.lines.push_back({"field " + path, sp == std::string::npos ? std::string() : rest.substr(sp + 1)});
-        } else if (entityRank(key) >= 0 && key != "field") {
+            e.lines.push_back({key + " " + path, sp == std::string::npos ? std::string() : rest.substr(sp + 1)});
+        } else if (entityRank(key) >= 0) {
             const auto at = std::find_if(e.lines.begin(), e.lines.end(), [&](const Line& x) { return x.key == key; });
             if (at != e.lines.end()) at->value = rest;
             else e.lines.push_back({key, rest});
@@ -320,7 +340,7 @@ bool Doc::parse(std::string_view sceneText, std::string& error) {
 namespace {
 void writeEntity(std::string& out, const std::vector<std::pair<const std::string*, const std::string*>>& lines) {
     out += "entity\n";
-    for (const auto& [k, v] : lines) out += *k + " " + *v + "\n";
+    for (const auto& [k, v] : lines) out += lineText(*k, *v) + "\n";
     out += "end\n";
 }
 } // namespace
@@ -399,10 +419,10 @@ bool Doc::setLine(std::vector<Line>& lines, bool header, const std::string& key,
             return true;
         }
     size_t at = 0;
-    if (!header && rank == 11 && before) { // in front of the N-th field line
+    if (!header && before && (rank == kFieldRank || rank == kOverrideRank)) { // in front of the N-th line of its kind, or behind the last one
         uint32_t seen = 0;
-        for (; at < lines.size(); ++at)
-            if (rankOf(lines[at].key) == 11 && ++seen == before) break;
+        for (; at < lines.size() && rankOf(lines[at].key) <= rank; ++at)
+            if (rankOf(lines[at].key) == rank && ++seen == before) break;
     } else {
         while (at < lines.size() && rankOf(lines[at].key) <= rank) ++at;
     }

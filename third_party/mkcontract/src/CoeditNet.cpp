@@ -82,6 +82,7 @@ Connection& Connection::operator=(Connection&& other) noexcept {
     if (this != &other) {
         close();
         m_socket = other.m_socket;
+        m_address = other.m_address;
         m_in = std::move(other.m_in);
         m_out = std::move(other.m_out);
         m_ready = std::move(other.m_ready);
@@ -93,9 +94,10 @@ Connection& Connection::operator=(Connection&& other) noexcept {
     return *this;
 }
 
-void Connection::adopt(Handle socket) {
+void Connection::adopt(Handle socket, uint32_t address) {
     close();
     m_socket = socket;
+    m_address = address;
     m_in.clear();
     m_out.clear();
     m_ready.clear();
@@ -274,10 +276,12 @@ std::vector<Connection> Listener::accept() {
     std::vector<Connection> out;
     if (!listening()) return out;
     for (;;) {
-        const Sock c = ::accept(static_cast<Sock>(m_socket), nullptr, nullptr);
+        sockaddr_in from{};
+        socklen_t size = sizeof(from);
+        const Sock c = ::accept(static_cast<Sock>(m_socket), reinterpret_cast<sockaddr*>(&from), &size);
         if (c == kInvalid) break;
         Connection connection;
-        connection.adopt(static_cast<Connection::Handle>(c));
+        connection.adopt(static_cast<Connection::Handle>(c), ntohl(from.sin_addr.s_addr));
         out.push_back(std::move(connection));
     }
     return out;
@@ -292,7 +296,13 @@ std::string roomToken() {
 
 void Host::close() {
     m_remote.clear();
+    m_tries.clear();
     m_listener.close();
+}
+
+bool Host::shutOut(uint32_t address, Clock::time_point now) const {
+    const auto at = m_tries.find(address);
+    return at != m_tries.end() && at->second.wrong >= kWrongTokens && now - at->second.last <= kWrongTokenTime;
 }
 
 void Host::route(const std::vector<Server::Out>& out, const Local& local) {
@@ -307,10 +317,11 @@ void Host::route(const std::vector<Server::Out>& out, const Local& local) {
 
 void Host::poll(Server& server, const Local& local) {
     const auto now = Clock::now();
+    std::erase_if(m_tries, [&](const auto& t) { return now - t.second.last > kWrongTokenTime; });
     size_t waiting = 0;
     for (const auto& [peer, remote] : m_remote) waiting += remote.in ? 0 : 1;
     for (Connection& c : m_listener.accept()) {
-        if (m_remote.size() >= kConnections || waiting >= kWaiting) continue; // closed by its destructor
+        if (m_remote.size() >= kConnections || waiting >= kWaiting || shutOut(c.address(), now)) continue; // closed by its destructor
         c.setLineLimit(kHelloLine);
         Remote& remote = m_remote[m_next++];
         remote.link = std::move(c);
@@ -321,10 +332,22 @@ void Host::poll(Server& server, const Local& local) {
         const uint32_t peer = it->first;
         Remote& remote = it->second;
         const std::vector<std::string> lines = remote.link.poll();
-        const bool open = remote.link.open();
+        bool open = remote.link.open();
         for (const std::string& line : lines) {
             if (remote.leaving) break;
-            route(server.receive(peer, line), local);
+            if (!remote.in && shutOut(remote.link.address(), now)) { // connected before the last wrong token: not looked at
+                open = false;
+                break;
+            }
+            const uint64_t wrongBefore = server.wrongTokens();
+            std::vector<Server::Out> answer = server.receive(peer, line);
+            if (server.wrongTokens() != wrongBefore) {
+                Tries& tries = m_tries[remote.link.address()];
+                tries.last = now;
+                if (++tries.wrong >= kWrongTokens && !answer.empty())
+                    answer[0].line = "reject\t" + escapeText("wrong room token, too many times: wait a minute before you try again");
+            }
+            route(answer, local);
             const bool in = server.joined(peer);
             if (in && !remote.in) remote.link.setLineLimit(Connection::kMaxLine);
             if (!in) { // turned away, or said bye
