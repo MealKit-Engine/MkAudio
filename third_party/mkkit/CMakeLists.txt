@@ -13,7 +13,7 @@
 #            mkkit_app_strings(<target> <folder>) (cmake/AppStrings.cmake), the language files beside the program
 # Standalone (the kit's own tests): cmake -S . -B build/linux -G Ninja && cmake --build build/linux && ctest --test-dir build/linux
 cmake_minimum_required(VERSION 3.25)
-project(mkkit VERSION 0.17.0 LANGUAGES CXX)
+project(mkkit VERSION 0.18.0 LANGUAGES CXX)
 
 option(MKKIT_BUILD_TESTS "Build MkKit tests" ${PROJECT_IS_TOP_LEVEL})
 set(MKKIT_IMGUI_VERSION "1.92.9b")
@@ -120,6 +120,9 @@ if(MKKIT_IMGUI_TARGET)
         src/Timeline.cpp
         src/PropertyGrid.cpp)
     target_link_libraries(mkkit_core PUBLIC mkkit_strings ${MKKIT_IMGUI_TARGET})
+    if(EXISTS "${mkkit_contract_dir}/include/mkcontract/References.h") # 0.19.0; hosts without assets may keep an older copy
+        target_sources(mkkit_core PRIVATE include/mkkit/AssetRename.h src/AssetRename.cpp)
+    endif()
 
     if(MKKIT_IMNODES_DIR)
         add_library(mkkit_nodes STATIC EXCLUDE_FROM_ALL include/mkkit/NodeCanvas.h src/NodeCanvas.cpp ${MKKIT_IMNODES_DIR}/imnodes.cpp)
@@ -222,7 +225,7 @@ if(MKKIT_BUILD_TESTS)
         # The shared editors (Curve.h, Gradient.h, Timeline.h, PropertyGrid.h, NodeCanvas.h) with a simulated mouse, no window.
         # The node canvas needs imnodes: a sibling MkRender's copy
         set(MKKIT_TEST_IMNODES_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../MkRender/third_party/imnodes" CACHE PATH "imnodes sources for the editor test")
-        add_executable(mkkit_editor_tests tests/EditorTests.cpp src/Curve.cpp src/Gradient.cpp src/Timeline.cpp src/PropertyGrid.cpp src/Controls.cpp
+        add_executable(mkkit_editor_tests tests/EditorTests.cpp src/AssetRename.cpp src/Curve.cpp src/Gradient.cpp src/Timeline.cpp src/PropertyGrid.cpp src/Controls.cpp
             src/Style.cpp src/Fonts.cpp ${MKKIT_TEST_IMGUI_DIR}/imgui.cpp ${MKKIT_TEST_IMGUI_DIR}/imgui_draw.cpp
             ${MKKIT_TEST_IMGUI_DIR}/imgui_tables.cpp ${MKKIT_TEST_IMGUI_DIR}/imgui_widgets.cpp)
         target_include_directories(mkkit_editor_tests PRIVATE include ${MKKIT_TEST_IMGUI_DIR})

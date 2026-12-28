@@ -46,6 +46,7 @@ bool readToolManifest(const std::string& folder, ToolManifest& out, std::string*
         else if (key == "icon") out.icon = value;
         else if (key == "kind") out.kind = value;
         else if (key == "runtime") out.runtime = value;
+        else if (key == "writes" || key == "references") continue; // for callers of the command line, which read them in the file
         else out.warnings.push_back("unknown key '" + key + "' ignored");
     }
     if (out.name.empty() || exe.empty() || out.protocol == 0) {

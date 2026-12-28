@@ -18,6 +18,7 @@
 #include "mkaudio/Session.h"
 
 #include <imgui.h> // ImVec2
+#include <mkkit/AssetRename.h>
 #include <mkkit/ProjectIcons.h>
 #include <mkkit/Projects.h>
 #include <mkkit/Shell.h>
@@ -294,6 +295,9 @@ private:
     void updateDrops();
     void takeDrop(const Drop& drop);
     void drawDropDialog();
+    void drawAssetRename();
+    void assetsRenamed(); // reads the project again
+    void undoAssetRename();
     std::vector<std::string> m_dropping, m_dropped;
     int m_dropFrames = 0;
     std::optional<Drop> m_dropAsked;
@@ -698,6 +702,7 @@ private:
     std::string m_project; // UTF-8
     mkcontract::ProjectInfo m_info; // of m_project
     mkkit::ProjectPicker m_picker;
+    mkkit::AssetRename m_assetRename;
     mkkit::ProjectIcons m_icons;
     bool m_remember = false;   // opened projects join the suite's recent list (not in a --frames run)
     std::string m_nextProject; // waits for the answer about unsaved work

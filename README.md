@@ -344,6 +344,8 @@ It has to write a WAV file to `{out}` within 60 seconds and exit with 0. The set
 
 **Changing the file from a script or an AI agent**: `MkAudio --write sounds.events --from <text file> --project <folder> [--base <text file>] [--dry-run]` takes the whole new text, checks it like `--check`, prints the difference and writes it. A mistake the new text brings in keeps the file as it is and exits with 1; `--dry-run` never writes. `MkAudio --undo-write sounds.events --project <folder>` takes the newest one back, unless the file was changed since. How it works is in MealKit-Contract `docs/CONTRACT.md` "Writing asset files".
 
+**Where a clip is used, and renaming it**: right-click a clip of an event. The window lists every place in the project that names the file and changes them with it; **Edit > Undo asset rename** takes the newest rename back. A voice file is renamed in all languages at once. Without a window: `MkAudio --uses <asset>`, `--rename-asset <asset> --to <path> [--dry-run] [--anyway]` and `--undo-rename [--dry-run]`, each with `--project <folder>`, for any asset of the project. How it works is in MealKit-Contract `docs/CONTRACT.md` "Asset references".
+
 **File > Export Event to WAV...** writes the selected event as the game would play it alone (24-bit, 48 kHz, with its bus effects). `MkAudio --render <out folder> --project <folder> [--event <name>]` does it for every event. The library side is `renderEvent` and `writeWav` in `mkaudio/Golden.h`.
 
 MkEditor lists it in its **Tools** menu when the folder with `MkAudio` and `mealkit-tool.txt` is in `%LOCALAPPDATA%\MealKit\tools\` (or pass `--tool-path build/<os>/bin` to the editor). Built with SDL3 and Dear ImGui.

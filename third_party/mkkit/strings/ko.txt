@@ -83,3 +83,21 @@ Recover = 복구
 Delete = 삭제
 Ask later = 나중에 묻기
 Unsaved work can't be kept for recovery (disk full or no access). Save often. = 복구용으로 작업을 보관할 수 없어요 (디스크가 가득 찼거나 접근할 수 없음). 자주 저장하세요.
+
+# Where an asset is used, and renaming it everywhere
+Rename or move = 이름 바꾸기 또는 이동
+Rename or move... = 이름 바꾸기 또는 이동...
+Used in = 사용하는 곳
+Rename = 이름 바꾸기
+Close = 닫기
+No file of the project names it. = 이 에셋을 사용하는 프로젝트 파일이 없어요.
+Places that name it: %d = 사용하는 곳: %d
+An exported model or a file of a module: a rename can't change it here = 내보낸 모델이나 모듈의 파일이라서 여기서는 바꿀 수 없어요
+The same word, which may mean something else: a rename leaves it = 같은 단어지만 다른 뜻일 수 있어서 바꾸지 않아요
+A comment: a rename changes it too = 주석도 함께 바뀌어요
+Files that move together: %d = 함께 옮기는 파일: %d
+Save your changes first: a rename changes files. = 이름을 바꾸면 파일이 바뀌어요. 먼저 변경한 내용을 저장하세요.
+Leave %d place(s) that can't be changed here = 여기서 바꿀 수 없는 %d곳은 그대로 두기
+Renamed %s to %s. Places changed: %d = %s → %s 이름을 바꿨어요. 바뀐 곳: %d
+Cannot undo the rename: %s = 이름 바꾸기를 되돌릴 수 없어요: %s
+Where it is used = 사용하는 곳 보기

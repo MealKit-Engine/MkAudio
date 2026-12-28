@@ -424,6 +424,33 @@ void App::importTable() {
     notify(trf("Imported %d event(s) from assets/sounds.table: save to write sounds.events", static_cast<int>(m_file.events.size())));
 }
 
+void App::drawAssetRename() {
+    using Kind = mkkit::AssetRename::Result::Kind;
+    if (!m_assetRename.isOpen()) return;
+    const auto result = m_assetRename.draw(dirty() || sessionUnsaved(), iconFont);
+    if (result.kind == Kind::Renamed) {
+        notify(mkkit::AssetRename::sentence(result.done));
+        assetsRenamed();
+    } else if (result.kind == Kind::Open && result.use.file != std::string("assets/") + kEventsFile) {
+        if (std::string error; !mkkit::openFile(m_project, result.use.file, error)) notify(trf("Cannot open %s: %s", result.use.file.c_str(), error.c_str()), true);
+    }
+}
+
+void App::undoAssetRename() {
+    mkcontract::AssetRename done;
+    std::string notice;
+    const bool ok = mkkit::AssetRename::undo(m_project, done, notice);
+    notify(notice, !ok);
+    if (ok) assetsRenamed();
+}
+
+void App::assetsRenamed() {
+    stopAll();
+    m_history.clear(); // the steps before have the old name
+    scanClips();
+    load(false);
+}
+
 void App::checkExternalChange() {
     if (m_project.empty() || m_time < m_fileCheck) return;
     m_fileCheck = m_time + 0.5;
@@ -628,6 +655,7 @@ void App::frame(double dt) {
         updateLivePreview();
     }
     drawTextsDialog();
+    drawAssetRename();
     drawUnsavedDialog();
     drawDropDialog();
     if (!m_project.empty()) drawImportDialog(), drawVoicePrograms(), drawSynthDialog();
@@ -733,6 +761,8 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Add marker at the playhead"), .chord = ImGuiKey_M, .enabled = [this] { return canAddMarker(); }, .run = [this] { addMarkerAtPlayhead(); },
          .section = trn("Edit"), .keysApply = noPopup},
         {.name = trn("Rescan Clips"), .enabled = project, .run = [this] { scanClips(); }, .section = trn("Edit")},
+        {.name = trn("Undo asset rename"), .enabled = [this] { return !m_project.empty() && !dirty() && !sessionUnsaved(); }, .run = [this] { undoAssetRename(); },
+         .section = trn("Edit")},
         {.name = trn("Search"), .chord = kFind, .enabled = project,
          .run = [this] {
              m_shell.dock.show("Events");
@@ -867,6 +897,7 @@ void App::drawMenu() {
         ImGui::Separator();
         c.menuItem("Add marker at the playhead");
         c.menuItem("Rescan Clips");
+        c.menuItem("Undo asset rename");
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu(tr("Play"), !m_project.empty())) {

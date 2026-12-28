@@ -6,3 +6,4 @@ version @MKAUDIO_VERSION@
 protocol 1
 opens .events .wav .ogg
 writes sounds.events
+references 1
