@@ -1,6 +1,6 @@
 #pragma once
 
-// Screen text (engine docs/TOOL_DESIGN.md section 4): English is in the code, Korean in the table in Strings.cpp. tr/trf and
+// Screen text (engine docs/TOOL_DESIGN.md section 4): English is in the code, the other languages in strings/<code>.txt. tr/trf and
 // the suite language come from MkKit (mkkit/Strings.h, mkkit/Language.h).
 #include <mkkit/Strings.h>
 

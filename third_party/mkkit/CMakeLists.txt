@@ -3,20 +3,22 @@
 #   mkcontract            the host's copy (MealKit-Contract)
 #   MKKIT_IMGUI_TARGET    the host's Dear ImGui library (with the SDL3 backend and SDL3); without it only mkkit_strings
 # Targets:
-#   mkkit_strings         string tables, the suite language, fuzzy matching (no window, for data libraries and tests)
+#   mkkit_strings         language files, the suite language, fuzzy matching (no window, for data libraries and tests)
 #   mkkit_jobs            background jobs: running programs, progress, stop, queue (no window, built only where linked)
 #   mkkit_core            theme, fonts, widgets, commands and palette (Dear ImGui)
 #   mkkit_nodes           the canvas of a node graph editor; only with MKKIT_IMNODES_DIR, the host's imnodes sources
 #   mkkit                 mkkit_core plus the title bar and the Dear ImGui context (SDL3)
 #   mkkit_sdl_app         the window and frame loop of apps on SDL_Renderer (also needs imgui_impl_sdlrenderer3)
 # Functions: mkkit_embed_file(<target> <file> <symbol>) (cmake/EmbedFile.cmake), for the app icon PNG
+#            mkkit_app_strings(<target> <folder>) (cmake/AppStrings.cmake), the language files beside the program
 # Standalone (the kit's own tests): cmake -S . -B build/linux -G Ninja && cmake --build build/linux && ctest --test-dir build/linux
 cmake_minimum_required(VERSION 3.25)
-project(mkkit VERSION 0.16.0 LANGUAGES CXX)
+project(mkkit VERSION 0.17.0 LANGUAGES CXX)
 
 option(MKKIT_BUILD_TESTS "Build MkKit tests" ${PROJECT_IS_TOP_LEVEL})
 set(MKKIT_IMGUI_VERSION "1.92.9b")
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedFile.cmake)
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/AppStrings.cmake)
 
 if(NOT TARGET mkcontract)
     set(MKKIT_MKCONTRACT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../MealKit-Contract" CACHE PATH "mkcontract sources (standalone builds)")
@@ -51,6 +53,9 @@ add_library(mkkit_strings ${MKKIT_LIBRARY_TYPE}
 target_include_directories(mkkit_strings PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(mkkit_strings PUBLIC cxx_std_20)
 target_link_libraries(mkkit_strings PUBLIC mkcontract ${CMAKE_DL_LIBS})
+if(APPLE)
+    target_link_libraries(mkkit_strings PUBLIC "-framework CoreFoundation") # the system's languages
+endif()
 set(mkkit_targets mkkit_strings mkkit_jobs)
 
 find_package(Threads REQUIRED)
@@ -149,7 +154,8 @@ if(MKKIT_BUILD_TESTS)
     enable_testing()
     add_executable(mkkit_tests tests/KitTests.cpp)
     target_link_libraries(mkkit_tests PRIVATE mkkit_strings)
-    target_compile_definitions(mkkit_tests PRIVATE MKKIT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_compile_definitions(mkkit_tests PRIVATE MKKIT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/src" MKKIT_STRINGS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/strings"
+        MKKIT_TEMPLATE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/template")
     if(MSVC)
         target_compile_options(mkkit_tests PRIVATE /W4 /permissive- /utf-8)
         target_compile_definitions(mkkit_tests PRIVATE _CRT_SECURE_NO_WARNINGS)

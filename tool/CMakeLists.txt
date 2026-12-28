@@ -27,7 +27,7 @@ set(MKKIT_IMGUI_TARGET mkaudio_imgui)
 set(MKKIT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/mkkit" CACHE PATH "MkKit sources (a checkout while working on both)")
 add_subdirectory(${MKKIT_DIR} ${CMAKE_CURRENT_BINARY_DIR}/mkkit)
 
-add_executable(MkAudio WIN32 main.cpp App.h AppShared.h Dialogue.h VoiceProgram.h LiveDrops.h LivePreview.h UserStore.h ToolState.h DropFiles.h Soundboard.h Shipping.h ProjectCheck.h ProjectCheck.cpp GameSession.h WaveEditor.h Shorthand.h Structure.h SynthEdit.h CurveEditor.h EffectEditor.h Markers.h Mixing.h MusicEdit.h Space.h App.cpp ClipFiles.cpp CurveEditor.cpp Dialogue.cpp EffectEditor.cpp EventList.cpp EventParams.cpp EventPresets.cpp EventStructure.cpp GameSession.cpp LivePreview.cpp Markers.cpp MixPanel.cpp MixerView.cpp MusicPanel.cpp MusicTimeline.cpp Panels.cpp Recordings.cpp SessionPanel.cpp Soundboard.cpp SpacePanel.cpp Spectrum.cpp SynthEditor.cpp Timeline.cpp TopView.cpp Transport.cpp Versions.cpp VoiceProgram.cpp WaveEditor.cpp Strings.h Strings.cpp)
+add_executable(MkAudio WIN32 main.cpp App.h AppShared.h Dialogue.h VoiceProgram.h LiveDrops.h LivePreview.h UserStore.h ToolState.h DropFiles.h Soundboard.h Shipping.h ProjectCheck.h ProjectCheck.cpp GameSession.h WaveEditor.h Shorthand.h Structure.h SynthEdit.h CurveEditor.h EffectEditor.h Markers.h Mixing.h MusicEdit.h Space.h App.cpp ClipFiles.cpp CurveEditor.cpp Dialogue.cpp EffectEditor.cpp EventList.cpp EventParams.cpp EventPresets.cpp EventStructure.cpp GameSession.cpp LivePreview.cpp Markers.cpp MixPanel.cpp MixerView.cpp MusicPanel.cpp MusicTimeline.cpp Panels.cpp Recordings.cpp SessionPanel.cpp Soundboard.cpp SpacePanel.cpp Spectrum.cpp SynthEditor.cpp Timeline.cpp TopView.cpp Transport.cpp Versions.cpp VoiceProgram.cpp WaveEditor.cpp Strings.h)
 target_link_libraries(MkAudio PRIVATE mkaudio mkaudio_imgui mkkit_sdl_app mkcontract_client SDL3::SDL3-static)
 if(TARGET mkaudio_steam) # directions for headphones, only in a build with Steam Audio
     target_link_libraries(MkAudio PRIVATE mkaudio_steam)
@@ -54,11 +54,11 @@ else()
 endif()
 set_target_properties(MkAudio PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 if(MKAUDIO_BUILD_TESTS)
-    # Every tr() text of the app has its Korean line (engine docs/TOOL_DESIGN.md section 4)
-    add_executable(mkaudio_strings_test ../tests/StringsTest.cpp Strings.cpp)
+    # Every tr() text of the app has its line in every strings/<code>.txt (engine docs/TOOL_DESIGN.md section 4)
+    add_executable(mkaudio_strings_test ../tests/StringsTest.cpp)
     target_include_directories(mkaudio_strings_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(mkaudio_strings_test PRIVATE mkaudio mkkit_strings)
-    target_compile_definitions(mkaudio_strings_test PRIVATE TOOL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_definitions(mkaudio_strings_test PRIVATE TOOL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}" STRINGS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../strings")
     if(MSVC)
         target_compile_options(mkaudio_strings_test PRIVATE /W4 /permissive- /utf-8)
     endif()
@@ -112,6 +112,8 @@ install(FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/pretendard/Pretendard-Regular.ttf
     ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/pretendard/Pretendard-SemiBold.ttf DESTINATION .)
 install(FILES ${CMAKE_BINARY_DIR}/bin/mealkit-tool.txt DESTINATION .)
+# Language files, read from beside the executable
+mkkit_app_strings(MkAudio ../strings)
 
 # App icon on the window outside Windows, and beside the exe for the Linux .desktop entry (engine docs/TOOL_DESIGN.md section 5)
 mkkit_embed_file(MkAudio res/MkAudio.png kAppIconPng)
