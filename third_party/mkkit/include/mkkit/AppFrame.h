@@ -18,7 +18,7 @@ inline float clampUiScale(float scale) { return scale < 0.75f ? 0.75f : scale > 
 // --capture <png>     with --frames: save the last frame
 // --size <w>x<h>      the window's size at 100% display scale (screen checks of narrow windows)
 // --ui-scale <percent> the size of text and controls for this run, whatever the app's setting says
-// --lang ko|en        the language of this run only, the suite setting stays as it is
+// --lang <code>       the language of this run only, the suite setting stays as it is
 // --select <name>     what to select on start (each app decides what a name is)
 // --command <name>    run the named command (Commands.h) once the screen is up; may repeat
 // --click <x>,<y>     with --frames: click there, --press <key> ("Enter", "Ctrl+Z"): press it; one after another, 12 frames

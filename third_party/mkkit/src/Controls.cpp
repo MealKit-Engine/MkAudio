@@ -235,8 +235,8 @@ LanguagePick languageButton(bool iconFont, const char* translatedName) {
     if (iconButton(kIconLanguage, name.c_str(), {.iconFont = iconFont})) ImGui::OpenPopup("##language");
     LanguagePick pick = LanguagePick::None;
     if (ImGui::BeginPopup("##language")) {
-        for (const Language& l : kLanguages) {
-            if (ImGui::MenuItem(l.name, nullptr, std::strcmp(language(), l.code) == 0)) {
+        for (const Language& l : languages()) {
+            if (ImGui::MenuItem(l.name.c_str(), nullptr, language() == l.code)) {
                 if (saveLanguage(l.code)) pick = LanguagePick::Saved;
                 else {
                     setLanguage(l.code);

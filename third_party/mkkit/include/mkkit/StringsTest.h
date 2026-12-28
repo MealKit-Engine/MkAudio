@@ -1,9 +1,12 @@
 #pragma once
 
-// A tool's strings test (engine docs/TOOL_DESIGN.md section 4: every visible string goes through tr() and has its Korean
-// line): every tr("...")/trf("...")/trn("...") text and panelTitle(glyph, "...") title in the .cpp files of a folder.
+// A tool's strings test (engine docs/TOOL_DESIGN.md section 4: every visible string goes through tr() and has its line in
+// every language file): every tr("...")/trf("...")/trn("...") text and panelTitle(glyph, "...") title in the .cpp files of
+// a folder has its line in each file of the strings folder, and those files have no line that would be left out.
 //
-//   int main() { return mkkit::checkStrings(TOOL_SOURCE_DIR, &hasTranslation); }
+//   int main() { return mkkit::checkStrings(TOOL_SOURCE_DIR, STRINGS_DIR); }
+#include "Strings.h"
+
 #include <cctype>
 #include <cstdio>
 #include <filesystem>
@@ -32,12 +35,34 @@ inline bool word(char c) { return std::isalnum(static_cast<unsigned char>(c)) ||
 
 } // namespace stringstest
 
+// The languages without a line for this text, one message each; the number of them. For text the scan can't see (names a
+// library gives), after loadStrings({stringsDir})
+inline int checkText(const char* english, const char* where) {
+    if (hasTranslation(english)) return 0;
+    const std::string before = language();
+    int missing = 0;
+    for (const Language& l : languages()) {
+        if (l.code == "en") continue;
+        setLanguage(l.code);
+        if (tr(english) != english) continue;
+        std::printf("  FAIL %s: no %s for \"%s\"\n", where, l.code.c_str(), english);
+        ++missing;
+    }
+    setLanguage(before);
+    return missing;
+}
+
 // Returns the process exit code. Fewer than `atLeast` texts fails too (the folder or the pattern is wrong)
-inline int checkStrings(const char* sourceDir, bool (*has)(const char*), int atLeast = 20) {
+inline int checkStrings(const char* sourceDir, const char* stringsDir, int atLeast = 20) {
+    loadStrings({stringsDir});
+    if (languages().size() < 2) { // English alone
+        std::printf("FAIL: no language files in %s\n", stringsDir);
+        return 1;
+    }
     namespace fs = std::filesystem;
     int count = 0, missing = 0;
     for (const auto& entry : fs::directory_iterator(fs::path(sourceDir))) {
-        if (entry.path().extension() != ".cpp" || entry.path().filename() == "Strings.cpp") continue;
+        if (entry.path().extension() != ".cpp") continue;
         std::ifstream in(entry.path(), std::ios::binary);
         const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         for (std::size_t pos = 0; pos < text.size(); ++pos) {
@@ -53,18 +78,16 @@ inline int checkStrings(const char* sourceDir, bool (*has)(const char*), int atL
             if (quote == std::string::npos || quote >= text.size() || text[quote] != '"') continue;
             const std::string s = stringstest::literal(text, quote);
             ++count;
-            if (!has(s.c_str())) {
-                std::printf("  FAIL %s: no Korean for \"%s\"\n", entry.path().filename().string().c_str(), s.c_str());
-                ++missing;
-            }
+            missing += checkText(s.c_str(), entry.path().filename().string().c_str());
         }
     }
+    for (const std::string& problem : stringProblems()) std::printf("  FAIL %s\n", problem.c_str());
     if (count < atLeast) {
         std::printf("FAIL: only %d tr() texts found in %s\n", count, sourceDir);
         return 1;
     }
-    if (missing) {
-        std::printf("FAIL (%d of %d texts)\n", missing, count);
+    if (missing || !stringProblems().empty()) {
+        std::printf("FAIL (%d missing, %d bad lines, %d texts)\n", missing, static_cast<int>(stringProblems().size()), count);
         return 1;
     }
     std::printf("PASS (%d texts)\n", count);
