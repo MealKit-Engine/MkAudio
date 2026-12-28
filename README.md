@@ -29,6 +29,7 @@ The runtime (`mkaudio::Mixer`, built on [miniaudio](https://github.com/mackron/m
 - subtitles for sounds that carry a caption key
 - dialogue lines: `say("hello", pos)` plays one line at a time, the higher priority first; a line that waited too long is dropped and its subtitle lasts as long as the line
 - clip banks: events with `bank forest` have their clips in memory only between `loadBank("forest")` and `unloadBank("forest")`; `Desc::clipBudgetBytes` logs a warning when the clips in memory pass it
+- loading beside the game: `Desc::loadInBackground` decodes the clips without a bank on the host's jobs (`bankLoaded("")` says when they are there) and has them read the files of streams and music; what needs a file that isn't read yet begins a moment later
 - occlusion: the game reports how blocked each 3D voice is (`emitters()` → its own rays → `setOcclusion()`), the voice gets quieter and muffled
 - reverb (Freeverb) on buses that ask for it, moving smoothly to new values (`setReverb`, e.g. from reverb zones)
 - ducking (a bus goes down while another one sounds) and snapshots (bus volumes, low-pass and effect values, faded in and out by priority and intensity: `setSnapshot("pause", true)`), output presets for headphones, TV or night (`setOutput`)

@@ -288,6 +288,10 @@ void Mixer::Impl::restartMusic(const std::string& file, uint64_t length) {
 
 bool Mixer::Impl::reload(const std::string& file) {
     vfs.held.erase(file);
+    if (const auto a = std::find_if(ahead.begin(), ahead.end(), [&](const auto& f) { return f->path == file; }); a != ahead.end()) {
+        finishRead(**a); // as it was before
+        ahead.erase(a);
+    }
     if (tooBig(file)) return false;
     // Read once. miniaudio only ever sees these bytes: a file that is still being written would leave it reading freed memory (openable)
     FileStamp stamp;

@@ -585,7 +585,7 @@ Handle Mixer::Impl::request(std::string_view name, bool spatial, Vec3 position, 
 void Mixer::Impl::startPending() {
     std::vector<uint32_t> pending;
     for (uint32_t i = 0; i < kVoiceSlots; ++i)
-        if (voices[i].used && voices[i].pending) pending.push_back(i);
+        if (voices[i].used && voices[i].pending && !awaits(voices[i])) pending.push_back(i);
     std::sort(pending.begin(), pending.end(), [&](uint32_t a, uint32_t b) {
         const Voice &va = voices[a], &vb = voices[b];
         if (va.event != vb.event) return va.event < vb.event;
@@ -736,6 +736,10 @@ void Mixer::Impl::manageVoices(double dt) {
         const bool loop = loops(v);
         const bool audible = v.audibility >= kInaudible && real < desc.maxVoices;
         if (audible) {
+            if (!v.real && awaits(v)) { // it comes back when its file is there
+                ++stats.virtualVoices;
+                continue;
+            }
             if (!v.real) {
                 // First start, or returning from virtual (short sounds come here only on first start)
                 if (!realize(v, loop ? v.virtualCursor : v.from)) {

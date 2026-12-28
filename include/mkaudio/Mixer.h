@@ -368,6 +368,12 @@ struct Desc {
     std::function<void(std::function<void()>)> runJob;
     bool readFileThreadSafe = false; // readFile may be called by such a job. Else update() reads the files for the jobs, one each time
     float loadBudgetMs = 2.0f;
+    // Clips of events without a bank load like those of loadBankAsync("") too, so setEvents doesn't wait: bankLoaded("") is true when they are there.
+    // With runJob, readFile and readFileThreadSafe, whole files of streams and music are read by jobs as well (two more at a time): a sound or a track
+    // that needs one begins a moment later, when it is there. musicGoTo and musicNext don't wait, and neither does a sound with a time of its own
+    // (a stinger on the beat)
+    bool loadInBackground = false;
+    bool readFileFixed = false; // what readFile gives doesn't change while the mixer runs (a pack): a file that plays isn't read again for the next sound of it
 };
 
 // What mixing costs (Mixer::setProfiling): averages over the last second, in microseconds a block. A block is what the device asks for at once
@@ -574,6 +580,7 @@ public:
     void unloadBank(std::string_view bank);
     // Without waiting: update() takes the clips over as they are ready, and bankLoaded is true then, also when some can't be read (a warning each).
     // Its events play meanwhile, from the disk and without a warning. loadBank finishes it on the spot, unloadBank gives it up
+    // "" is what has no bank (Desc::loadInBackground)
     void loadBankAsync(std::string_view bank);
     float bankProgress(std::string_view bank) const; // 0..1, 1 = loaded
     bool bankLoaded(std::string_view bank) const;

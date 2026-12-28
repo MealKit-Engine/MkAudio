@@ -51,7 +51,7 @@ struct Jobs { // those of one mixer
     std::atomic<int> reads{0}, elsewhere{0};
     std::vector<std::string> log;
     std::unique_ptr<Mixer> mixer = std::make_unique<Mixer>();
-    explicit Jobs(How h, bool pack = false, bool threadSafe = false, float budgetMs = 0.0f) : how(h) { // budget 0: one slice each time
+    explicit Jobs(How h, bool pack = false, bool threadSafe = false, float budgetMs = 0.0f, bool background = false) : how(h) { // budget 0: one slice each time
         Desc desc;
         desc.noDevice = true;
         desc.seed = 5;
@@ -70,6 +70,8 @@ struct Jobs { // those of one mixer
                 return true;
             };
         desc.readFileThreadSafe = threadSafe;
+        desc.loadInBackground = background;
+        desc.readFileFixed = background;
         CHECK(mixer->init(desc));
     }
     ~Jobs() {
@@ -209,6 +211,140 @@ void testMeanwhile() {
     }
 }
 
+// Desc::loadInBackground: setEvents doesn't wait, and it sounds the same afterwards
+void testBackground() {
+    std::vector<EventDef> plain = twoBanks();
+    for (EventDef& e : plain) e.bank.clear();
+    Quiet q;
+    q.mixer.setEvents(plain);
+    const std::vector<float> want = sound(q.mixer);
+    const uint64_t bytes = q.mixer.stats().clipBytes;
+    for (const Jobs::How how : {Jobs::How::Slices, Jobs::How::Threads, Jobs::How::ByHand})
+        for (const int files : {0, 1, 2}) {
+            Jobs j(how, files > 0, files == 2, 0.0f, true);
+            Mixer& m = *j.mixer;
+            m.setEvents(plain);
+            CHECK(j.reads == 0 && !m.bankLoaded("") && m.bankProgress("") < 1.0f);
+            CHECK(j.wait("") && m.stats().clipBytes == bytes && sound(m) == want && j.log.empty());
+            m.setEvents(plain); // nothing new
+            m.update(0.01);
+            CHECK(m.bankLoaded("") && m.stats().clipBytes == bytes);
+            std::vector<EventDef> other = {plain[0]}; // what is gone is freed
+            m.setEvents(other);
+            CHECK(j.wait("") && m.stats().clipBytes < bytes);
+        }
+    { // a sound before its clip is there: it begins when a job has read it, and no thread but that one reads
+        Jobs j(Jobs::How::ByHand, true, true, 0.0f, true);
+        Mixer& m = *j.mixer;
+        m.setEvents(plain);
+        const Handle h = m.play2D("a");
+        for (int i = 0; i < 3; ++i) CHECK(peakOf(renderLeft(m, 0.05), 0.0, 0.05) == 0.0f);
+        CHECK(m.playing(h) && j.reads == 0);
+        for (int i = 0; i < 4; ++i)
+            for (auto& job : std::exchange(j.waiting, {})) job();
+        CHECK(peakOf(renderLeft(m, 0.3), 0.0, 0.3) > 0.3f);
+        const Handle gone = m.play2D("c"); // stopped while it waits
+        m.stop(gone);
+        CHECK(!m.playing(gone));
+    }
+    { // a missing file ends as it does without jobs
+        Jobs j(Jobs::How::ByHand, true, true, 0.0f, true);
+        std::vector<EventDef> bad = {plain[0]};
+        bad[0].clips[0].file = "mkaudio_b_nowhere.wav";
+        j.mixer->setEvents(bad);
+        const Handle h = j.mixer->play2D("a");
+        CHECK(j.wait(""));
+        for (int i = 0; i < 3; ++i) {
+            for (auto& job : std::exchange(j.waiting, {})) job();
+            j.mixer->update(0.01);
+        }
+        CHECK(!j.mixer->playing(h));
+    }
+}
+
+MusicDef track(const char* name, const std::string& file) {
+    MusicDef d;
+    d.name = name;
+    d.stems.push_back({file, file});
+    d.crossfade = 0.0f;
+    d.transition = Quantize::Immediate;
+    return d;
+}
+
+void testMusicAhead() {
+    const std::vector<MusicDef> tracks = [] {
+        std::vector<MusicDef> t = {track("one", kA), track("two", kB), track("bad", "mkaudio_b_nowhere.wav")};
+        t[1].loop = false;
+        MusicDef list;
+        list.name = "list";
+        list.tracks = {"bad", "two", "one"};
+        t.push_back(list);
+        return t;
+    }();
+    const auto work = [](Jobs& j) {
+        for (int i = 0; i < 4; ++i) {
+            for (auto& job : std::exchange(j.waiting, {})) job();
+            j.mixer->update(0.01);
+        }
+    };
+    {
+        Jobs j(Jobs::How::ByHand, true, true, 0.0f, true);
+        Mixer& m = *j.mixer;
+        m.setMusic(tracks);
+        m.playMusic("one");
+        m.playMusic("one"); // each frame, as games do
+        m.update(0.01);
+        CHECK(j.reads == 0 && m.music().track == "one" && peakOf(renderLeft(m, 0.1), 0.0, 0.1) == 0.0f);
+        work(j);
+        CHECK(j.reads == 1 && peakOf(renderLeft(m, 0.3), 0.1, 0.2) > 0.1f && m.music().track == "one");
+        m.playMusic("two"); // the old one goes on until it is there
+        m.update(0.01);
+        CHECK(m.music().track == "one" && m.music().next == "two");
+        m.playMusic("one"); // or for good
+        work(j);
+        renderLeft(m, 0.2);
+        CHECK(m.music().track == "one" && m.music().next.empty());
+        m.playMusic("two");
+        work(j);
+        renderLeft(m, 0.1);
+        CHECK(m.music().track == "two" && j.reads == 2);
+        m.stopMusic(0.0f);
+        renderLeft(m, 0.2);
+        m.playMusicFrom("one", 0.1);
+        m.stopMusic(0.0f); // before it began
+        work(j);
+        CHECK(m.music().track.empty() && peakOf(renderLeft(m, 0.2), 0.1, 0.1) == 0.0f);
+    }
+    { // a playlist: past the one that is missing, and on to the next
+        Jobs j(Jobs::How::ByHand, true, true, 0.0f, true);
+        Mixer& m = *j.mixer;
+        m.setMusic(tracks);
+        m.playMusic("list");
+        CHECK(j.reads == 0);
+        work(j);
+        work(j);
+        renderLeft(m, 0.1);
+        CHECK(m.music().track == "two" && m.music().playlist == "list");
+        std::string last;
+        for (int i = 0; i < 200 && last != "one"; ++i) {
+            for (auto& job : std::exchange(j.waiting, {})) job();
+            renderLeft(m, 0.05);
+            last = m.music().track;
+        }
+        CHECK(last == "one");
+    }
+    for (int i = 0; i < 100; ++i) { // threads, and an end in the middle of it
+        Jobs j(Jobs::How::Threads, true, true, 0.0f, true);
+        j.mixer->setEvents(twoBanks());
+        j.mixer->setMusic(tracks);
+        j.mixer->playMusic(i % 2 ? "list" : "one");
+        for (int k = 0; k < i % 4; ++k) frame(*j.mixer);
+        if (i % 3 == 0) j.mixer->musicNext(Quantize::Immediate);
+        if (i % 5 == 0) j.mixer->reloadClip(kA);
+        frame(*j.mixer);
+    }
+}
+
 void testRough() { // everything in the middle of it
     for (int i = 0; i < 200; ++i) {
         Jobs j(Jobs::How::Threads, i % 3 > 0, i % 3 == 2);
@@ -323,6 +459,8 @@ void bankTests() {
     testSame();
     testSlices();
     testMeanwhile();
+    testBackground();
+    testMusicAhead();
     testRough();
     testProfiling();
     testProfilingReopened();
