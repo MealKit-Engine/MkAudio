@@ -9,6 +9,8 @@ namespace {
 
 constexpr uint32_t kSlice = 4096; // frames
 constexpr uint32_t kJobs = 2;     // at a time
+constexpr uint32_t kReads = 2;    // the same, for whole files
+constexpr double kKeepRead = 5.0; // seconds a file that was read stays for who asked for it
 
 } // namespace
 
@@ -147,6 +149,74 @@ void Mixer::Impl::dropLoads() {
     loads.clear();
     for (const auto& l : leaving) finishLoad(*l); // readFile, the decoders and the bytes belong to somebody who may be gone after this
     leaving.clear();
+    for (const auto& a : ahead) {
+        int state = ClipLoad::Waiting;
+        if (!a->state.compare_exchange_strong(state, ClipLoad::Done)) finishRead(*a);
+    }
+    ahead.clear();
+}
+
+// ---------------------------------------------------------------- Whole files ahead of their use
+void Mixer::Impl::readAhead(FileAhead& a) const {
+    std::vector<uint8_t> read;
+    if (!readWhole(a.path, read)) return;
+    a.stamp = stampOf(read);
+    a.bytes = std::make_shared<const std::vector<uint8_t>>(std::move(read));
+}
+
+void Mixer::Impl::finishRead(FileAhead& a) const {
+    int state = ClipLoad::Waiting;
+    if (a.state.compare_exchange_strong(state, ClipLoad::Running)) {
+        readAhead(a);
+        a.state = ClipLoad::Done;
+        return;
+    }
+    while (a.state.load(std::memory_order_acquire) != ClipLoad::Done) std::this_thread::sleep_for(std::chrono::microseconds(200));
+}
+
+bool Mixer::Impl::fetched(const std::string& file) {
+    if (!readsAhead() || file.empty() || vfs.held.contains(file)) return true;
+    for (const auto& a : ahead)
+        if (a->path == file) {
+            a->wanted = time;
+            return a->state.load(std::memory_order_acquire) == ClipLoad::Done;
+        }
+    if (desc.readFileFixed && std::any_of(streamed.begin(), streamed.end(), [&](const StreamedFile& s) { return s.path == file && !s.bytes.expired(); })) return true;
+    ahead.push_back(std::make_shared<FileAhead>());
+    ahead.back()->path = file;
+    ahead.back()->wanted = time;
+    sendReads();
+    return false;
+}
+
+bool Mixer::Impl::awaits(const Voice& v) {
+    if (!readsAhead() || v.startAt > 0) return false;
+    const EventInfo& e = events[v.event];
+    bool waits = false;
+    eachClip(e, [&](uint32_t c) {
+        if (e.def.stream || !clips[c]->decoded) waits = !fetched(clips[c]->file) || waits;
+    });
+    return waits;
+}
+
+void Mixer::Impl::sendReads() {
+    auto busy = std::count_if(ahead.begin(), ahead.end(), [](const auto& a) { return a->sent && a->state.load(std::memory_order_relaxed) != ClipLoad::Done; });
+    for (size_t i = 0; i < ahead.size() && busy < static_cast<std::ptrdiff_t>(kReads); ++i) {
+        const std::shared_ptr<FileAhead> a = ahead[i];
+        if (std::exchange(a->sent, true)) continue;
+        ++busy;
+        desc.runJob([this, a] {
+            int state = ClipLoad::Waiting;
+            if (!a->state.compare_exchange_strong(state, ClipLoad::Running)) return; // the mixer may be gone
+            readAhead(*a);
+            a->state.store(ClipLoad::Done, std::memory_order_release); // and from here on
+        });
+    }
+}
+
+void Mixer::Impl::runReads() {
+    std::erase_if(ahead, [&](const auto& a) { return time - a->wanted > kKeepRead && a->state.load(std::memory_order_acquire) == ClipLoad::Done; });
+    sendReads();
 }
 
 void Mixer::Impl::planLoads() {
@@ -194,7 +264,7 @@ void Mixer::Impl::finishBanks() {
             if (!e.old && !e.def.stream && e.def.bank == b.name)
                 eachClip(e, [&](uint32_t c) { whole = whole && (clips[c]->decoded || std::find(b.failed.begin(), b.failed.end(), c) != b.failed.end()); });
         if (!whole) return false;
-        loadedBanks.push_back(b.name);
+        if (!b.name.empty()) loadedBanks.push_back(b.name);
         for (EventInfo& e : events)
             if (e.def.bank == b.name) e.warned = false;
         return true;

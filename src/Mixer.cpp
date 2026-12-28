@@ -99,6 +99,12 @@ double now() { return std::chrono::duration<double>(std::chrono::steady_clock::n
 
 } // namespace
 
+FileStamp stampOf(const std::vector<uint8_t>& bytes) {
+    uint64_t hash = 14695981039346656037ull; // FNV-1a
+    for (const uint8_t b : bytes) hash = (hash ^ b) * 1099511628211ull;
+    return {bytes.size(), static_cast<int64_t>(hash)};
+}
+
 bool diskStamp(const std::string& path, FileStamp& out) {
     std::error_code ec;
     out.size = std::filesystem::file_size(path, ec);
@@ -231,7 +237,6 @@ bool Mixer::Impl::opens(const std::string& path) {
 bool Mixer::Impl::openable(const std::string& path) {
     if (vfs.held.count(path)) return true;
     FileStamp stamp, onDisk;
-    std::vector<uint8_t> bytes;
     if (!desc.readFile && !diskStamp(path, onDisk)) return false;
     if (inWhole()) {
         const auto share = [&](auto&& same) { // with a sound that plays it
@@ -245,12 +250,19 @@ bool Mixer::Impl::openable(const std::string& path) {
             return false;
         };
         if (!desc.readFile && share([&](const StreamedFile& s, const auto&) { return s.stamp == onDisk; })) return true;
-        if (!readWhole(path, bytes)) return false;
-        if (desc.readFile && share([&](const StreamedFile&, const auto& b) { return b == bytes; })) return true;
-        uint64_t hash = 14695981039346656037ull; // FNV-1a
-        for (const uint8_t b : bytes) hash = (hash ^ b) * 1099511628211ull;
-        stamp = {bytes.size(), static_cast<int64_t>(hash)};
-        vfs.kept = {path, bytesOf(std::move(bytes))};
+        if (desc.readFile && desc.readFileFixed && share([](const StreamedFile&, const auto&) { return true; })) return true;
+        FileBytes whole;
+        if (const auto a = std::find_if(ahead.begin(), ahead.end(), [&](const auto& f) { return f->path == path; }); a != ahead.end()) {
+            finishRead(**a);
+            whole = (*a)->bytes;
+            stamp = (*a)->stamp;
+        } else if (std::vector<uint8_t> bytes; readWhole(path, bytes)) {
+            whole = bytesOf(std::move(bytes));
+        }
+        if (!whole) return false;
+        if (desc.readFile && share([&](const StreamedFile&, const auto& b) { return b == *whole; })) return true;
+        if (stamp.size == 0) stamp = stampOf(*whole);
+        vfs.kept = {path, std::move(whole)};
     } else {
         stamp = onDisk;
     }
@@ -413,6 +425,8 @@ bool otherFiles(const EventDef& was, const EventDef& now) {
 void Mixer::Impl::setEvents(std::vector<EventDef> defs) {
     watchVoices(); // with the markers they had
     for (auto& c : clips) c->length = -1; // a streamed file may be another one now
+    if (desc.loadInBackground && !isLoading("") && std::any_of(defs.begin(), defs.end(), [](const EventDef& d) { return d.bank.empty() && !d.stream; }))
+        loading.push_back({}); // what has no bank. What is there already stays
     std::vector<EventInfo> next;
     next.reserve(defs.size() + 1);
     std::unordered_map<std::string_view, const EventInfo*> before; // of the same name: the last one
@@ -615,6 +629,7 @@ void Mixer::shutdown() {
     m->clipBytes = 0;
     m->overBudget = false;
     m->loadedBanks.clear();
+    m->musicWait.reset();
     m->lines.clear();
     m->line = {};
     m->lineFree = 0.0;
@@ -903,11 +918,14 @@ void Mixer::stopMusic(float fadeSeconds) {
 }
 
 bool Mixer::musicGoTo(std::string_view section, std::optional<Quantize> at, bool keep) {
+    if (m->ready) m->settleMusic();
     return m->ready && m->musicGoTo(section, at.value_or(Quantize::Bar), keep);
 }
 
 void Mixer::musicNext(Quantize at) {
-    if (m->ready) m->musicNext(at);
+    if (!m->ready) return;
+    m->settleMusic();
+    m->musicNext(at);
 }
 
 Handle Mixer::stinger(std::string_view event, Quantize at, std::initializer_list<Param> params) {
@@ -929,6 +947,15 @@ MusicInfo Mixer::music() const {
         else if (t->start > frame && t->end == UINT64_MAX) next = t.get();
     }
     if (next) info.next = next->name;
+    if (m->musicWait) { // not even about to start, for want of its file
+        const MusicWait& w = *m->musicWait;
+        info.next = w.list ? w.first : w.name;
+        if (!playing) {
+            info.track = std::exchange(info.next, {});
+            if (w.list) info.playlist = w.name;
+            return info;
+        }
+    }
     if (!playing) {
         std::swap(info.track, info.next); // only a track about to start
         if (next) info.playlist = next->playlist;
@@ -981,6 +1008,7 @@ void Mixer::update(double dt) {
     m->listenToBuses();
     if (m->auditioning) m->audition(dt);
     if (!m->loading.empty() || !m->leaving.empty()) m->runLoads();
+    if (!m->ahead.empty()) m->runReads();
     m->updateLines();
     m->startPending();
     m->manageVoices(dt);

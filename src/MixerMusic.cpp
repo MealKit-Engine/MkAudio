@@ -255,19 +255,63 @@ uint64_t Mixer::Impl::switchMusic(const MusicDef& d, const Quantize* at, const s
     return when;
 }
 
+bool Mixer::Impl::musicFetched(const MusicDef& d) {
+    bool all = true;
+    for (const ClipRef& c : d.stems) all = fetched(c.file) && all;
+    for (const StemDef& s : d.stemItems) all = fetched(s.clip.file) && all;
+    return all;
+}
+
+bool Mixer::Impl::musicKnown(const MusicDef& d) const {
+    const auto read = [&](const ClipRef& c) {
+        return c.file.empty() || std::any_of(ahead.begin(), ahead.end(), [&](const auto& a) { return a->path == c.file && a->state.load(std::memory_order_acquire) == ClipLoad::Done; });
+    };
+    return std::all_of(d.stems.begin(), d.stems.end(), read) && std::all_of(d.stemItems.begin(), d.stemItems.end(), [&](const StemDef& s) { return read(s.clip); });
+}
+
+void Mixer::Impl::runMusicWait(bool now) {
+    if (!musicWait) return;
+    const MusicDef* const d = findMusic(musicWait->name);
+    if (!d) return musicWait.reset(); // it was taken away since
+    const Quantize* const at = musicWait->at ? &*musicWait->at : nullptr;
+    if (!musicWait->list) {
+        if (!musicFetched(*d) && !now) return;
+        const MusicWait w = std::move(*musicWait);
+        musicWait.reset();
+        if (w.from >= 0.0) beginMusicFrom(*d, w.from);
+        else switchMusic(*d, w.at ? &*w.at : nullptr);
+        return;
+    }
+    const MusicDef* first = findMusic(musicWait->first);
+    if (first && !musicFetched(*first) && !now) return;
+    if (!first || !opensAny(*first)) { // the next one then
+        first = nextTrack(*musicWait->list, *d);
+        if (!first) return musicWait.reset();
+        musicWait->first = first->name;
+        if (!musicFetched(*first) && !now) return;
+    }
+    MusicList l = std::move(*musicWait->list);
+    const double from = musicWait->from;
+    beginList(std::move(l), *first, at, from);
+    musicWait.reset();
+}
+
 void Mixer::Impl::playMusic(std::string_view name, const Quantize* at) {
     const MusicDef* d = findMusic(name);
     if (!d) {
         cull(std::string(name), "missing music");
         return;
     }
+    if (musicWait && musicWait->name == name && musicWait->from < 0.0) return;
+    musicWait.reset();
     if (!d->tracks.empty()) {
         if (lists.empty() || lists.back().until != UINT64_MAX || lists.back().name != name) playList(*d, at, -1.0);
         return;
     }
     const MusicTrack* cur = current();
     if (cur && cur->name == name && cur->playlist.empty()) return;
-    switchMusic(*d, at);
+    if (musicFetched(*d)) switchMusic(*d, at);
+    else musicWait = MusicWait{std::string(name), at ? std::optional(*at) : std::nullopt, -1.0, {}, {}};
 }
 
 void Mixer::Impl::playMusicFrom(std::string_view name, double seconds) {
@@ -276,12 +320,25 @@ void Mixer::Impl::playMusicFrom(std::string_view name, double seconds) {
         cull(std::string(name), "missing music");
         return;
     }
-    stopMusic(0.0f);
+    musicWait.reset();
     if (!d->tracks.empty()) playList(*d, nullptr, std::max(seconds, 0.0));
-    else startTrack(*d, engineFrame() + lookahead(), static_cast<uint64_t>(std::max(seconds, 0.0) * ma_engine_get_sample_rate(&engine)), frames(d->crossfade));
+    else if (musicFetched(*d)) beginMusicFrom(*d, std::max(seconds, 0.0));
+    else musicWait = MusicWait{std::string(name), {}, std::max(seconds, 0.0), {}, {}};
+}
+
+void Mixer::Impl::beginMusicFrom(const MusicDef& d, double seconds) {
+    stopMusic(0.0f);
+    startTrack(d, engineFrame() + lookahead(), static_cast<uint64_t>(seconds * ma_engine_get_sample_rate(&engine)), frames(d.crossfade));
 }
 
 // ---------------------------------------------------------------- Playlists
+bool Mixer::Impl::opensAny(const MusicDef& d) {
+    const auto opens = [&](const ClipRef& c) { return !c.file.empty() && !tooBig(c.file) && openable(c.file); };
+    const bool any = std::any_of(d.stems.begin(), d.stems.end(), opens) || std::any_of(d.stemItems.begin(), d.stemItems.end(), [&](const StemDef& s) { return opens(s.clip); });
+    vfs.kept = {};
+    return any;
+}
+
 const MusicDef* Mixer::Impl::nextTrack(MusicList& l, const MusicDef& d) {
     for (size_t tries = 0; tries < d.tracks.size() * 2; ++tries) {
         uint32_t i = 0;
@@ -295,11 +352,8 @@ const MusicDef* Mixer::Impl::nextTrack(MusicList& l, const MusicDef& d) {
             tell("music " + d.name + ": a playlist can't play a playlist, " + track->name + " is skipped");
             continue;
         }
-        const auto opens = [&](const ClipRef& c) { return !c.file.empty() && !tooBig(c.file) && openable(c.file); };
-        const bool any = std::any_of(track->stems.begin(), track->stems.end(), opens) ||
-                         std::any_of(track->stemItems.begin(), track->stemItems.end(), [&](const StemDef& s) { return opens(s.clip); });
-        vfs.kept = {};
-        if (any) return track;
+        // One whose files aren't read yet counts as good: runList and runMusicWait take the next when it turns out that it isn't
+        if ((readsAhead() && !musicKnown(*track)) || opensAny(*track)) return track;
         cull(track->name, "missing clip");
     }
     return nullptr;
@@ -309,10 +363,16 @@ void Mixer::Impl::playList(const MusicDef& d, const Quantize* at, double seconds
     MusicList l;
     l.name = d.name;
     const MusicDef* first = nextTrack(l, d);
-    if (!first) return;
+    if (!first) return seconds < 0.0 ? void() : stopMusic(0.0f);
+    if (musicFetched(*first)) beginList(std::move(l), *first, at, seconds);
+    else musicWait = MusicWait{d.name, at ? std::optional(*at) : std::nullopt, seconds, std::move(l), first->name};
+}
+
+void Mixer::Impl::beginList(MusicList l, const MusicDef& first, const Quantize* at, double seconds) {
+    if (seconds >= 0.0) stopMusic(0.0f);
     l.start = engineFrame() + lookahead();
-    if (seconds < 0.0) l.start = switchMusic(*first, at, d.name);
-    else if (!startTrack(*first, l.start, static_cast<uint64_t>(seconds * ma_engine_get_sample_rate(&engine)), frames(first->crossfade), d.name)) return;
+    if (seconds < 0.0) l.start = switchMusic(first, at, l.name);
+    else if (!startTrack(first, l.start, static_cast<uint64_t>(seconds * ma_engine_get_sample_rate(&engine)), frames(first.crossfade), l.name)) return;
     if (l.start != UINT64_MAX) lists.push_back(std::move(l));
 }
 
@@ -349,6 +409,7 @@ void Mixer::Impl::runList() {
     if (const MusicDef* own = cur ? findMusic(cur->name) : nullptr; own && lead > 0 && end == UINT64_MAX) end = foreseen(*cur, *own);
     if (end == UINT64_MAX) return;
     uint64_t at = end > lead ? end - lead : 0;
+    if (next && at < frame + frames(kReadMusicAhead)) musicFetched(*next);
     if (at > frame + frames(static_cast<float>(kMusicAhead))) return;
     if (!next) return endList(end, EndReason::Finished);
     if (at < frame + frames(0.01f)) at = soon;
@@ -513,6 +574,7 @@ uint64_t Mixer::Impl::musicFrame(const MusicDef& d, uint64_t at, uint64_t length
 }
 
 void Mixer::Impl::stopMusic(float fadeSeconds) {
+    musicWait.reset();
     const uint64_t frame = engineFrame();
     for (auto& t : tracks) {
         if (t->end != UINT64_MAX) continue;
@@ -542,6 +604,7 @@ void Mixer::Impl::duckMusic(double dt) {
 }
 
 void Mixer::Impl::updateMusic(double dt) {
+    runMusicWait(false);
     const uint64_t frame = engineFrame();
     for (size_t i = 0; i < tracks.size(); ++i) { // what one of them does may add another
         MusicTrack& t = *tracks[i];

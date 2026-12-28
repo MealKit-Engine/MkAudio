@@ -25,6 +25,7 @@
 #include <chrono>
 #include <cmath>
 #include <memory>
+#include <optional>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -49,6 +50,7 @@ constexpr int64_t kForever = INT64_MAX;  // engine frame that never comes
 constexpr size_t kMaxTails = 32;         // sounds that ended and whose effects still ring
 constexpr double kTailSeconds = 10.0;    // the longest of them
 constexpr double kMusicAhead = 0.2;      // seconds before its time a jump of the music is decided, and its files opened
+constexpr float kReadMusicAhead = 4.0f;  // seconds before its end the files of the next track of a playlist are read
 constexpr size_t kMusicSounds = 32;      // stems of one track that are open together, with those that fade out
 constexpr double kLookahead = 0.05;      // seconds ahead music/stinger times are scheduled (the audio thread mixes in chunks)
 
@@ -76,6 +78,7 @@ struct FileStamp {
     int64_t version = 0; // write time, or a hash of the bytes (Desc::readFile)
     bool operator==(const FileStamp&) const = default;
 };
+FileStamp stampOf(const std::vector<uint8_t>& bytes); // of a file that was read
 bool diskStamp(const std::string& path, FileStamp& out); // false: no such file
 // A file streams play from memory. Several of one path: it changed, and old sounds go on with what they opened
 struct StreamedFile {
@@ -279,6 +282,14 @@ struct MusicList { // a playlist that plays
     bool told = false, over = false; // for the listeners
 };
 
+struct MusicWait { // playMusic whose files are being read
+    std::string name; // of the track or playlist
+    std::optional<Quantize> at;
+    double from = -1.0;            // playMusicFrom
+    std::optional<MusicList> list; // of a playlist, and the track it begins with
+    std::string first;
+};
+
 struct MusicTrack {
     std::string name;
     std::string bus;
@@ -340,6 +351,15 @@ struct ClipLoad {
     bool slice(); // the next 4096 frames. true: it is over
     void close(); // the decoder and the file
     float part() const;
+};
+// The whole file of a stream or of music, which a job reads before somebody opens it (Desc::loadInBackground)
+struct FileAhead {
+    std::string path;
+    FileBytes bytes; // null: it can't be read
+    FileStamp stamp;
+    bool sent = false;
+    double wanted = 0.0; // Impl::time of the last who asked
+    std::atomic<int> state{ClipLoad::Waiting};
 };
 struct BankLoad {
     std::string name;
@@ -664,6 +684,8 @@ struct Mixer::Impl {
     float reverbElapsed = 0.0f, reverbSeconds = 0.0f;
     std::vector<std::string> loadedBanks;
     std::vector<BankLoad> loading; // by loadBankAsync
+    std::vector<std::shared_ptr<FileAhead>> ahead;
+    std::optional<MusicWait> musicWait;
     std::vector<std::shared_ptr<ClipLoad>> loads; // of all of them, in the order they begin
     std::vector<std::shared_ptr<ClipLoad>> leaving; // dropped, but another thread is at one still
     bool loadsMoved = false; // a bank may be complete
@@ -739,7 +761,7 @@ struct Mixer::Impl {
     void counted(Clip& c); // it has just been decoded
 
     // ---------------------------------------------------------------- Banks
-    bool bankLoaded(std::string_view name) const { return name.empty() || std::find(loadedBanks.begin(), loadedBanks.end(), name) != loadedBanks.end(); }
+    bool bankLoaded(std::string_view name) const { return name.empty() ? !isLoading(name) : std::find(loadedBanks.begin(), loadedBanks.end(), name) != loadedBanks.end(); }
     bool noClips(std::string_view bank) const; // the bank has events, and none of them a clip: there is nothing to load
     bool inMemory(const EventDef& d) const { return !d.stream && bankLoaded(d.bank); }
     // Frees decoded clips no loaded event uses. Playing sounds hold their own reference to the data
@@ -757,6 +779,14 @@ struct Mixer::Impl {
     void dropLoad(const std::shared_ptr<ClipLoad>& l);
     void forgetLoad(uint32_t clip); // its file changed
     void dropLoads(); // all, and waits for them
+    // Whole files ahead of their use (BankLoads.cpp)
+    bool readsAhead() const { return desc.loadInBackground && desc.runJob && desc.readFile && desc.readFileThreadSafe; }
+    bool fetched(const std::string& file); // opening it now reads nothing. false: a job begins to read it. Without jobs always true
+    bool awaits(const Voice& v); // it begins when its files are there
+    void readAhead(FileAhead& a) const;   // any thread
+    void finishRead(FileAhead& a) const;  // here and now
+    void sendReads();
+    void runReads(); // each update
     void setEvents(std::vector<EventDef> defs);
     void give(Voice* v, std::string_view name, float value); // v null: for all sounds
     void giveState(Voice* v, std::string_view name, std::string_view state);
@@ -991,6 +1021,13 @@ struct Mixer::Impl {
     uint64_t lookahead() const { return static_cast<uint64_t>(kLookahead * ma_engine_get_sample_rate(&engine)); }
     uint64_t frames(float seconds) const { return static_cast<uint64_t>(std::max(seconds, 0.0f) * ma_engine_get_sample_rate(&engine)); }
     const MusicDef* findMusic(std::string_view name) const;
+    void beginMusicFrom(const MusicDef& d, double seconds);
+    void beginList(MusicList l, const MusicDef& first, const Quantize* at, double seconds);
+    bool opensAny(const MusicDef& d); // one of its stems
+    bool musicKnown(const MusicDef& d) const; // jobs have read all of them
+    bool musicFetched(const MusicDef& d); // the files of its stems (fetched)
+    void runMusicWait(bool now); // what waits begins. now: also when its files aren't there
+    void settleMusic() { runMusicWait(true); }
     MusicTrack* current() const; // the last track not stopping
     double beatFrames(const MusicDef& d) const { return 60.0 / std::max(d.bpm, 1.0f) * ma_engine_get_sample_rate(&engine); }
     // Next beat/bar of a track after now (+ lookahead)
