@@ -1,0 +1,94 @@
+# macOS, apart from ci.yml: GitHub is often out of Macs, and a pull request doesn't wait for one. Merge when CI passes; a failure here is
+# fixed right after. A release needs the newest run on main to be green (MealKit-Releases checks it). macos-retry.yml starts again what got no Mac.
+name: macOS
+
+on:
+  push:
+    branches: [main] # a pull request's commits run once, through pull_request
+    paths-ignore: ["**.md", "docs/**"] # the same list in ci.yml and macos.yml
+  pull_request:
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+
+concurrency: # a newer commit stops the run of the one before
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: read # the state of ci.yml's run
+
+jobs:
+  linux:
+    # A commit that fails on Linux doesn't ask for a Mac, which GitHub has too few of
+    name: Wait for Linux Clang
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      run: ${{ steps.wait.outputs.run }}
+    steps:
+      - id: wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          JOB: Linux Clang
+        run: |
+          while true; do
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SHA&per_page=1" --jq '.workflow_runs[0].id // empty' || true)
+            if [ -n "$run" ]; then
+              result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" --jq '.jobs[] | select(.name == env.JOB) | .conclusion // empty' || true)
+              if [ "$result" = success ]; then echo "run=$run" >> "$GITHUB_OUTPUT"; exit 0; fi
+              if [ -n "$result" ]; then echo "::error::$JOB: $result, so no Mac was used. Fix it, or start this run's failed jobs again after it passes"; exit 1; fi
+            fi
+            sleep 15
+          done
+
+  macos:
+    needs: linux
+    name: macOS ARM64 Clang
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: macOS packages
+        run: brew install ninja
+      - name: Configure
+        shell: bash
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build (runtime, tests, MkAudio tool)
+        run: cmake --build build
+      - name: Test (no audio device)
+        run: ctest --test-dir build --output-on-failure
+
+  optional:
+    needs: linux
+    name: Opus and Steam Audio, macOS ARM64 Clang # ci.yml says what it checks
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Sources of Steam Audio and Opus (MealKit)
+        uses: actions/checkout@v7
+        with:
+          repository: MealKit-Engine/MealKit
+          path: mealkit
+          sparse-checkout: |
+            third_party/steamaudio
+            third_party/opus
+      - name: Ninja
+        run: brew install ninja
+      - name: Configure
+        shell: bash
+        run: |
+          here=$(pwd)
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMKAUDIO_BUILD_TOOL=OFF \
+            -DMKAUDIO_STEAMAUDIO_DIR="$here/mealkit/third_party/steamaudio" -DMKAUDIO_OPUS_DIR="$here/mealkit/third_party/opus"
+      - name: Build
+        run: cmake --build build
+      - name: Size with and without Steam Audio
+        shell: bash
+        run: |
+          size() { for f in "build/$1.wasm" "build/$1.exe" "build/$1"; do if [ -f "$f" ]; then wc -c < "$f"; return; fi; done; }
+          without=$(size mkaudio_probe); with=$(size mkaudio_probe_steam)
+          echo "macOS ARM64 Clang: $((without)) bytes without Steam Audio, $((with)) with it, $((with - without)) more" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Test (no audio device)
+        run: ctest --test-dir build --output-on-failure
