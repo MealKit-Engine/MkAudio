@@ -28,6 +28,7 @@
 #include "mkaudio/Golden.h"
 #include "mkaudio/Names.h"
 
+#include <mkcontract/References.h>
 #include <mkkit/SdlApp.h>
 
 #include <SDL3/SDL.h>
@@ -339,6 +340,7 @@ int runGolden(const std::string& project, bool update, const std::string& only, 
 } // namespace
 
 int main(int argc, char** argv) {
+    if (const int code = mkcontract::runReferences(argc, argv); code >= 0) return code; // --uses, --rename-asset, --undo-rename: no window
     std::string project, onlyEvent, renderTo, header, dialogue;
     std::vector<std::string> code;
     bool recordings = false, golden = false, music = false, update = false, loudness = false, check = false, strict = false;

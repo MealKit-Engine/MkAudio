@@ -1373,3 +1373,5 @@ It is still being made. = 아직 녹화 중이에요.
 It is gone when you go on without saving. = 저장하지 않고 계속하면 사라져요.
 Don't save = 저장 안 함
 Only with two speakers, and when the measured ears can be read. Panning plays instead. = 스피커가 둘이고 귀 측정 파일을 읽을 수 있을 때만 돼요. 지금은 좌우 패닝으로 들려요.
+Undo asset rename = 에셋 이름 바꾸기 되돌리기
+Cannot open %s: %s = %s을(를) 열 수 없어요: %s

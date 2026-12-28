@@ -516,6 +516,10 @@ void App::partMenuItems(const EventDef& e, const std::string& key) {
     ImGui::Separator();
     if (item(kIconCopy, tr("Duplicate"))) m_partOp = [this, key](EventDef& event) { m_partPicks = {duplicatePart(event, key)}; };
     if (item(kIconRemove, tr("Remove"))) m_partOp = [this](EventDef& event) { removeParts(event, m_partPicks); };
+    if (const std::string clip = n ? n->clip.name : (*plainClips(const_cast<EventDef&>(e), k.holder))[k.index].name; !clip.empty()) {
+        ImGui::Separator();
+        m_assetRename.menuItems(m_project, clip, iconFont);
+    }
 }
 
 // ---------------------------------------------------------------- Settings of a part
