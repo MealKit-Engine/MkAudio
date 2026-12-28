@@ -33,13 +33,15 @@ public:
 
     using Handle = std::intptr_t;
     static constexpr Handle kNone = -1;
-    void adopt(Handle socket); // used by Listener
+    void adopt(Handle socket, uint32_t address = 0); // used by Listener
+    uint32_t address() const { return m_address; }   // IPv4 of the other side of an accepted connection
     // The longest line taken: a longer one closes the connection
     void setLineLimit(size_t bytes) { m_lineLimit = bytes; }
     static constexpr size_t kMaxLine = 256u * 1024u * 1024u; // a whole scene fits
 
 private:
     Handle m_socket = kNone;
+    uint32_t m_address = 0;
     std::string m_in, m_out;
     size_t m_sent = 0;    // bytes of m_out that are gone
     size_t m_scanned = 0; // bytes of m_in known to hold no line end
@@ -68,12 +70,15 @@ private:
 std::string roomToken();
 
 // The sockets of a session's host: takes connections, hands their lines to the Server and its answers back. A connection that isn't in
-// the session yet may send one short hello within a few seconds; one that was turned away is closed, so a token can't be guessed on it
+// the session yet may send one short hello within a few seconds; one that was turned away is closed. A computer that sent kWrongTokens wrong
+// room tokens gets no new connection for kWrongTokenTime (closed at once, without an answer), so a token can't be found by trying
 class Host {
 public:
     static constexpr size_t kConnections = 64;
     static constexpr size_t kWaiting = 16; // connected, not in the session yet
     static constexpr size_t kHelloLine = 64 * 1024;
+    static constexpr int kWrongTokens = 5;
+    static constexpr std::chrono::seconds kWrongTokenTime{60};
     using Local = std::function<void(const std::string& line)>; // lines for the host's own editor (peer 0); may be empty
 
     bool listen(uint16_t port, std::string& error, bool lan = false) { return m_listener.listen(port, error, lan); }
@@ -92,8 +97,15 @@ private:
         bool in = false;      // in the session
         bool leaving = false; // turned away or left: closes once the answer is out
     };
+    struct Tries {
+        int wrong = 0;
+        Clock::time_point last;
+    };
+    bool shutOut(uint32_t address, Clock::time_point now) const;
+
     Listener m_listener;
     std::map<uint32_t, Remote> m_remote;
+    std::map<uint32_t, Tries> m_tries; // by address: wrong tokens, forgotten kWrongTokenTime after the last one
     uint32_t m_next = 1; // 0 is the host's own editor
 };
 

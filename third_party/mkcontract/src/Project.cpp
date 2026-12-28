@@ -105,17 +105,15 @@ std::string engineEditor(const std::string& engineDirectory) {
     if (engineDirectory.empty()) return {};
     const fs::path build = pathOf(engineDirectory) / "build";
     for (const fs::path& tree : {build / kOs / "Editor", build / "Editor"})
-        for (const char* name : {kEditorExe, kOldEditorExe})
-            if (const fs::path exe = tree / "bin" / (std::string(name) + kExe); isFile(exe)) return utf8Of(exe);
+        if (const fs::path exe = tree / "bin" / (std::string(kEditorExe) + kExe); isFile(exe)) return utf8Of(exe);
     return {};
 }
 
 std::string installedManager() {
     const std::string folder = userPath("manager");
     if (folder.empty()) return {};
-    for (const char* name : {kManagerExe, kOldManagerExe})
-        if (const fs::path exe = pathOf(folder) / (std::string(name) + kExe); isFile(exe)) return utf8Of(exe);
-    return {};
+    const fs::path exe = pathOf(folder) / (std::string(kManagerExe) + kExe);
+    return isFile(exe) ? utf8Of(exe) : std::string();
 }
 
 std::string projectEngine(const ProjectInfo& project) {

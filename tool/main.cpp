@@ -8,6 +8,8 @@
 //   MkAudio --check --project <folder> [--max-memory <MB>] [--strict] [--code <folder>]...   missing clips, undefined buses, settings that do nothing, unused files:
 //     names the code plays that nobody defined, and events nothing plays (--code: where to look, else app, src, sim, view and modules of a project
 //     with a CMakeLists.txt): "CHECK error|warning <event|music|...> <name>: ...", exit code 1 on an error (--strict: also on a warning)
+//   MkAudio --write sounds.events --from <text file> --project <folder> [--base <text file>] [--dry-run]   the whole new text of the events file,
+//     checked first; --undo-write sounds.events --project <folder> [--dry-run] takes the last one back (mkcontract/Write.h)
 //   MkAudio --recordings --project <folder> [--language <code>]   lines without a voice: "RECORDINGS missing|placeholder <language> <file> <event>".
 //     Exit code 1 only when the project can't be read
 //   MkAudio --import-dialogue <file.csv> --project <folder>   a dialogue table into the events and assets/strings: "DIALOGUE new|changed|gone <event>".
@@ -19,6 +21,7 @@
 #include "App.h"
 #include "Dialogue.h"
 #include "Markers.h"
+#include "ProjectCheck.h"
 #include "Shipping.h"
 #include "Space.h"
 #include "mkaudio/Check.h"
@@ -55,29 +58,9 @@ std::string utf8Of(const std::filesystem::path& p) {
 std::string voiceLanguage; // --language: which voices the renders use; empty: English, else the first
 
 bool loadProject(const std::string& project, mkaudio::EventFile& file) {
-    const std::filesystem::path assets = pathOf(project) / "assets";
-    if (!mkaudio::loadEventFile(utf8Of(assets / "sounds.events"), file)) return false;
-    const std::string fallback = mkaudio::tool::fallbackOf(mkaudio::tool::voiceLanguages(assets));
-    mkaudio::resolveClips(file, [&](const std::string& name) { return mkaudio::tool::resolveVoice(assets, name, voiceLanguage, fallback); });
+    if (!mkaudio::loadEventFile(utf8Of(pathOf(project) / "assets" / "sounds.events"), file)) return false;
+    mkaudio::tool::resolveProjectClips(project, voiceLanguage, file);
     return true;
-}
-
-// Audio files under assets/, by the names events use: voices without their language
-std::vector<std::string> audioFiles(const std::string& project) {
-    std::vector<std::string> out;
-    const std::filesystem::path assets = pathOf(project) / "assets";
-    std::error_code ec;
-    for (auto it = std::filesystem::recursive_directory_iterator(assets, ec); !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
-        std::string ext = utf8Of(it->path().extension());
-        std::transform(ext.begin(), ext.end(), ext.begin(), [](char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); });
-        if (ext != ".wav" && ext != ".ogg") continue;
-        std::string name = utf8Of(std::filesystem::relative(it->path(), assets, ec));
-        std::replace(name.begin(), name.end(), '\\', '/');
-        out.push_back(mkaudio::tool::withoutLanguage(name));
-    }
-    std::sort(out.begin(), out.end());
-    out.erase(std::unique(out.begin(), out.end()), out.end());
-    return out;
 }
 
 int runCheck(const std::string& project, float maxMemory, bool strict, const std::string& header, const std::vector<std::string>& code) {
@@ -86,14 +69,6 @@ int runCheck(const std::string& project, float maxMemory, bool strict, const std
         std::printf("CHECK FAIL cannot read %s/assets/sounds.events\n", project.c_str());
         return 1;
     }
-    mkaudio::CheckOptions options;
-    options.audioFiles = audioFiles(project);
-    options.surfaces = mkaudio::tool::sceneSurfaces(pathOf(project) / "assets");
-    mkaudio::tool::voiceOptions(pathOf(project) / "assets", mkaudio::tool::textsIn(pathOf(project) / "assets"), options);
-    std::vector<std::filesystem::path> folders;
-    for (const std::string& f : code) folders.push_back(pathOf(f));
-    mkaudio::tool::codeOptions(pathOf(project), folders.empty() ? mkaudio::tool::codeFolders(pathOf(project)) : folders, file, options);
-    options.maxClipBytes = static_cast<uint64_t>(std::max(maxMemory, 0.0f) * 1048576.0f);
     int errors = 0, warnings = 0;
     std::vector<mkaudio::ParseMessage> messages; // lines the reader skipped
     mkaudio::EventFile again;
@@ -102,7 +77,7 @@ int runCheck(const std::string& project, float maxMemory, bool strict, const std
         ++(m.error ? errors : warnings);
         std::printf("CHECK %s line %u: %s\n", m.error ? "error" : "warning", m.line, m.text.c_str());
     }
-    for (const mkaudio::Problem& p : mkaudio::checkEvents(file, options)) {
+    for (const mkaudio::Problem& p : mkaudio::tool::projectProblems(project, file, static_cast<uint64_t>(std::max(maxMemory, 0.0f) * 1048576.0f), code)) {
         ++(p.error ? errors : warnings);
         const std::string where = p.name.empty() ? std::string("project") : p.kind + " " + p.name;
         std::printf("CHECK %s %s: ", p.error ? "error" : "warning", where.c_str());
@@ -368,9 +343,10 @@ int main(int argc, char** argv) {
     std::vector<std::string> code;
     bool recordings = false, golden = false, music = false, update = false, loudness = false, check = false, strict = false;
     float maxPeak = 1000.0f, maxMemory = 0.0f;
+    mkcontract::WriteJob write;
     mkkit::CommonArgs common; // --frames, --capture, --lang, --select (mkkit/AppFrame.h)
     for (int i = 1; i < argc; ++i) {
-        if (common.take(i, argc, argv)) continue;
+        if (common.take(i, argc, argv) || write.take(i, argc, argv)) continue;
         if (std::strcmp(argv[i], "--project") == 0 && i + 1 < argc) project = argv[++i];
         else if (std::strcmp(argv[i], "--golden") == 0) golden = true;
         else if (std::strcmp(argv[i], "--music") == 0) music = true;
@@ -393,6 +369,10 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (write.asked()) {
+        write.project = project;
+        return mkcontract::runWrite(write, {{".events"}, [&](const std::string& text) { return mkaudio::tool::writeFindings(project, write.file, text); }});
+    }
     if (!voiceLanguage.empty() && !mkaudio::tool::languageName(voiceLanguage)) {
         std::printf("--language needs a code like en, ko or pt-BR\n");
         return 1;
