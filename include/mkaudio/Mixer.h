@@ -109,7 +109,7 @@ struct EventDef {
     std::string speaker; // who says it (empty = anyone). Also a condition: say(..., {{"speaker", "guard"}})
     std::vector<ConditionDef> conditions; // all of them
     std::vector<Cue> cues; // subtitles after `subtitle`
-    bool mouth = false;    // measured for Mixer::mouth
+    bool mouth = false;    // measured for Mixer::mouth and mouthShape
     // How a game packs its clips: "none", "vorbis 1".."vorbis 10", "opus 16".."opus 256" (kbit/s), empty = as the project says. The mixer doesn't read it
     std::string compress;
     // For the tool's list. The mixer doesn't read them, and a preset doesn't hand them on
@@ -418,6 +418,12 @@ struct BankInfo {
     uint32_t events = 0;
     uint64_t bytes = 0; // decoded clips its events use now (a clip two banks use counts in both)
 };
+// What a mouth does now. The five vowels are how strongly to use the lip shape of each, 0..1: together they are `open`, so they go straight into the
+// weights of a face's shape keys
+struct MouthShape {
+    float open = 0.0f;
+    float a = 0.0f, i = 0.0f, u = 0.0f, e = 0.0f, o = 0.0f; // as in father, see, too, bed, go
+};
 // Dialogue lines (say): the one playing first, then the waiting ones in the order they will play
 struct LineInfo {
     std::string event;
@@ -573,6 +579,9 @@ public:
     // How far open the mouth is, 0..1, from how loud the clip is by itself: distance and mix don't matter. Only of events with `mouth`, else 0
     float mouth(Handle handle) const;
     float mouthOf(std::string_view speaker) const; // of what this speaker says now
+    // The same with the vowel it hears in the clip, of any language: which shape the lips make
+    MouthShape mouthShape(Handle handle) const;
+    MouthShape mouthShapeOf(std::string_view speaker) const;
 
     // Banks: clips of events with a bank are decoded by loadBank (a loading screen: it returns when they are ready) and freed by unloadBank
     // when no loaded event uses them. Sounds that play go on. An event of a bank that isn't loaded still plays, read from disk with a warning

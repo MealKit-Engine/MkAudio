@@ -4,7 +4,9 @@
 // per update, and a modulated volume would be heard as steps
 #include "MiniaudioConfig.h"
 #include "SynthSource.h"
+#include "Vowels.h"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -54,6 +56,7 @@ struct Slice {
     std::atomic<bool> again{false}; // its loop came round
     bool measures = false;          // set before it opens: `level` is kept
     std::atomic<float> level{0.0f}; // how loud the last 10 ms were, 0..1, for a mouth
+    std::array<std::atomic<float>, kVowels> vowels{}; // what it says: a, i, u, e, o, adding up to 1 (all 0: nothing yet)
     // audio thread only
     bool joined = false;  // it gave that frame
     bool started = false; // the first gain isn't a change
@@ -61,6 +64,7 @@ struct Slice {
     uint32_t left = 0; // frames of the ramp
     double energy = 0.0; // of `level`: what came of its 10 ms
     uint32_t measured = 0;
+    std::unique_ptr<Vowels> hears; // while it measures
     float top = kMouthTop; // dB: what counts as wide open. It falls slowly, so that quiet recordings move the mouth too
 };
 

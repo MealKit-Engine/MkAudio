@@ -100,7 +100,7 @@
 //   subtitle line.guard.hurt
 //   dialogue greet
 //   speaker guard
-//   mouth true                    how loud it is moves lips (Mixer::mouth)
+//   mouth true                    how loud it is and its vowels move lips (Mixer::mouth, mouthShape)
 // Sounds without a file (mkaudio/Synth.h): "synth ID wind|engine|ui" stands where a clip would, and curves turn its values:
 //   synth motor engine
 //   motor.cylinders 6

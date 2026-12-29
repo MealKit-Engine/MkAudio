@@ -543,6 +543,7 @@ struct Voice {
     bool begun = false; // its Started is told, or came before anybody listened. Right while somebody does
     MarkClock marks;
     float mouth = 0.0f; // eased
+    std::array<float, kVowels> vowels{}; // and what it says
     std::string cueKey;    // the subtitle it shows now, with EventDef::cues
     double cueUntil = 0.0; // Impl::time it ends at, if no other sound shows it longer
     std::string spoken;    // the language of its cues

@@ -571,6 +571,7 @@ Handle Mixer::Impl::request(std::string_view name, bool spatial, Vec3 position, 
         v.onlySends = sendsOnly(*e);
         v.begun = false;
         v.mouth = 0.0f;
+        v.vowels = {};
         v.asked = false;
         v.cueKey = e->def.cues.empty() ? std::string() : e->def.subtitle;
         v.cueUntil = time + static_cast<double>(e->def.subtitleSeconds);

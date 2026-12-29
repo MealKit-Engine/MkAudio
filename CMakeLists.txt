@@ -8,7 +8,7 @@
 #   MKAUDIO_OPUS_DIR        source folder of libopus 1.5.2 with a config.h: Ogg Opus clips, target mkaudio_opus (mkaudio/Opus.h)
 #   MKAUDIO_OPUS_TARGET     a target that is built from it already (MealKit has one)
 cmake_minimum_required(VERSION 3.25)
-project(mkaudio VERSION 0.23.0 LANGUAGES C CXX)
+project(mkaudio VERSION 0.24.0 LANGUAGES C CXX)
 
 if(NOT MKAUDIO_MINIAUDIO_DIR)
     set(MKAUDIO_MINIAUDIO_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/miniaudio)
@@ -81,6 +81,8 @@ add_library(mkaudio STATIC
     src/Program.cpp
     src/Slice.h
     src/Slice.cpp
+    src/Vowels.cpp
+    src/Vowels.h
     src/Lowpass.h
     src/Lowpass.cpp
     src/Check.cpp
@@ -111,7 +113,7 @@ target_compile_features(mkaudio PUBLIC cxx_std_20)
 target_compile_definitions(mkaudio PUBLIC MKAUDIO_VERSION="${PROJECT_VERSION}")
 if(MSVC)
     target_compile_options(mkaudio PRIVATE /permissive- /utf-8 /Zc:__cplusplus)
-    set_source_files_properties(src/Mixer.cpp src/SharedFile.cpp src/MixerVoices.cpp src/MixerParts.cpp src/Timeline.cpp src/MixerBuses.cpp src/MixerMusic.cpp src/MixerTools.cpp src/Clips.cpp src/Program.cpp src/Slice.cpp src/Lowpass.cpp src/Events.cpp src/EventItems.cpp src/EffectDefs.cpp src/Effects.cpp src/Tap.cpp src/Hdr.cpp src/MixerSends.cpp src/MixerSnapshots.cpp src/MixerNotices.cpp src/Names.cpp src/MixerSections.cpp src/MusicGraph.cpp src/MusicItems.cpp src/CheckMusic.cpp src/MixerSpace.cpp src/Surround.cpp src/Vorbis.cpp src/MixerDialogue.cpp src/CheckDialogue.cpp src/Csv.cpp src/Rooms.cpp src/BankLoads.cpp src/Session.cpp src/PlayedNames.cpp src/SynthDefs.cpp src/Synth.cpp PROPERTIES COMPILE_OPTIONS "/W4")
+    set_source_files_properties(src/Mixer.cpp src/SharedFile.cpp src/MixerVoices.cpp src/MixerParts.cpp src/Timeline.cpp src/MixerBuses.cpp src/MixerMusic.cpp src/MixerTools.cpp src/Clips.cpp src/Program.cpp src/Slice.cpp src/Vowels.cpp src/Lowpass.cpp src/Events.cpp src/EventItems.cpp src/EffectDefs.cpp src/Effects.cpp src/Tap.cpp src/Hdr.cpp src/MixerSends.cpp src/MixerSnapshots.cpp src/MixerNotices.cpp src/Names.cpp src/MixerSections.cpp src/MusicGraph.cpp src/MusicItems.cpp src/CheckMusic.cpp src/MixerSpace.cpp src/Surround.cpp src/Vorbis.cpp src/MixerDialogue.cpp src/CheckDialogue.cpp src/Csv.cpp src/Rooms.cpp src/BankLoads.cpp src/Session.cpp src/PlayedNames.cpp src/SynthDefs.cpp src/Synth.cpp PROPERTIES COMPILE_OPTIONS "/W4")
     set_source_files_properties(src/MiniaudioImpl.cpp PROPERTIES COMPILE_OPTIONS "/W0") # external library implementation
 else()
     target_compile_options(mkaudio PRIVATE -Wall -Wextra)
