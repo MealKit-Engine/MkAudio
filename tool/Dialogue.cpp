@@ -378,7 +378,7 @@ void App::drawLine(EventDef& e) {
 
     setting(e, tr("Line waits up to"), tr("With say(\"name\") lines play one after another, the higher priority first. One that waits longer than this is dropped."), &EventDef::lineWait);
     ImGui::DragFloat("##lineWait", &e.lineWait, 0.05f, 0.0f, 120.0f, "%.1f s", ImGuiSliderFlags_AlwaysClamp);
-    setting(e, tr("Mouth value"), tr("Measures how loud the voice is now, 0 to 1, for a mouth to open (mouth, mouthOf). It is loudness, not the shape of a sound."), &EventDef::mouth);
+    setting(e, tr("Mouth value"), tr("Measures how loud the voice is now and which vowel it says, for a mouth: how far it opens (mouth, mouthOf) and the shape of the lips (mouthShape, mouthShapeOf). Works with any language."), &EventDef::mouth);
     checkbox("##mouth", &e.mouth);
     ImGui::PopID();
 }
@@ -549,6 +549,12 @@ void App::drawDialogue() {
         ImGui::SameLine();
         ImGui::ProgressBar(m_mixer.mouthOf(l.speaker), ImVec2(80.0f * form::dpi(), ImGui::GetTextLineHeight()), "");
         ImGui::SetItemTooltip("%s", tr("Mouth value"));
+        const MouthShape shape = m_mixer.mouthShapeOf(l.speaker);
+        const float vowels[] = {shape.a, shape.i, shape.u, shape.e, shape.o};
+        const float* const most = std::max_element(std::begin(vowels), std::end(vowels));
+        if (*most <= 0.1f) continue;
+        ImGui::SameLine();
+        ImGui::TextUnformatted(&"aiueo"[most - vowels], &"aiueo"[most - vowels] + 1);
     }
     for (const Subtitle& s : m_mixer.subtitles()) {
         const std::string* text = textIn(m_allTexts, m_voiceLanguage, s.key);

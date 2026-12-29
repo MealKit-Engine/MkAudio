@@ -9,6 +9,7 @@ namespace mkaudio {
 namespace {
 
 constexpr float kMouthRise = 0.02f, kMouthFall = 0.08f; // seconds from shut to open, and back
+constexpr float kMouthTurn = 0.05f; // seconds from one vowel to the next
 
 const GivenParam* givenParam(const std::vector<GivenParam>& params, std::string_view name) {
     for (const GivenParam& p : params)
@@ -318,11 +319,23 @@ void Mixer::Impl::moveMouth(Voice& v, float dt) {
         return;
     }
     float level = 0.0f;
+    const Slice* loudest = nullptr;
+    const auto hear = [&](const Slice& s) {
+        const float l = s.level.load(std::memory_order_relaxed);
+        if (l > level) level = l, loudest = &s;
+    };
     if (v.live)
-        for (size_t i = 0; i < v.live->mixed; ++i) level = std::max(level, v.live->parts[i]->slice.level.load(std::memory_order_relaxed));
+        for (size_t i = 0; i < v.live->mixed; ++i) hear(v.live->parts[i]->slice);
     else
         for (uint32_t i = 0; i < v.layerCount; ++i)
-            if (v.layers[i].measured) level = std::max(level, v.layers[i].measured->level.load(std::memory_order_relaxed));
+            if (v.layers[i].measured) hear(*v.layers[i].measured);
+    if (loudest) { // it keeps its shape while it shuts
+        std::array<float, kVowels> now;
+        float sum = 0.0f;
+        for (size_t i = 0; i < kVowels; ++i) sum += now[i] = loudest->vowels[i].load(std::memory_order_relaxed);
+        const float turn = v.mouth > 0.0f ? std::min(dt / kMouthTurn, 1.0f) : 1.0f;
+        for (size_t i = 0; sum > 0.0f && i < kVowels; ++i) v.vowels[i] += (now[i] / sum - v.vowels[i]) * turn;
+    }
     v.mouth += std::clamp(level - v.mouth, -dt / kMouthFall, dt / kMouthRise);
 }
 
@@ -369,6 +382,30 @@ float Mixer::mouthOf(std::string_view speaker) const {
         if (m->speakerOf(m->events[v.event].def, v.params) == speaker) open = std::max(open, v.mouth);
     }
     return open;
+}
+
+namespace {
+MouthShape shapeOf(const Voice& v) {
+    MouthShape s;
+    s.open = v.mouth;
+    s.a = v.vowels[0] * v.mouth, s.i = v.vowels[1] * v.mouth, s.u = v.vowels[2] * v.mouth, s.e = v.vowels[3] * v.mouth, s.o = v.vowels[4] * v.mouth;
+    return s;
+}
+} // namespace
+
+MouthShape Mixer::mouthShape(Handle h) const {
+    const Voice* const v = m->voiceOf(h);
+    return v && !v->pending && m->events[v->event].def.mouth ? shapeOf(*v) : MouthShape{};
+}
+
+MouthShape Mixer::mouthShapeOf(std::string_view speaker) const {
+    MouthShape shape;
+    for (uint32_t i = 0; m->ready && m->speaks && !speaker.empty() && i < kVoiceSlots; ++i) {
+        const Voice& v = m->voices[i];
+        if (!v.used || v.pending || !m->events[v.event].def.mouth || v.mouth <= shape.open) continue;
+        if (m->speakerOf(m->events[v.event].def, v.params) == speaker) shape = shapeOf(v);
+    }
+    return shape;
 }
 
 } // namespace mkaudio

@@ -28,6 +28,11 @@ void takeLevel(Slice& s, const float* samples, uint64_t frames) {
     while (frames > 0) {
         const auto now = static_cast<uint32_t>(std::min<uint64_t>(frames, s.rampFrames - s.measured));
         for (uint32_t i = 0; i < now * s.channels; ++i) s.energy += static_cast<double>(samples[i]) * static_cast<double>(samples[i]);
+        for (uint32_t i = 0; i < now; ++i) {
+            float mono = 0.0f;
+            for (uint32_t c = 0; c < s.channels; ++c) mono += samples[size_t{i} * s.channels + c];
+            s.hears->add(mono / static_cast<float>(s.channels));
+        }
         samples += size_t{now} * s.channels;
         frames -= now;
         s.measured += now;
@@ -36,6 +41,8 @@ void takeLevel(Slice& s, const float* samples, uint64_t frames) {
         const float db = mean > 1e-10 ? static_cast<float>(10.0 * std::log10(mean)) : -100.0f;
         s.top = std::clamp(std::max(db, s.top - kFall), kLowestTop, kMouthTop);
         s.level.store(std::clamp((db - s.top) / kRange + 1.0f, 0.0f, 1.0f), std::memory_order_relaxed);
+        if (std::array<float, kVowels> shares; s.hears->shares(shares))
+            for (size_t v = 0; v < kVowels; ++v) s.vowels[v].store(shares[v], std::memory_order_relaxed);
         s.energy = 0.0;
         s.measured = 0;
     }
@@ -158,6 +165,8 @@ ma_result finish(Slice& s, ma_engine& engine, bool loop, bool again, uint64_t st
     s.started = s.joined = false;
     s.left = 0;
     s.level.store(0.0f, std::memory_order_relaxed);
+    for (std::atomic<float>& v : s.vowels) v.store(0.0f, std::memory_order_relaxed);
+    s.hears = s.measures ? std::make_unique<Vowels>(ma_engine_get_sample_rate(&engine)) : nullptr;
     s.energy = 0.0;
     s.measured = 0;
     s.top = kMouthTop;

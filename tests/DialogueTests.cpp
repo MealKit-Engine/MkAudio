@@ -358,6 +358,75 @@ void testMouth() {
         }
 }
 
+// The five vowels of a man's, a woman's and a child's throat: a buzz, softer the higher, through five resonances
+bool writeVowels(const std::string& file, float size, double hz) {
+    constexpr double kThroat[5][5] = {{780, 1300, 2600, 3500, 4500}, {290, 2250, 2900, 3500, 4500}, {330, 800, 2500, 3500, 4500}, {460, 1900, 2600, 3500, 4500}, {500, 850, 2550, 3500, 4500}};
+    Rendered sound;
+    sound.sampleRate = 44100;
+    sound.channels = 1;
+    double phase = 0.0, buzz = 0.0;
+    for (const auto& throat : kThroat) {
+        double y1[5] = {}, y2[5] = {};
+        for (int i = 0; i < 17640; ++i) {
+            phase += hz / 44100.0;
+            double x = 0.0;
+            if (phase >= 1.0) phase -= 1.0, x = 1.0;
+            x = buzz += (x - buzz) * 0.03;
+            for (int f = 0; f < 5; ++f) {
+                const double r = std::exp(-3.14159265 * 80.0 / 44100.0), c = 2.0 * r * std::cos(6.2831853 * throat[f] * static_cast<double>(size) / 44100.0);
+                const double y = x * (1.0 - c + r * r) + c * y1[f] - r * r * y2[f];
+                y2[f] = y1[f], y1[f] = y, x = y;
+            }
+            sound.samples.push_back(static_cast<float>(x * 8.0));
+        }
+    }
+    float peak = 0.0f;
+    for (const float x : sound.samples) peak = std::max(peak, std::abs(x));
+    for (float& x : sound.samples) x *= 0.6f / peak;
+    for (int i = 0, n = 1; i < 8820; ++i) { // and a hiss
+        n = static_cast<int>((static_cast<uint32_t>(n) * 1103515245u + 12345u) & 0x7fffffffu);
+        const auto white = static_cast<float>(n >> 16) / 16384.0f - 1.0f;
+        sound.samples.push_back(i % 2 == 0 ? white * 0.2f : -sound.samples.back());
+    }
+    const std::string bytes = mkaudio::writeWav(sound);
+    std::ofstream(file, std::ios::binary) << bytes;
+    return std::ifstream(file, std::ios::binary).good();
+}
+
+void testMouthShape() {
+    const std::string file = "mkaudio_d_vowels.wav";
+    for (const auto& [size, hz] : {std::pair{1.0f, 110.0}, std::pair{1.15f, 210.0}, std::pair{1.2f, 260.0}})
+        for (const bool parts : {false, true}) {
+            CHECK(writeVowels(file, size, hz));
+            EventDef e = event("talk", file);
+            e.mouth = true;
+            e.speaker = "guard";
+            ParamDef p;
+            p.name = "p";
+            if (parts) e.params = {p};
+            Stage s;
+            s.mixer.setEvents({e});
+            const Handle h = s.mixer.play2D("talk");
+            CHECK(s.mixer.mouthShape(h).open == 0.0f);
+            double at = 0.0;
+            for (int v = 0; v < 6; ++v) {
+                const double to = v < 5 ? 0.4 * v + 0.3 : 2.1;
+                renderLeft(s.mixer, to - at);
+                at = to;
+                const MouthShape m = s.mixer.mouthShape(h), of = s.mixer.mouthShapeOf("guard");
+                const float all[5] = {m.a, m.i, m.u, m.e, m.o};
+                const auto most = std::max_element(all, all + 5) - all;
+                const bool blurred = v == 2 && hz > 250.0; // a child's u has no tone between those of o: either will do
+                CHECK(most == (v == 5 ? 1 : v) || (blurred && most == 4));
+                CHECK(std::abs(m.a + m.i + m.u + m.e + m.o - m.open) < 0.001f && m.open == s.mixer.mouth(h) && of.open == m.open && of.a == m.a);
+                if (v < 5 && !blurred) CHECK(m.open > 0.6f && all[v] > 0.45f * m.open);
+            }
+            renderLeft(s.mixer, 0.5);
+            CHECK(s.mixer.mouthShapeOf("guard").open == 0.0f && s.mixer.mouthShapeOf("smith").a == 0.0f);
+        }
+    std::remove(file.c_str());
+}
+
 // ---------------------------------------------------------------- Checks
 void testChecks() {
     const std::string text = "@format audio-events 3\n\n"
@@ -473,6 +542,7 @@ void dialogueTests() {
     testCues();
     testLanguage();
     testMouth();
+    testMouthShape();
     testChecks();
     testDialogueGolden();
     for (const std::string& f : {kLong, kEn, kKo, kTalk}) std::remove(f.c_str());
