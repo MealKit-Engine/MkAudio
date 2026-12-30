@@ -33,7 +33,7 @@ ImVec4 busColor(const std::string& name) {
     for (const char c : name) h = (h ^ static_cast<unsigned char>(c)) * 16777619u;
     const float hue = name == "music" ? 0.76f : name == "sfx" ? 0.07f : name == "ui" ? 0.52f : name == "voice" ? 0.36f : static_cast<float>((h >> 8) % 24u) / 24.0f;
     ImVec4 color(0, 0, 0, 1);
-    ImGui::ColorConvertHSVtoRGB(hue, 0.42f, 0.92f, color.x, color.y, color.z);
+    ImGui::ColorConvertHSVtoRGB(hue, mkkit::colors().light ? 0.85f : 0.42f, mkkit::colors().light ? 0.52f : 0.92f, color.x, color.y, color.z);
     return color;
 }
 

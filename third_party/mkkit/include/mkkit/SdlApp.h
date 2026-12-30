@@ -35,11 +35,11 @@ struct SdlAppHooks {
     std::function<void(SDL_Window*)> beforeShow;      // window placement
     std::function<void(SDL_Window*)> shown;
     std::function<void(const SdlAppHost&)> start;     // fonts and backends are ready
-    std::function<void(const SDL_Event&)> event;      // every event, after Dear ImGui saw it
+    std::function<void(const SDL_Event&)> event;      // every event, after Dear ImGui saw it; assets dragged here from another tool come as SDL_EVENT_DROP_FILE
     std::function<void()> requestQuit;                // close button or quit event; default: leave
     std::function<bool()> done;                       // asked after each frame was built; true: leave
     std::function<void(double)> frame;                // builds the screen; the argument is seconds since the last one
-    std::function<float()> uiScale;                   // the user's scale (clampUiScale), asked before each frame; default 1
+    std::function<float()> uiScale;                   // a scale of the app's own instead of the user's (Appearance.h); usually left empty
     std::function<std::string()> title;               // the window title when it changes
     std::function<void()> stop;                       // before the backends shut down
 };

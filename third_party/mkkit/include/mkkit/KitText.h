@@ -6,4 +6,8 @@ namespace mkkit {
 
 const char* kitText(const char* english); // the English itself when there is no line for it
 
+// A picture test runs the program (cmake/Golden.cmake): the clock then goes a sixtieth of a second a frame and background reads are waited
+// for, so that every run draws the same
+bool goldenRun();
+
 } // namespace mkkit

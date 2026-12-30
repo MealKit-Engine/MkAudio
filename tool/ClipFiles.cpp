@@ -8,6 +8,7 @@
 
 #include <mkkit/Controls.h>
 #include <mkkit/Form.h>
+#include <mkkit/KitText.h>
 #include <mkkit/Style.h>
 
 #include <SDL3/SDL_events.h>
@@ -63,6 +64,7 @@ const FineWave* App::fineWave(const std::string& path) {
 }
 
 void App::updateFines() {
+    if (m_fineJob.valid() && mkkit::goldenRun()) m_fineJob.wait();
     if (!m_fineJob.valid() || m_fineJob.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
     FineWave w = m_fineJob.get();
     std::erase_if(m_fines, [&](const Fine& f) { return f.wave.file == w.file; });
@@ -226,7 +228,7 @@ void App::onEvent(const SDL_Event& event) {
     }
 }
 
-App::DropPlace App::dropPlace() const {
+App::DropPlace App::dropPlace(bool exactly) const {
     const auto over = [](const char* name) {
         const ImGuiWindow* w = ImGui::FindWindowByName(name);
         return w && w->WasActive && !w->Hidden && (!w->DockIsActive || w->DockTabIsVisible) && w->Rect().Contains(ImGui::GetIO().MousePos);
@@ -234,7 +236,7 @@ App::DropPlace App::dropPlace() const {
     if (over("###Recordings")) return DropPlace::Voices;
     if (over("###Music")) return DropPlace::Music;
     if (over("###Event") && eventSelected() && !presetShown() && m_also.empty() && !showsA()) return DropPlace::Event;
-    return DropPlace::List;
+    return !exactly || over("###Events") ? DropPlace::List : DropPlace::None;
 }
 
 void App::updateDrops() {

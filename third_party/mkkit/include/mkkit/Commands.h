@@ -23,6 +23,7 @@ inline constexpr ImGuiKeyChord kFind = ImGuiMod_Ctrl | ImGuiKey_F;
 inline constexpr ImGuiKeyChord kPalette = ImGuiMod_Ctrl | ImGuiKey_P;
 inline constexpr ImGuiKeyChord kSettings = ImGuiMod_Ctrl | ImGuiKey_Comma;
 inline constexpr ImGuiKeyChord kShortcuts = ImGuiKey_F1;
+inline constexpr ImGuiKeyChord kManual = ImGuiMod_Shift | ImGuiKey_F1;
 inline constexpr ImGuiKeyChord kRefresh = ImGuiKey_F5; // occasional screens; work screens play with F5
 inline constexpr ImGuiKeyChord kDuplicate = ImGuiMod_Ctrl | ImGuiKey_D;
 inline constexpr ImGuiKeyChord kDelete = ImGuiKey_Delete;

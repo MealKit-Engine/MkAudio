@@ -1,8 +1,10 @@
 #include "mkkit/SdlApp.h"
 
+#include "mkkit/AssetDrag.h"
 #include "mkkit/Caption.h"
 #include "mkkit/Crash.h"
-#include "mkkit/Tokens.h"
+#include "mkkit/KitText.h"
+#include "mkkit/Style.h"
 
 #include <imgui.h>
 #include <imgui_impl_sdl3.h>
@@ -12,15 +14,12 @@ namespace mkkit {
 
 int runSdlApp(const SdlAppDesc& desc, const CommonArgs& args, const SdlAppHooks& hooks) {
     const std::string crashReport = desc.layoutName ? installCrashReports(desc.title, desc.version, args.userDir(desc.layoutName)) : std::string();
-#if defined(__linux__)
-    // Prefer X11/XWayland on Linux, matching MkRender's Vulkan surface and giving window
-    // managers a consistent native decoration path on Wayland desktops, while keeping Wayland fallback.
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11,wayland");
-#endif
+    preferVideoDriver(args);
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         SDL_Log("SDL_Init failed: %s", SDL_GetError());
         return 1;
     }
+    startLook(args);
     const float scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
     const int width = args.width > 0 ? args.width : desc.width, height = args.height > 0 ? args.height : desc.height;
     SDL_Window* window = SDL_CreateWindow(desc.title, static_cast<int>(width * scale), static_cast<int>(height * scale),
@@ -50,10 +49,8 @@ int runSdlApp(const SdlAppDesc& desc, const CommonArgs& args, const SdlAppHooks&
     if (hooks.start) hooks.start({window, renderer, fonts.icons, crashReport});
 
     ImGuiIO& io = ImGui::GetIO();
-    constexpr unsigned gutter = tokens::kGray[1];
     Uint64 last = SDL_GetPerformanceCounter();
     std::string shownTitle;
-    float shownScale = scale; // createContext applied it
     long frame = 0;
     bool running = true;
     const auto quit = [&] {
@@ -64,28 +61,41 @@ int runSdlApp(const SdlAppDesc& desc, const CommonArgs& args, const SdlAppHooks&
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
             ImGui_ImplSDL3_ProcessEvent(&event);
+            if (event.type == SDL_EVENT_WINDOW_MOUSE_ENTER) expectAssetDrop();
             if (hooks.event) hooks.event(event);
             if (event.type == SDL_EVENT_QUIT) quit();
             if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && event.window.windowID == SDL_GetWindowID(window)) quit();
         }
         if (!running) break;
+        if (const std::vector<std::string> files = takeAssetDrop(); !files.empty() && hooks.event) { // as if the file manager had dropped them
+            SDL_Event drop{};
+            drop.drop.windowID = SDL_GetWindowID(window);
+            SDL_GetMouseState(&drop.drop.x, &drop.drop.y);
+            const auto send = [&](Uint32 type, const char* data) {
+                drop.type = type;
+                drop.drop.data = data;
+                hooks.event(drop);
+            };
+            send(SDL_EVENT_DROP_BEGIN, nullptr);
+            for (const std::string& file : files) send(SDL_EVENT_DROP_FILE, file.c_str());
+            send(SDL_EVENT_DROP_COMPLETE, nullptr);
+        }
         if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) {
             SDL_Delay(10);
             continue;
         }
         const Uint64 now = SDL_GetPerformanceCounter();
-        const double dt = static_cast<double>(now - last) / static_cast<double>(SDL_GetPerformanceFrequency());
+        const double dt = goldenRun() ? 1.0 / 60.0 : static_cast<double>(now - last) / static_cast<double>(SDL_GetPerformanceFrequency());
         last = now;
 
-        const float wanted = scale * (args.uiScale > 0.0f ? args.uiScale : hooks.uiScale ? clampUiScale(hooks.uiScale()) : 1.0f);
-        if (wanted != shownScale) {
-            applyStyle(wanted, desc.screen);
-            shownScale = wanted;
-        }
+        updateLook(window, args, desc.screen, hooks.uiScale ? hooks.uiScale() : 0.0f);
+        if (goldenRun()) ImGui::GetStyle().AntiAliasedLinesUseTex = false; // the software renderer loses thin textured quads
         ImGui_ImplSDLRenderer3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
+        if (goldenRun()) io.DeltaTime = static_cast<float>(dt);
         args.sendInputs(frame);
         ImGui::NewFrame();
+        updateAssetDrag();
         hooks.frame(dt);
         ImGui::Render();
         if (hooks.done && hooks.done()) running = false;
@@ -98,6 +108,7 @@ int runSdlApp(const SdlAppDesc& desc, const CommonArgs& args, const SdlAppHooks&
             }
         }
         SDL_SetRenderScale(renderer, io.DisplayFramebufferScale.x, io.DisplayFramebufferScale.y);
+        const unsigned gutter = colors().gray[1];
         SDL_SetRenderDrawColor(renderer, (gutter >> 16) & 0xFF, (gutter >> 8) & 0xFF, gutter & 0xFF, 255);
         SDL_RenderClear(renderer);
         ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer);

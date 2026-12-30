@@ -598,28 +598,17 @@ void App::drawDialogue() {
 
 // ---------------------------------------------------------------- The table
 
-template <App::FileAsk What>
-static void SDLCALL tookAnswer(void* user, const char* const* files, int) {
-    if (files && files[0]) static_cast<App*>(user)->answerFile(What, files[0]);
-}
-// From another thread
-void App::answerFile(FileAsk what, const std::string& path) {
-    std::lock_guard<std::mutex> lock(m_pendingMutex);
-    m_pendingFiles.emplace_back(what, path);
-}
 void App::askFile(FileAsk what) {
     if (m_project.empty()) return;
-    static const SDL_DialogFileFilter filters[] = {{"CSV", "csv;tsv;txt"}};
-    static const SDL_DialogFileFilter sounds[] = {{"WAV", "wav"}};
-    static const SDL_DialogFileFilter sessions[] = {{"MKAS", "mkas"}};
-    SDL_Window* parent = static_cast<SDL_Window*>(window);
+    const std::vector<mkkit::FileFilter> tables = {{"CSV", "csv;tsv;txt"}}, sounds = {{"WAV", "wav"}}, sessions = {{"MKAS", "mkas"}};
+    askForFile([this, what](const std::string& path) { tookFile(what, path); });
     switch (what) {
-    case FileAsk::ImportTable: SDL_ShowOpenFileDialog(tookAnswer<FileAsk::ImportTable>, this, parent, filters, 1, nullptr, false); break;
-    case FileAsk::ExportTable: SDL_ShowSaveFileDialog(tookAnswer<FileAsk::ExportTable>, this, parent, filters, 1, "dialogue.csv"); break;
-    case FileAsk::ExportMissing: SDL_ShowSaveFileDialog(tookAnswer<FileAsk::ExportMissing>, this, parent, filters, 1, "missing.csv"); break;
-    case FileAsk::OpenSession: SDL_ShowOpenFileDialog(tookAnswer<FileAsk::OpenSession>, this, parent, sessions, 1, nullptr, false); break;
-    case FileAsk::SaveSession: SDL_ShowSaveFileDialog(tookAnswer<FileAsk::SaveSession>, this, parent, sessions, 1, "session.mkas"); break;
-    case FileAsk::RenderSynth: SDL_ShowSaveFileDialog(tookAnswer<FileAsk::RenderSynth>, this, parent, sounds, 1, m_synthOut.file.c_str()); break;
+    case FileAsk::ImportTable: m_dialog.openFiles(window, tables); break;
+    case FileAsk::ExportTable: m_dialog.saveFile(window, tables, "dialogue.csv"); break;
+    case FileAsk::ExportMissing: m_dialog.saveFile(window, tables, "missing.csv"); break;
+    case FileAsk::OpenSession: m_dialog.openFiles(window, sessions); break;
+    case FileAsk::SaveSession: m_dialog.saveFile(window, sessions, "session.mkas"); break;
+    case FileAsk::RenderSynth: m_dialog.saveFile(window, sounds, m_synthOut.file); break;
     }
 }
 

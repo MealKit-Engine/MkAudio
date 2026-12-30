@@ -226,7 +226,7 @@ void App::drawSnapshot(size_t index, const SnapshotInfo* now) {
     }
     ImGui::SameLine();
     const bool recordingThis = m_recording == s.name;
-    if (recordingThis) ImGui::PushStyleColor(ImGuiCol_Button, mkkit::warning()), ImGui::PushStyleColor(ImGuiCol_ButtonHovered, mkkit::warning()), ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0, 0, 0, 1));
+    if (recordingThis) ImGui::PushStyleColor(ImGuiCol_Button, mkkit::warning()), ImGui::PushStyleColor(ImGuiCol_ButtonHovered, mkkit::warning()), ImGui::PushStyleColor(ImGuiCol_Text, mkkit::gray(2));
     if (ImGui::Button(recordingThis ? tr("Done") : tr("Set from here"))) {
         if (recordingThis) m_recording.clear();
         else record(s.name);

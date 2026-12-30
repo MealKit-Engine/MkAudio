@@ -1,5 +1,8 @@
 #include "mkkit/AppFrame.h"
 
+#include "mkkit/Appearance.h"
+#include "mkkit/Caption.h"
+
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -18,6 +21,8 @@ bool CommonArgs::take(int& i, int argc, char** argv) {
     else if (std::strcmp(argv[i], "--capture") == 0) capture = argv[++i];
     else if (std::strcmp(argv[i], "--size") == 0) std::sscanf(argv[++i], "%dx%d", &width, &height);
     else if (std::strcmp(argv[i], "--ui-scale") == 0) uiScale = clampUiScale(static_cast<float>(std::atof(argv[++i])) / 100.0f);
+    else if (std::strcmp(argv[i], "--text-size") == 0) textSize = clampUiScale(static_cast<float>(std::atof(argv[++i])) / 100.0f);
+    else if (std::strcmp(argv[i], "--theme") == 0) theme = argv[++i];
     else if (std::strcmp(argv[i], "--lang") == 0) lang = argv[++i];
     else if (std::strcmp(argv[i], "--select") == 0) select = argv[++i];
     else if (std::strcmp(argv[i], "--command") == 0) commands.emplace_back(argv[++i]);
@@ -57,6 +62,58 @@ void CommonArgs::sendInputs(long frame) const {
         if (name == ImGui::GetKeyName(static_cast<ImGuiKey>(key))) io.AddKeyEvent(static_cast<ImGuiKey>(key), step == 3);
 }
 
+void preferVideoDriver(const CommonArgs& args) {
+#if defined(__linux__)
+    // X11 or XWayland first: the same window decorations everywhere, and what MkRender's surface uses. SDL_VIDEO_DRIVER still wins over both
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, args.frames == 0 && readAppearance().wayland ? "wayland,x11" : "x11,wayland");
+#else
+    (void)args;
+#endif
+}
+
+namespace {
+float g_shownScale = 0.0f; // what the style has now
+Theme g_shownTheme = Theme::Dark;
+bool g_systemLight = false;
+
+void applyArgs(const CommonArgs& args) {
+    Appearance look = appearance();
+    const Appearance before = look;
+    if (!args.theme.empty()) themeFromCode(args.theme, look.theme);
+    if (args.textSize > 0.0f) look.textScale = args.textSize;
+    if (!(look == before)) setAppearance(look);
+}
+} // namespace
+
+void startLook(const CommonArgs& args) {
+    if (args.frames == 0) loadAppearance();
+    applyArgs(args);
+    g_systemLight = SDL_GetSystemTheme() == SDL_SYSTEM_THEME_LIGHT;
+    setSystemLight(g_systemLight);
+    g_shownTheme = theme();
+    g_shownScale = 0.0f;
+}
+
+float windowScale(SDL_Window* window) {
+    // Points of the window to points of the interface. The window's display scale holds the pixels in a point too (macOS, Wayland), which the
+    // backend already takes care of
+    const float scale = SDL_GetWindowDisplayScale(window), density = SDL_GetWindowPixelDensity(window);
+    return scale > 0.0f && density > 0.0f ? scale / density : 1.0f;
+}
+
+bool updateLook(SDL_Window* window, const CommonArgs& args, Screen screen, float ownScale) {
+    if (args.frames == 0 && followAppearance()) applyArgs(args);
+    if (const bool light = SDL_GetSystemTheme() == SDL_SYSTEM_THEME_LIGHT; light != g_systemLight) setSystemLight(g_systemLight = light);
+    const float user = args.uiScale > 0.0f ? args.uiScale : ownScale > 0.0f ? clampUiScale(ownScale) : appearance().scale;
+    const float wanted = windowScale(window) * user;
+    if (wanted == g_shownScale && theme() == g_shownTheme) return false;
+    if (theme() != g_shownTheme) applyDarkCaption(window);
+    g_shownScale = wanted;
+    g_shownTheme = theme();
+    applyStyle(wanted, screen);
+    return true;
+}
+
 std::string CommonArgs::userDir(const char* app) const { return frames == 0 ? prefDir(app) : std::string(); }
 
 std::string prefDir(const char* app) {
@@ -82,6 +139,7 @@ const Fonts& createContext(const ContextDesc& desc) {
         io.IniFilename = ini.c_str();
     }
     applyStyle(desc.scale, desc.screen);
+    setTextScale(appearance().textScale);
     const char* base = SDL_GetBasePath(); // the host copies the icon font beside the executable
     return loadFonts(std::string(base ? base : "") + "FluentSystemIcons-Regular.ttf");
 }

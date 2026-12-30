@@ -1,0 +1,19 @@
+@format audio-events 3
+
+event step
+container switch
+param surface
+parameter surface
+surface.max 1
+surface.state grass 0
+surface.state metal 1
+group grass shuffle
+grass.clips sounds/step_grass_1.wav sounds/step_grass_2.wav sounds/step_grass_3.wav
+grass.when grass
+clip metal sounds/step_metal.wav
+metal.when metal
+metal.volume 0.8
+
+event door
+clips sounds/door.wav
+volume 0.9

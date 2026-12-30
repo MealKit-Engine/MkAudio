@@ -9,16 +9,18 @@
 #   mkkit_nodes           the canvas of a node graph editor; only with MKKIT_IMNODES_DIR, the host's imnodes sources
 #   mkkit                 mkkit_core plus the title bar and the Dear ImGui context (SDL3)
 #   mkkit_sdl_app         the window and frame loop of apps on SDL_Renderer (also needs imgui_impl_sdlrenderer3)
-# Functions: mkkit_embed_file(<target> <file> <symbol>) (cmake/EmbedFile.cmake), for the app icon PNG
+# Functions: mkkit_golden_test(...) (cmake/Golden.cmake), compares a tool's window with an approved picture
+#            mkkit_embed_file(<target> <file> <symbol>) (cmake/EmbedFile.cmake), for the app icon PNG
 #            mkkit_app_strings(<target> <folder>) (cmake/AppStrings.cmake), the language files beside the program
 # Standalone (the kit's own tests): cmake -S . -B build/linux -G Ninja && cmake --build build/linux && ctest --test-dir build/linux
 cmake_minimum_required(VERSION 3.25)
-project(mkkit VERSION 0.18.0 LANGUAGES CXX)
+project(mkkit VERSION 0.19.0 LANGUAGES CXX)
 
 option(MKKIT_BUILD_TESTS "Build MkKit tests" ${PROJECT_IS_TOP_LEVEL})
 set(MKKIT_IMGUI_VERSION "1.92.9b")
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedFile.cmake)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/AppStrings.cmake)
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/Golden.cmake)
 
 if(NOT TARGET mkcontract)
     set(MKKIT_MKCONTRACT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../MealKit-Contract" CACHE PATH "mkcontract sources (standalone builds)")
@@ -64,6 +66,17 @@ target_include_directories(mkkit_jobs PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
 target_compile_features(mkkit_jobs PUBLIC cxx_std_20)
 target_link_libraries(mkkit_jobs PUBLIC mkcontract Threads::Threads)
 
+# The kit's own tests bring the sources they need (tests/third_party), so a checkout of MkKit and MealKit-Contract is enough
+if(MKKIT_BUILD_TESTS AND PROJECT_IS_TOP_LEVEL AND NOT MKKIT_IMGUI_TARGET)
+    set(mkkit_test_imgui_dir "${CMAKE_CURRENT_SOURCE_DIR}/tests/third_party/imgui")
+    add_library(mkkit_test_imgui STATIC ${mkkit_test_imgui_dir}/imgui.cpp ${mkkit_test_imgui_dir}/imgui_draw.cpp ${mkkit_test_imgui_dir}/imgui_tables.cpp
+        ${mkkit_test_imgui_dir}/imgui_widgets.cpp)
+    target_include_directories(mkkit_test_imgui SYSTEM PUBLIC ${mkkit_test_imgui_dir})
+    target_compile_features(mkkit_test_imgui PUBLIC cxx_std_20)
+    set(MKKIT_IMGUI_TARGET mkkit_test_imgui)
+    set(MKKIT_IMNODES_DIR "${CMAKE_CURRENT_SOURCE_DIR}/tests/third_party/imnodes")
+endif()
+
 if(MKKIT_IMGUI_TARGET)
     # Every suite app uses the same Dear ImGui (README "Versions the host provides")
     get_target_property(mkkit_imgui_dirs ${MKKIT_IMGUI_TARGET} INTERFACE_INCLUDE_DIRECTORIES)
@@ -101,6 +114,12 @@ if(MKKIT_IMGUI_TARGET)
         include/mkkit/Gradient.h
         include/mkkit/Timeline.h
         include/mkkit/PropertyGrid.h
+        include/mkkit/Appearance.h
+        include/mkkit/Settings.h
+        include/mkkit/Table.h
+        include/mkkit/Thumbnails.h
+        include/mkkit/AssetPicker.h
+        include/mkkit/AssetDrag.h
         src/MealKitLogo.h
         src/Style.cpp
         src/Controls.cpp
@@ -118,8 +137,14 @@ if(MKKIT_IMGUI_TARGET)
         src/Curve.cpp
         src/Gradient.cpp
         src/Timeline.cpp
-        src/PropertyGrid.cpp)
-    target_link_libraries(mkkit_core PUBLIC mkkit_strings ${MKKIT_IMGUI_TARGET})
+        src/PropertyGrid.cpp
+        src/Appearance.cpp
+        src/Settings.cpp
+        src/Table.cpp
+        src/Thumbnails.cpp
+        src/AssetPicker.cpp
+        src/AssetDrag.cpp)
+    target_link_libraries(mkkit_core PUBLIC mkkit_strings ${MKKIT_IMGUI_TARGET} Threads::Threads)
     if(EXISTS "${mkkit_contract_dir}/include/mkcontract/References.h") # 0.19.0; hosts without assets may keep an older copy
         target_sources(mkkit_core PRIVATE include/mkkit/AssetRename.h src/AssetRename.cpp)
     endif()
@@ -133,7 +158,7 @@ if(MKKIT_IMGUI_TARGET)
     endif()
 
     # Built only where linked: they need SDL (a host with its own window code links mkkit_core)
-    add_library(mkkit STATIC EXCLUDE_FROM_ALL include/mkkit/AppFrame.h include/mkkit/Caption.h include/mkkit/Launch.h include/mkkit/CrashNotice.h src/CrashNotice.cpp src/AppFrame.cpp src/Caption.cpp src/Launch.cpp)
+    add_library(mkkit STATIC EXCLUDE_FROM_ALL include/mkkit/AppFrame.h include/mkkit/Caption.h include/mkkit/Launch.h include/mkkit/CrashNotice.h include/mkkit/FileDialog.h src/FileDialog.cpp src/CrashNotice.cpp src/AppFrame.cpp src/Caption.cpp src/Launch.cpp)
     target_link_libraries(mkkit PUBLIC mkkit_core)
     if(WIN32)
         target_link_libraries(mkkit PRIVATE dwmapi)
@@ -185,61 +210,29 @@ if(MKKIT_BUILD_TESTS)
     add_test(NAME mkkit_crash_tests COMMAND mkkit_crash_tests)
     set_tests_properties(mkkit_crash_tests PROPERTIES TIMEOUT 60)
 
-    # The fonts need Dear ImGui: a sibling tool's copy (its core sources only, no window)
-    set(MKKIT_TEST_IMGUI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../MkAudio/third_party/imgui" CACHE PATH "Dear ImGui sources for the font test")
-    if(EXISTS "${MKKIT_TEST_IMGUI_DIR}/imgui.cpp")
-        add_executable(mkkit_font_tests tests/FontTests.cpp src/Fonts.cpp src/Controls.cpp src/Style.cpp ${MKKIT_TEST_IMGUI_DIR}/imgui.cpp
-            ${MKKIT_TEST_IMGUI_DIR}/imgui_draw.cpp ${MKKIT_TEST_IMGUI_DIR}/imgui_tables.cpp ${MKKIT_TEST_IMGUI_DIR}/imgui_widgets.cpp)
-        target_include_directories(mkkit_font_tests PRIVATE include ${MKKIT_TEST_IMGUI_DIR})
-        target_link_libraries(mkkit_font_tests PRIVATE mkkit_strings)
-        target_compile_definitions(mkkit_font_tests PRIVATE
-            MKKIT_TEST_ICON_FONT="${MKKIT_TEST_IMGUI_DIR}/../fluent-icons/FluentSystemIcons-Regular.ttf")
-        if(MSVC)
-            target_compile_options(mkkit_font_tests PRIVATE /utf-8)
-            target_compile_definitions(mkkit_font_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
-        endif()
-        add_test(NAME mkkit_font_tests COMMAND mkkit_font_tests)
-
-        # Form rows (Form.h) in wide and narrow panels, no window
-        add_executable(mkkit_form_tests tests/FormTests.cpp ${MKKIT_TEST_IMGUI_DIR}/imgui.cpp
-            ${MKKIT_TEST_IMGUI_DIR}/imgui_draw.cpp ${MKKIT_TEST_IMGUI_DIR}/imgui_tables.cpp ${MKKIT_TEST_IMGUI_DIR}/imgui_widgets.cpp)
-        target_include_directories(mkkit_form_tests PRIVATE include ${MKKIT_TEST_IMGUI_DIR})
-        target_compile_features(mkkit_form_tests PRIVATE cxx_std_20)
-        if(MSVC)
-            target_compile_options(mkkit_form_tests PRIVATE /utf-8)
-        endif()
-        add_test(NAME mkkit_form_tests COMMAND mkkit_form_tests)
-
-        # Maximizing a panel (Dock.h) with simulated mouse and keys, no window
-        add_executable(mkkit_dock_tests tests/DockTests.cpp src/Dock.cpp src/HistoryPanel.cpp src/Shell.cpp src/Commands.cpp src/Palette.cpp src/Controls.cpp
-            src/Style.cpp src/Fonts.cpp ${MKKIT_TEST_IMGUI_DIR}/imgui.cpp ${MKKIT_TEST_IMGUI_DIR}/imgui_draw.cpp
-            ${MKKIT_TEST_IMGUI_DIR}/imgui_tables.cpp ${MKKIT_TEST_IMGUI_DIR}/imgui_widgets.cpp)
-        target_include_directories(mkkit_dock_tests PRIVATE include ${MKKIT_TEST_IMGUI_DIR})
-        target_link_libraries(mkkit_dock_tests PRIVATE mkkit_strings)
-        if(MSVC)
-            target_compile_options(mkkit_dock_tests PRIVATE /utf-8)
-            target_compile_definitions(mkkit_dock_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
-        endif()
-        add_test(NAME mkkit_dock_tests COMMAND mkkit_dock_tests)
-
-        # The shared editors (Curve.h, Gradient.h, Timeline.h, PropertyGrid.h, NodeCanvas.h) with a simulated mouse, no window.
-        # The node canvas needs imnodes: a sibling MkRender's copy
-        set(MKKIT_TEST_IMNODES_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../MkRender/third_party/imnodes" CACHE PATH "imnodes sources for the editor test")
-        add_executable(mkkit_editor_tests tests/EditorTests.cpp src/AssetRename.cpp src/Curve.cpp src/Gradient.cpp src/Timeline.cpp src/PropertyGrid.cpp src/Controls.cpp
-            src/Style.cpp src/Fonts.cpp ${MKKIT_TEST_IMGUI_DIR}/imgui.cpp ${MKKIT_TEST_IMGUI_DIR}/imgui_draw.cpp
-            ${MKKIT_TEST_IMGUI_DIR}/imgui_tables.cpp ${MKKIT_TEST_IMGUI_DIR}/imgui_widgets.cpp)
-        target_include_directories(mkkit_editor_tests PRIVATE include ${MKKIT_TEST_IMGUI_DIR})
-        target_link_libraries(mkkit_editor_tests PRIVATE mkkit_strings)
-        if(EXISTS "${MKKIT_TEST_IMNODES_DIR}/imnodes.cpp")
-            target_sources(mkkit_editor_tests PRIVATE src/NodeCanvas.cpp ${MKKIT_TEST_IMNODES_DIR}/imnodes.cpp)
-            target_include_directories(mkkit_editor_tests SYSTEM PRIVATE ${MKKIT_TEST_IMNODES_DIR})
-            target_compile_definitions(mkkit_editor_tests PRIVATE MKKIT_TEST_NODES)
-        endif()
-        if(MSVC)
-            target_compile_options(mkkit_editor_tests PRIVATE /utf-8)
-            target_compile_definitions(mkkit_editor_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
-        endif()
-        add_test(NAME mkkit_editor_tests COMMAND mkkit_editor_tests)
+    # What needs Dear ImGui runs without a window: simulated mouse and keys
+    if(MKKIT_IMGUI_TARGET)
+        function(mkkit_window_test name)
+            add_executable(${name} ${ARGN})
+            target_link_libraries(${name} PRIVATE mkkit_core)
+            target_compile_definitions(${name} PRIVATE MKKIT_TEST_ICON_FONT="${CMAKE_CURRENT_SOURCE_DIR}/tests/third_party/fluent-icons/FluentSystemIcons-Regular.ttf"
+                MKKIT_STRINGS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/strings")
+            if(MSVC)
+                target_compile_options(${name} PRIVATE /utf-8 /Zc:__cplusplus)
+                target_compile_definitions(${name} PRIVATE _CRT_SECURE_NO_WARNINGS)
+            endif()
+            add_test(NAME ${name} COMMAND ${name})
+            set_tests_properties(${name} PROPERTIES TIMEOUT 120)
+        endfunction()
+        mkkit_window_test(mkkit_font_tests tests/FontTests.cpp)
+        mkkit_window_test(mkkit_form_tests tests/FormTests.cpp)     # form rows in wide and narrow panels
+        mkkit_window_test(mkkit_dock_tests tests/DockTests.cpp)     # maximizing a panel, layouts
+        mkkit_window_test(mkkit_look_tests tests/LookTests.cpp)     # themes, sizes, the settings window, the manual
+        mkkit_window_test(mkkit_asset_tests tests/AssetTests.cpp)   # large tables and trees, the asset picker, thumbnails, drags between programs
+        mkkit_window_test(mkkit_editor_tests tests/EditorTests.cpp) # Curve.h, Gradient.h, Timeline.h, PropertyGrid.h, NodeCanvas.h
+        target_link_libraries(mkkit_editor_tests PRIVATE mkkit_nodes)
+        target_compile_definitions(mkkit_editor_tests PRIVATE MKKIT_TEST_NODES)
+        target_include_directories(mkkit_editor_tests SYSTEM PRIVATE ${MKKIT_IMNODES_DIR})
     endif()
 endif()
 

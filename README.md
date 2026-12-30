@@ -294,6 +294,10 @@ Golden render tests: `MkAudio --golden --project <folder>` renders every event a
 
 **Hear edits before saving** (Live panel, on at first) sends unsaved edits, mute and solo to the running game while you drag. Nothing is written: the game goes back to its file when you turn it off or close MkAudio. A game with an older engine says so there and still updates when you save.
 
+**Assets** panel (a tab beside Events): the project's audio files with a search. Drag one onto an event's clips, a clip field, the event list or the Music panel, or to the window of another tool, or from there to here.
+
+**Settings** (Ctrl+,) has the language, theme (dark, light, high contrast), size of everything and of text for the whole suite. **View > Layouts** keeps panel arrangements under a name. **Manual** (Shift+F1) opens the manual at this tool.
+
 **Dropped files**: drop `.wav` and `.ogg` files on the event list to make events (files that differ only in their number, `hit_1.wav` .. `hit_5.wav`, become one), on the Event panel to add clips, on the Music panel to make a track with the files as stems. Files from outside are copied to `assets/sounds/`; the same file isn't copied twice, and another one of the same name gets a number, so nothing is written over. Undo takes the events back, not the copies. When another program renders over a clip, MkAudio and the running game read it again.
 
 **The waveform** of a selected clip opens large: the wheel zooms to the mouse, the middle button moves along, the lines at its sides trim, the dots at the top fade, and with Loop on the bar at the bottom is the part that repeats. Trim and loop points snap to where the wave crosses zero (hold Alt not to). **Play the seam** starts a second before the loop goes back and keeps playing while you move the points. Markers and a loop an audio editor wrote into a WAV are shown, and **Copy into the event** takes them. The first stem of a music track has the same for its loop and its markers. The audio file is never changed.
@@ -356,7 +360,8 @@ MkEditor lists it in its **Tools** menu when the folder with `MkAudio` and `meal
 ```sh
 cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release   # build/<os>: windows, linux, macos
 cmake --build build/linux
-ctest --test-dir build/linux --output-on-failure   # mixes without an audio device
+ctest --test-dir build/linux --output-on-failure   # mixes without an audio device; mkaudio_window_* compares the window with tests/window
+MKKIT_GOLDEN_UPDATE=1 ctest --test-dir build/linux -R mkaudio_window   # approves changed windows: look at the pictures before you commit them
 ```
 
 `tests/regress/regress.sh <sample-coop checkout>` compares what files of format 2 sound like with 0.7.0, sample by sample (Linux, builds 0.7.0 once).

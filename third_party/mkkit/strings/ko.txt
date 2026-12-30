@@ -101,3 +101,44 @@ Leave %d place(s) that can't be changed here = 여기서 바꿀 수 없는 %d곳
 Renamed %s to %s. Places changed: %d = %s → %s 이름을 바꿨어요. 바뀐 곳: %d
 Cannot undo the rename: %s = 이름 바꾸기를 되돌릴 수 없어요: %s
 Where it is used = 사용하는 곳 보기
+
+# Settings (Settings.h), the look
+Settings = 설정
+General = 일반
+Language = 언어
+Theme = 테마
+Dark = 어둡게
+Light = 밝게
+High contrast = 고대비
+Same as the system = 시스템 설정과 같게
+Size of everything = 전체 크기
+Text, controls and the space between them, on top of the display's own scale = 글자, 버튼, 간격의 크기예요. 디스플레이 배율에 더해 적용돼요
+Text size = 글자 크기
+Text alone = 글자만 바꿔요
+Wayland window = Wayland 창
+Opens in a native Wayland window instead of XWayland where the desktop has one. From the next start = 데스크톱이 지원하면 XWayland 대신 Wayland 창으로 열어요. 다음에 시작할 때부터 적용돼요
+The editor, MkManager and every tool use these. = 에디터, MkManager와 모든 도구에 함께 적용돼요.
+Can't write the settings. They are used until you close the program. = 설정을 저장할 수 없어요. 프로그램을 닫을 때까지만 적용돼요.
+
+# Layouts and help (Shell.h)
+Layouts = 레이아웃
+Save Layout As... = 다른 이름으로 레이아웃 저장...
+Delete layout = 레이아웃 삭제
+Save the layout = 레이아웃 저장
+Name = 이름
+A name can't be empty or have any of these: < > : " / \\ | ? * = 이름은 비워 둘 수 없고 다음 문자를 쓸 수 없어요: < > : " / \\ | ? *
+Can't write the layout (disk full or no access) = 레이아웃을 저장할 수 없어요 (디스크가 가득 찼거나 접근할 수 없음)
+Replaces the layout of that name = 같은 이름의 레이아웃을 바꿔요
+Help = 도움말
+Manual = 매뉴얼
+No browser opened. The manual is here: = 브라우저를 열지 못했어요. 매뉴얼 주소예요:
+
+# Asset picker, tables, file dialogs
+Search files = 파일 검색
+All folders = 모든 폴더
+Folder = 폴더
+Size = 크기
+Show pictures = 그림으로 보기
+Show a table = 표로 보기
+Pick a file = 파일 선택
+No files of this kind in the assets folder yet. = assets 폴더에 이런 파일이 아직 없어요.

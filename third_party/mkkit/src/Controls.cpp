@@ -26,7 +26,7 @@ void pushControlColors(bool on) {
     ImGui::PushStyleColor(ImGuiCol_FrameBg, on ? accent() : clear);
     ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, on ? accentHover() : s.Colors[ImGuiCol_FrameBg]);
     ImGui::PushStyleColor(ImGuiCol_FrameBgActive, on ? accentDown() : s.Colors[ImGuiCol_FrameBgHovered]);
-    ImGui::PushStyleColor(ImGuiCol_CheckMark, gray(12));
+    ImGui::PushStyleColor(ImGuiCol_CheckMark, on ? onAccent() : gray(12));
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, s.FrameRounding * 0.5f); // a 4 px box, not the round 8 px of fields
 }
 
@@ -191,7 +191,7 @@ bool actionButton(const char* glyph, const char* label, const ActionButton& opti
         ImGui::PushStyleColor(ImGuiCol_Button, accent());
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, accentHover());
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, accentDown());
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
+        ImGui::PushStyleColor(ImGuiCol_Text, onAccent());
     }
     const std::string text = actionText(glyph, label, options.iconFont) + "##" + label;
     ImGui::PushFont(fonts().semibold, 0.0f);

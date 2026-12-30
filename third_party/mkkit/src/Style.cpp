@@ -6,6 +6,18 @@
 static_assert(IMGUI_VERSION_NUM == 19291, "MkKit is pinned to Dear ImGui 1.92.9b (README \"Versions the host provides\")");
 
 namespace mkkit {
+namespace {
+Theme g_theme = Theme::Dark;
+}
+
+void setTheme(Theme theme) { g_theme = theme; }
+Theme theme() { return g_theme; }
+const tokens::Colors& colors() {
+    return g_theme == Theme::Light ? tokens::kLight : g_theme == Theme::Contrast ? tokens::kContrast : tokens::kDark;
+}
+
+void setTextScale(float scale) { ImGui::GetStyle().FontScaleMain = std::clamp(scale, 0.75f, 2.0f); }
+float textScale() { return ImGui::GetStyle().FontScaleMain; }
 
 void applyStyle(float scale, Screen screen) {
     ImGuiStyle& s = ImGui::GetStyle();
@@ -38,7 +50,7 @@ void applyStyle(float scale, Screen screen) {
     ImVec4* c = s.Colors;
     c[ImGuiCol_Text] = gray(12);
     c[ImGuiCol_TextDisabled] = gray(11); // secondary text: paths, dates, hints
-    c[ImGuiCol_TextSelectedBg] = rgb(tokens::kAccent, 0.45f);
+    c[ImGuiCol_TextSelectedBg] = rgb(colors().accent, colors().light ? 0.30f : 0.45f);
     c[ImGuiCol_WindowBg] = gray(2);
     c[ImGuiCol_ChildBg] = clear;
     c[ImGuiCol_PopupBg] = gray(3);
@@ -101,7 +113,7 @@ void applyStyle(float scale, Screen screen) {
         s.ItemInnerSpacing = ImVec2(6.0f, 4.0f);
         s.CellPadding = ImVec2(6.0f, 3.0f);
         s.WindowMenuButtonPosition = ImGuiDir_None; // no triangle on every dock tab bar: tabs are all visible and can be dragged
-        c[ImGuiCol_DockingPreview] = ImVec4(1.0f, 1.0f, 1.0f, 0.12f);
+        c[ImGuiCol_DockingPreview] = rgb(colors().light ? 0x000000 : 0xFFFFFF, colors().outlines ? 0.35f : 0.12f);
         c[ImGuiCol_DockingEmptyBg] = clear;
     } else {
         s.WindowPadding = ImVec2(8.0f, 5.0f);
@@ -114,6 +126,12 @@ void applyStyle(float scale, Screen screen) {
         c[ImGuiCol_WindowBg] = gray(1); // the one window is the gutter; pages are drawn on layer-1 children
         c[ImGuiCol_ChildBg] = gray(2);
     }
+    if (colors().outlines) { // steps of black are hard to tell apart: every layer and control has an edge
+        s.WindowBorderSize = s.ChildBorderSize = s.PopupBorderSize = s.FrameBorderSize = 1.0f;
+        c[ImGuiCol_Separator] = gray(6);
+        c[ImGuiCol_TableBorderLight] = gray(6);
+    }
+    if (colors().light) s.WindowBorderSize = s.PopupBorderSize = 1.0f; // a menu over a panel is white on white
     s.ScaleAllSizes(scale);
     s.FontScaleDpi = scale;
     if (screen == Screen::Work) s.DockingSeparatorSize = std::max(1.0f, std::floor(scale)); // one-pixel gaps between docked panels

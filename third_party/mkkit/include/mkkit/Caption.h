@@ -6,7 +6,7 @@ struct SDL_Window;
 
 namespace mkkit {
 
-// Dark title bar in gray 1, the gutter color (engine docs/TOOL_DESIGN.md section 5). Windows only; ignored where unsupported
+// The title bar in gray 1 of the current theme, the gutter color: dark, except in the light theme (engine docs/TOOL_DESIGN.md section 5). Windows only; ignored where unsupported
 void applyDarkCaption(SDL_Window* window);
 
 // The app icon on the window (engine docs/TOOL_DESIGN.md section 5): a PNG, usually the app's tool/res/<App>.png embedded with
