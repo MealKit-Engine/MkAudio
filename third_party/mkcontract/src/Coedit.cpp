@@ -71,6 +71,12 @@ std::string_view cleanLine(std::string_view raw) {
     return raw.substr(start);
 }
 
+// A value as it reads back from a file: no blanks at its end. false: it holds a line break, so it would become a line of its own
+bool cleanValue(std::string& value) {
+    while (!value.empty() && (value.back() == '\r' || value.back() == '\n' || value.back() == ' ')) value.pop_back();
+    return value.find('\n') == std::string::npos;
+}
+
 std::vector<std::string_view> splitOn(std::string_view text, char sep) {
     std::vector<std::string_view> out;
     size_t from = 0;
@@ -406,11 +412,16 @@ uint32_t Doc::nextId(uint32_t id) const {
     return i >= 0 && static_cast<size_t>(i) + 1 < m_entities.size() ? m_entities[static_cast<size_t>(i) + 1].id : 0;
 }
 
-bool Doc::setLine(std::vector<Line>& lines, bool header, const std::string& key, const std::string& value, uint32_t before, std::string* why) {
+bool Doc::setLine(std::vector<Line>& lines, bool header, const std::string& key, const std::string& given, uint32_t before, std::string* why) {
     const auto rankOf = [&](const std::string& k) { return header ? headerRank(k) : entityRank(k); };
     const int rank = rankOf(key);
-    if (rank < 0 || (!header && key == "id")) {
+    if (rank < 0 || (!header && key == "id") || key.find_first_of("\n\r") != std::string::npos) {
         if (why) *why = "key '" + key + "' is not editable";
+        return false;
+    }
+    std::string value = given;
+    if (!cleanValue(value)) {
+        if (why) *why = "the value has a line break";
         return false;
     }
     for (Line& l : lines)
@@ -477,7 +488,8 @@ bool validRowId(const std::string& id) {
     return !id.empty() && std::all_of(id.begin(), id.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-' || c == '.'; });
 }
 bool oneLine(const std::string& s) { return s.find_first_of("\n\r") == std::string::npos; }
-bool validPath(const std::string& s) { return !s.empty() && s.find_first_of(" \t\n\r") == std::string::npos; }
+// Not what reads back as a comment, the format line or the start of a row
+bool validPath(const std::string& s) { return !s.empty() && s.find_first_of(" \t\n\r") == std::string::npos && s[0] != '#' && s[0] != '@' && s != "row"; }
 // "path value" -> (path, value)
 std::pair<std::string, std::string> splitLine(const std::string& line) {
     const size_t sp = line.find(' ');
@@ -524,13 +536,11 @@ bool TableDoc::parse(std::string_view text, std::string& error) {
             continue;
         }
         if (skipping) continue;
-        auto [path, value] = splitLine(line);
-        for (auto& l : current->lines)
-            if (l.first == path) {
-                l.second = value;
-                path.clear();
-            }
-        if (!path.empty()) current->lines.emplace_back(path, value);
+        const auto [path, value] = splitLine(line);
+        if (path.empty() || path.find('\r') != std::string::npos) continue; // not a line any writer makes
+        const auto dup = std::find_if(current->lines.begin(), current->lines.end(), [&name = path](const auto& l) { return l.first == name; });
+        if (dup != current->lines.end()) dup->second = value;
+        else current->lines.emplace_back(path, value);
     }
     return true;
 }
@@ -612,6 +622,7 @@ bool TableDoc::apply(const Op& op, std::string* why) {
         const int before = p[1].empty() ? -1 : indexOf(p[1]);
         Row row{p[0], {}};
         for (std::string_view l : splitOn(p[2], '\n')) {
+            while (!l.empty() && l.back() == '\r') l.remove_suffix(1);
             if (l.empty()) continue;
             auto [path, value] = splitLine(std::string(l));
             if (!validPath(path)) return drop("bad line");
@@ -713,7 +724,13 @@ bool Doc::apply(const Op& op, std::string* why) {
         if (i < 0) return drop("no such entity");
         if (op.key.rfind("field ", 0) != 0) return drop("not a field");
         for (Line& l : m_entities[static_cast<size_t>(i)].lines)
-            if (l.key == op.key) return applyElem(l.value, op.how, op.before, op.value) ? true : drop("index is outside the list");
+            if (l.key == op.key) {
+                std::string text = l.value;
+                if (!applyElem(text, op.how, op.before, op.value)) return drop("index is outside the list");
+                if (!cleanValue(text)) return drop("the value has a line break");
+                l.value = std::move(text);
+                return true;
+            }
         return drop("no such field");
     }
     case OpType::Asset:

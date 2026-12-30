@@ -16,6 +16,7 @@
 //   icon audio                  (optional: one keyword hosts pick a picture for, like module icons)
 //   kind mcp                    (optional: "app" when missing, a window hosts open; "mcp" is an MCP server an AI client starts, so hosts don't)
 //   runtime node                (optional: the program that runs exe, looked for in PATH: <runtime> "<exe>" ...)
+//   checks 1                    (optional: it takes --check-files, mkcontract/Write.h)
 // A tool is opened with: "<exe>" --project "<project folder>"
 namespace mkcontract {
 
@@ -31,6 +32,7 @@ struct ToolManifest {
     std::vector<std::string> opens;    // ".events", ".wav"
     std::string summary, icon;         // optional: one line, one keyword
     std::string kind = "app", runtime; // optional: see above
+    bool checks = false;               // optional: see above
     bool hasWindow() const { return kind == "app"; } // false: not in the Open menus of hosts (also a kind this reader doesn't know)
     std::vector<std::string> warnings; // unknown keys, newer format version (readers log them)
 };

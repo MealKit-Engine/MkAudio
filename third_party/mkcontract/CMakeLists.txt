@@ -5,7 +5,7 @@
 #   mkcontract          text files, user folder, tool manifests, live connection info, module list, co-edit ops, writing asset files, asset references (standard library only)
 #   mkcontract_client   live connection client (sockets). Tools link it; the engine doesn't
 cmake_minimum_required(VERSION 3.25)
-project(mkcontract VERSION 0.19.0 LANGUAGES CXX)
+project(mkcontract VERSION 0.21.0 LANGUAGES CXX)
 
 option(MKCONTRACT_BUILD_TESTS "Build mkcontract tests" ${PROJECT_IS_TOP_LEVEL})
 
@@ -23,6 +23,8 @@ add_library(mkcontract STATIC
     include/mkcontract/CoeditSession.h
     include/mkcontract/References.h
     include/mkcontract/Write.h
+    include/mkcontract/Formats.h
+    include/mkcontract/Fuzz.h
     src/Text.cpp
     src/Files.cpp
     src/User.cpp
@@ -35,13 +37,16 @@ add_library(mkcontract STATIC
     src/CoeditPaint.cpp
     src/CoeditSession.cpp
     src/References.cpp
-    src/Write.cpp)
+    src/Write.cpp
+    src/Formats.cpp)
 target_include_directories(mkcontract PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
 target_compile_features(mkcontract PUBLIC cxx_std_20)
 target_compile_definitions(mkcontract PUBLIC MKCONTRACT_VERSION="${PROJECT_VERSION}")
 
-add_library(mkcontract_client STATIC include/mkcontract/Client.h src/Client.cpp include/mkcontract/CoeditNet.h src/CoeditNet.cpp)
-target_link_libraries(mkcontract_client PUBLIC mkcontract)
+find_package(Threads REQUIRED)
+add_library(mkcontract_client STATIC include/mkcontract/Client.h src/Client.cpp src/Sockets.h include/mkcontract/Preview.h src/Preview.cpp
+    include/mkcontract/Events.h src/Events.cpp include/mkcontract/CoeditNet.h src/CoeditNet.cpp)
+target_link_libraries(mkcontract_client PUBLIC mkcontract Threads::Threads) # Preview.h and Events.h have a thread each
 if(WIN32)
     target_link_libraries(mkcontract_client PRIVATE ws2_32)
 endif()
@@ -74,4 +79,13 @@ if(MKCONTRACT_BUILD_TESTS)
         target_compile_options(mkcontract_tests PRIVATE -Wall -Wextra)
     endif()
     add_test(NAME mkcontract_tests COMMAND mkcontract_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    add_executable(mkcontract_fuzz tests/FuzzTests.cpp)
+    target_link_libraries(mkcontract_fuzz PRIVATE mkcontract mkcontract_client)
+    if(MSVC)
+        target_compile_options(mkcontract_fuzz PRIVATE /W4 /permissive- /utf-8)
+        target_compile_definitions(mkcontract_fuzz PRIVATE _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(mkcontract_fuzz PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME mkcontract_fuzz COMMAND mkcontract_fuzz WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endif()

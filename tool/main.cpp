@@ -10,6 +10,7 @@
 //     with a CMakeLists.txt): "CHECK error|warning <event|music|...> <name>: ...", exit code 1 on an error (--strict: also on a warning)
 //   MkAudio --write sounds.events --from <text file> --project <folder> [--base <text file>] [--dry-run]   the whole new text of the events file,
 //     checked first; --undo-write sounds.events --project <folder> [--dry-run] takes the last one back (mkcontract/Write.h)
+//   MkAudio --check-files --project <folder>   the same check of what is there, writing nothing
 //   MkAudio --recordings --project <folder> [--language <code>]   lines without a voice: "RECORDINGS missing|placeholder <language> <file> <event>".
 //     Exit code 1 only when the project can't be read
 //   MkAudio --import-dialogue <file.csv> --project <folder>   a dialogue table into the events and assets/strings: "DIALOGUE new|changed|gone <event>".

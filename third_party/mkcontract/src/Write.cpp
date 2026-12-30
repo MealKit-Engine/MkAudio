@@ -43,18 +43,6 @@ std::string withWindowsLines(std::string_view text) {
     return out;
 }
 
-bool validUtf8(std::string_view text) {
-    for (size_t i = 0; i < text.size();) {
-        const unsigned char c = static_cast<unsigned char>(text[i]);
-        const size_t more = c < 0x80 ? 0 : c >= 0xC2 && c < 0xE0 ? 1 : (c & 0xF0) == 0xE0 ? 2 : c >= 0xF0 && c < 0xF5 ? 3 : 4;
-        if (more == 4 || i + more >= text.size() + (more == 0) || c == 0) return false;
-        for (size_t k = 1; k <= more; ++k)
-            if ((static_cast<unsigned char>(text[i + k]) & 0xC0) != 0x80) return false;
-        i += more + 1;
-    }
-    return true;
-}
-
 std::vector<std::string_view> linesOf(std::string_view text) {
     std::vector<std::string_view> out;
     while (!text.empty()) {
@@ -116,27 +104,27 @@ void diffMiddle(const std::vector<std::string_view>& a, const std::vector<std::s
 
 // ---------------------------------------------------------------- Files
 
-// "" when file is a name under assets that this tool may write
+// "" when file is a name under the rules' folder that this tool may write
 std::string badName(const WriteJob& job, const WriteRules& rules) {
     const std::string& f = job.file;
-    if (f.front() == '/' || f.back() == '/' || f.find_first_of("\\:") != std::string::npos) return "give the path under assets, with /";
+    if (f.front() == '/' || f.back() == '/' || f.find_first_of("\\:") != std::string::npos) return "give the path under " + rules.folder + ", with /";
     for (unsigned char c : f)
         if (c < 0x20) return "the name has a control character";
     for (size_t from = 0; from <= f.size();) {
         const size_t end = std::min(f.find('/', from), f.size());
         const std::string part = f.substr(from, end - from);
-        if (part.empty() || part == "." || part == "..") return "give the path under assets, without . and ..";
+        if (part.empty() || part == "." || part == "..") return "give the path under " + rules.folder + ", without . and ..";
         from = end + 1;
     }
     std::string all;
     for (const std::string& e : rules.extensions) {
         if (f.size() > e.size() && f.compare(f.size() - e.size(), e.size(), e) == 0) {
-            // A link inside assets may lead out of it
+            // A link inside the folder may lead out of it
             std::error_code ec;
-            const fs::path assets = fs::weakly_canonical(pathOf(job.project) / "assets", ec);
-            const fs::path real = fs::weakly_canonical(pathOf(job.project) / "assets" / pathOf(f), ec);
-            const auto [end, unused] = std::mismatch(assets.begin(), assets.end(), real.begin(), real.end());
-            return !ec && end == assets.end() ? "" : "it leads out of the assets folder";
+            const fs::path folder = fs::weakly_canonical(pathOf(job.project) / pathOf(rules.folder), ec);
+            const fs::path real = fs::weakly_canonical(pathOf(job.project) / pathOf(rules.folder) / pathOf(f), ec);
+            const auto [end, unused] = std::mismatch(folder.begin(), folder.end(), real.begin(), real.end());
+            return !ec && end == folder.end() ? "" : "it leads out of the " + rules.folder + " folder";
         }
         all += (all.empty() ? "" : ", ") + e;
     }
@@ -187,9 +175,12 @@ int fail(const WriteJob& job, const std::string& why) {
     return 1;
 }
 
-void print(const Finding& f) {
-    std::printf("  %s%s: %s\n", f.error ? "error" : "warning", f.line > 0 ? (" line " + std::to_string(f.line)).c_str() : "", f.text.c_str());
+std::string findingText(const Finding& f) {
+    std::string text = f.text;
+    std::replace_if(text.begin(), text.end(), [](char c) { return c == '\n' || c == '\r'; }, ' ');
+    return std::string("  ") + (f.error ? "error" : "warning") + (f.line > 0 ? " line " + std::to_string(f.line) : "") + ": " + text + "\n";
 }
+void print(const Finding& f) { std::printf("%s", findingText(f).c_str()); }
 
 void printDiff(const std::string& before, const std::string& after) {
     const std::string diff = lineDiff(before, after);
@@ -218,7 +209,130 @@ int undoWrite(const WriteJob& job, const std::string& path, bool exists, const s
     return 0;
 }
 
+// ---------------------------------------------------------------- Checking what is there
+
+// Files with the rules' endings under a folder, from there with /, in name order. Links aren't followed
+void listFiles(const fs::path& folder, const WriteRules& rules, std::vector<std::string>& out) {
+    std::vector<std::string> found;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(folder, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code ignored;
+        const std::string name = utf8Of(it->path().filename());
+        if (it->is_directory(ignored)) {
+            if (name[0] == '.') it.disable_recursion_pending(); // .git and the like
+            continue;
+        }
+        if (std::any_of(rules.extensions.begin(), rules.extensions.end(), [&](const std::string& e) { return name.size() > e.size() && name.compare(name.size() - e.size(), e.size(), e) == 0; })) {
+            std::string file = utf8Of(it->path().lexically_relative(folder));
+            std::replace(file.begin(), file.end(), '\\', '/');
+            found.push_back(std::move(file));
+        }
+    }
+    std::sort(found.begin(), found.end()); // directory order differs between OSes
+    out.insert(out.end(), found.begin(), found.end());
+}
+
+int checkFiles(WriteJob& job, const WriteRules& rules) {
+    int errors = 0, warnings = 0;
+    size_t count = 0;
+    const auto one = [&](const std::string& folder, const std::string& file) {
+        CheckedFile checked{folder + "/" + file, {}};
+        std::string raw;
+        if (!readFile(joinPath(joinPath(job.project, folder), file), raw)) checked.findings.push_back({true, 0, "cannot read it"});
+        else if (!validUtf8(raw)) checked.findings.push_back({true, 0, "it isn't UTF-8 text"});
+        else {
+            job.file = file;
+            checked.findings = rules.check(plainText(raw));
+        }
+        for (const Finding& f : checked.findings) ++(f.error ? errors : warnings);
+        ++count;
+        std::printf("%s", checkedText(checked).c_str());
+    };
+    if (!job.only.empty()) {
+        for (const std::string& file : std::vector<std::string>(job.only)) {
+            job.file = file;
+            const std::string why = file.empty() ? "give the path under " + rules.folder : badName(job, rules);
+            if (why.empty()) {
+                one(rules.folder, file);
+                continue;
+            }
+            ++count, ++errors;
+            std::printf("%s", checkedText({rules.folder + "/" + file, {{true, 0, why}}}).c_str());
+        }
+    } else {
+        std::vector<std::string> files;
+        listFiles(pathOf(job.project) / pathOf(rules.folder), rules, files);
+        for (const std::string& f : files) one(rules.folder, f);
+        // The files of source modules are the project's too: modules/<name>/assets
+        std::vector<std::string> modules;
+        std::error_code ec;
+        if (rules.folder == "assets")
+            for (fs::directory_iterator it(pathOf(job.project) / "modules", ec), end; !ec && it != end; it.increment(ec)) modules.push_back(utf8Of(it->path().filename()));
+        std::sort(modules.begin(), modules.end());
+        for (const std::string& m : modules) {
+            files.clear();
+            const std::string folder = "modules/" + m + "/assets";
+            listFiles(pathOf(job.project) / pathOf(folder), rules, files);
+            for (const std::string& f : files) one(folder, f);
+        }
+    }
+    std::printf("CHECKED %zu file(s), %d error(s), %d warning(s)\n", count, errors, warnings);
+    return errors ? 1 : 0;
+}
+
 } // namespace
+
+bool validUtf8(std::string_view text) {
+    for (size_t i = 0; i < text.size();) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        const size_t more = c < 0x80 ? 0 : c >= 0xC2 && c < 0xE0 ? 1 : (c & 0xF0) == 0xE0 ? 2 : c >= 0xF0 && c < 0xF5 ? 3 : 4;
+        if (more == 4 || i + more >= text.size() + (more == 0) || c == 0) return false;
+        for (size_t k = 1; k <= more; ++k)
+            if ((static_cast<unsigned char>(text[i + k]) & 0xC0) != 0x80) return false;
+        i += more + 1;
+    }
+    return true;
+}
+
+bool CheckedFile::failed() const {
+    return std::any_of(findings.begin(), findings.end(), [](const Finding& f) { return f.error; });
+}
+
+std::string checkedText(const CheckedFile& file) {
+    std::string out = std::string("CHECK ") + (file.failed() ? "FAIL " : "ok ") + file.file + "\n";
+    for (const Finding& f : file.findings) out += findingText(f);
+    return out;
+}
+
+std::vector<CheckedFile> parseChecked(std::string_view output, bool* done) {
+    std::vector<CheckedFile> out;
+    if (done) *done = false;
+    for (std::string_view line : linesOf(output)) {
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        const auto cut = [&line](std::string_view start) {
+            if (line.substr(0, start.size()) != start) return false;
+            line.remove_prefix(start.size());
+            return true;
+        };
+        if (cut("CHECKED ")) {
+            if (done) *done = true;
+        } else if (cut("CHECK ok ") || cut("CHECK FAIL ")) out.push_back({std::string(line), {}});
+        else if (!out.empty()) {
+            Finding f;
+            f.error = cut("  error");
+            if (!f.error && !cut("  warning")) continue; // something else the tool said
+            if (cut(" line "))
+                while (!line.empty() && line[0] >= '0' && line[0] <= '9' && f.line < 100000000) {
+                    f.line = f.line * 10 + (line[0] - '0');
+                    line.remove_prefix(1);
+                }
+            if (!cut(": ")) continue;
+            f.text = line;
+            out.back().findings.push_back(std::move(f));
+        }
+    }
+    return out;
+}
 
 std::string lineDiff(std::string_view before, std::string_view after, int context) {
     if (before == after) return {};
@@ -264,15 +378,22 @@ bool WriteJob::take(int& i, int argc, char** argv) {
         return true;
     };
     if (std::strcmp(argv[i], "--dry-run") == 0) return dryRun = true;
+    if (std::strcmp(argv[i], "--check-files") == 0) return check = true;
+    if (std::string one; value("--check-file", one)) return only.push_back(one), true;
     if (value("--undo-write", file)) return undo = true;
     return value("--write", file) || value("--from", from) || value("--base", base);
 }
 
-int runWrite(const WriteJob& job, const WriteRules& rules) {
+int runWrite(WriteJob& job, const WriteRules& rules) {
+    if (job.check || !job.only.empty()) {
+        if (!job.project.empty() && pathExists(joinPath(job.project, "mealkit.project"))) return checkFiles(job, rules);
+        std::printf("CHECK FAIL %s\n  error: --project <folder with mealkit.project> is missing\n", job.project.empty() ? "." : job.project.c_str());
+        return 1;
+    }
     if (job.project.empty() || !pathExists(joinPath(job.project, "mealkit.project"))) return fail(job, "--project <folder with mealkit.project> is missing");
-    if (job.file.empty()) return fail(job, "give the path under assets");
+    if (job.file.empty()) return fail(job, "give the path under " + rules.folder);
     if (const std::string why = badName(job, rules); !why.empty()) return fail(job, why);
-    const std::string path = joinPath(joinPath(job.project, "assets"), job.file);
+    const std::string path = joinPath(joinPath(job.project, rules.folder), job.file);
     std::string raw;
     const bool exists = pathExists(path);
     if (exists && !readFile(path, raw)) return fail(job, "cannot read " + path);
