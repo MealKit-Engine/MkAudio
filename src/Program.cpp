@@ -58,6 +58,10 @@ float lfoValue(LfoShape shape, double cycles, uint32_t seed) {
     case LfoShape::Triangle: return 1.0f - std::fabs(2.0f * at - 1.0f);
     case LfoShape::Square: return at < 0.5f ? 1.0f : 0.0f;
     case LfoShape::Saw: return at;
+    case LfoShape::Noise: {
+        const float a = lfoValue(LfoShape::Random, cycle, seed), b = lfoValue(LfoShape::Random, cycle + 1.0, seed), t = at * at * (3.0f - 2.0f * at);
+        return a + (b - a) * t;
+    }
     case LfoShape::Random: { // the cycle's number, mixed (splitmix64)
         uint64_t x = (static_cast<uint64_t>(seed) << 32) + static_cast<uint64_t>(static_cast<int64_t>(cycle)) + 0x9e3779b97f4a7c15ull;
         x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;

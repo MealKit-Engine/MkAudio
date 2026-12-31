@@ -284,6 +284,30 @@ void testSendLoops() {
     CHECK(tapsMade() == taps && busInfo(q.mixer, "a").sends[0].amount == 0.75f && fine());
 }
 
+// One fader over two buses that aren't in each other
+void testVca() {
+    Quiet q;
+    EventDef e = event("tone", kTone);
+    e.loop = true;
+    EventFile f;
+    std::vector<ParseMessage> messages;
+    CHECK(parseEvents("@format audio-events 3\n\nvca quiet 0.5\n\nmixbus sfx\nvca quiet\n\nmixbus ui\nvca quiet\nvolume 0.5\n", f, &messages) && messages.empty());
+    CHECK(f.vcas.size() == 1 && f.buses.size() == 2 && f.buses[0].vcaVolume == 0.5f);
+    CHECK(writeEvents(f).find("vca quiet 0.5\n") != std::string::npos && writeEvents(f).find("mixbus ui\nvolume 0.5\nvca quiet\n") != std::string::npos);
+    q.mixer.setEvents({e});
+    q.mixer.play2D("tone");
+    const float full = peakOf(renderLeft(q.mixer, 0.2), 0.1, 0.2);
+    q.mixer.setBuses(f.buses);
+    CHECK(closeTo(peakOf(renderLeft(q.mixer, 0.2), 0.1, 0.2), full * 0.5f, 0.002));
+    q.mixer.setVcaVolume("quiet", 0.5f); // the game's, on top
+    CHECK(closeTo(peakOf(renderLeft(q.mixer, 0.2), 0.1, 0.2), full * 0.25f, 0.002));
+    q.mixer.setBuses(f.buses); // read again: the game's stays
+    CHECK(closeTo(peakOf(renderLeft(q.mixer, 0.2), 0.1, 0.2), full * 0.25f, 0.002));
+    f.buses[0].vca.clear();
+    q.mixer.setBuses(f.buses);
+    CHECK(closeTo(peakOf(renderLeft(q.mixer, 0.2), 0.1, 0.2), full, 0.002));
+}
+
 void testSendCurve() {
     Quiet q;
     BusDef sfx = busDef("sfx");
@@ -999,6 +1023,7 @@ void mixingTests() {
     testReturns();
     testSends();
     testSendLoops();
+    testVca();
     testSendCurve();
     testEventEffects();
     testTails();

@@ -152,6 +152,9 @@ struct BusDef {
     // HDR: sounds more than this many dB under the loudest one on the bus (EventDef::loudness) aren't heard, the others keep their distance to it. 0 = off
     float hdrWindow = 0.0f, hdrRelease = 0.5f; // dB, seconds to come back after a loud sound
     float sub = 0.0f; // 0..1: how much of its lows goes to the subwoofer (LFE), on 5.1 and 7.1
+    // The VCA that holds this bus, and that fader's value ("vca NAME VOLUME" in the file). It turns the bus by it, on top of `volume`
+    std::string vca;
+    float vcaVolume = 1.0f;
 };
 // The numbers of a bus a snapshot can set (SnapshotSet::what). Not its volume: SnapshotBus has that
 struct BusKey {
@@ -671,6 +674,8 @@ public:
     void heard(std::vector<float>& out) const;
     void setAudition(const Audition& audition); // empty = everything sounds, as after init() and shutdown()
     void setBusVolume(std::string_view bus, float volume);
+    // The game's fader of a VCA, on top of the file's: one for several buses, wherever they are in the tree. 1 = as the file says
+    void setVcaVolume(std::string_view vca, float volume);
     float busVolume(std::string_view bus) const;
     void setMuted(bool muted);
     bool muted() const;

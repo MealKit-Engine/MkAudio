@@ -37,8 +37,8 @@ struct Biquad {
         const double w = 6.283185307179586 * hz / rate, c = std::cos(w), alpha = std::sin(w) * 0.7071067811865476;
         set((1.0 - c) * 0.5, 1.0 - c, (1.0 - c) * 0.5, 1.0 + alpha, -2.0 * c, 1.0 - alpha);
     }
-    void peak(double hz, double db, double rate) {
-        const double a = std::pow(10.0, db / 40.0), w = 6.283185307179586 * hz / rate, c = std::cos(w), alpha = std::sin(w) * 0.5; // Q 1
+    void peak(double hz, double db, double rate, double q = 1.0) {
+        const double a = std::pow(10.0, db / 40.0), w = 6.283185307179586 * hz / rate, c = std::cos(w), alpha = std::sin(w) / (2.0 * q);
         set(1.0 + alpha * a, -2.0 * c, 1.0 - alpha * a, 1.0 + alpha / a, -2.0 * c, 1.0 - alpha / a);
     }
     void shelf(double hz, double db, double rate, bool high) {
@@ -46,6 +46,12 @@ struct Biquad {
         const double k = 2.0 * std::sqrt(a) * std::sin(w) * 0.7071067811865476, sign = high ? -1.0 : 1.0;
         set(a * ((a + 1.0) - (a - 1.0) * c + k), sign * 2.0 * a * ((a - 1.0) - (a + 1.0) * c), a * ((a + 1.0) - (a - 1.0) * c - k),
             (a + 1.0) + (a - 1.0) * c + k, sign * -2.0 * ((a - 1.0) + (a + 1.0) * c), (a + 1.0) + (a - 1.0) * c - k);
+    }
+    // How loud a tone of this pitch comes out, times what it went in
+    double gainAt(double hz, double rate) const {
+        const double w = 6.283185307179586 * hz / rate, c1 = std::cos(w), s1 = std::sin(w), c2 = std::cos(2.0 * w), s2 = std::sin(2.0 * w);
+        const double nr = b0 + b1 * c1 + b2 * c2, ni = b1 * s1 + b2 * s2, dr = 1.0 + a1 * c1 + a2 * c2, di = a1 * s1 + a2 * s2;
+        return std::sqrt((nr * nr + ni * ni) / std::max(dr * dr + di * di, 1e-30));
     }
     void process(float* samples, uint32_t frames, uint32_t channels) {
         for (uint32_t f = 0; f < frames; ++f)

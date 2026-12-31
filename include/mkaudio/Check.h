@@ -95,6 +95,7 @@ enum class Issue : uint8_t {
     SynthRounds,     // one without an end in an event that comes round: it plays for its length in each round
     UnknownAction,   // a "do" line names an event, snapshot or track that isn't there
     ActionLoop,      // events that start each other at once, for ever
+    UnknownVca,      // a bus is held by a VCA that no "vca" line makes
     Memory,          // all clips together are over the budget (stays the last one)
 };
 inline constexpr uint32_t kMaxNesting = 8; // groups and tracks inside each other

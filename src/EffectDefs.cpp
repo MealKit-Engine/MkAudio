@@ -9,7 +9,7 @@
 namespace mkaudio {
 namespace {
 
-const char* const kNames[] = {"eq", "compressor", "echo", "reverb", "limiter", "distortion", "chorus", "flanger", "pitch", "tremolo", "radio", "convolution", "stereo", "filter", "gate", "phaser", "crusher"};
+const char* const kNames[] = {"eq", "compressor", "echo", "reverb", "limiter", "distortion", "chorus", "flanger", "pitch", "tremolo", "radio", "convolution", "stereo", "filter", "gate", "phaser", "crusher", "parametric", "multiband"};
 static_assert(std::size(kNames) == kEffectKinds);
 
 // The one table of effect values: the file, checkEvents, the mixer, the tool, snapshots and curves go by it. The order is that of EffectDef::values
@@ -64,6 +64,25 @@ constexpr EffectKey kCrusher[] = {
     {"bits", 1.0f, 16.0f, 8.0f, false, ""},
     {"sampleRate", 100.0f, 48000.0f, 11025.0f, true, "Hz"},
     {"mix", 0.0f, 1.0f, 1.0f, false, ""},
+};
+constexpr EffectKey kParametric[] = { // pitch, gain, width of each band
+    {"freq1", 20.0f, 20000.0f, 100.0f, true, "Hz"}, {"gain1", -24.0f, 24.0f, 0.0f, false, "dB"}, {"q1", 0.1f, 20.0f, 1.0f, true, ""},
+    {"freq2", 20.0f, 20000.0f, 500.0f, true, "Hz"}, {"gain2", -24.0f, 24.0f, 0.0f, false, "dB"}, {"q2", 0.1f, 20.0f, 1.0f, true, ""},
+    {"freq3", 20.0f, 20000.0f, 2000.0f, true, "Hz"}, {"gain3", -24.0f, 24.0f, 0.0f, false, "dB"}, {"q3", 0.1f, 20.0f, 1.0f, true, ""},
+    {"freq4", 20.0f, 20000.0f, 8000.0f, true, "Hz"}, {"gain4", -24.0f, 24.0f, 0.0f, false, "dB"}, {"q4", 0.1f, 20.0f, 1.0f, true, ""},
+};
+constexpr EffectKey kMultiband[] = {
+    {"lowSplit", 40.0f, 1000.0f, 200.0f, true, "Hz"},
+    {"highSplit", 1000.0f, 12000.0f, 2500.0f, true, "Hz"},
+    {"lowThreshold", -80.0f, 0.0f, -18.0f, false, "dB"},
+    {"midThreshold", -80.0f, 0.0f, -18.0f, false, "dB"},
+    {"highThreshold", -80.0f, 0.0f, -18.0f, false, "dB"},
+    {"ratio", 1.0f, 50.0f, 3.0f, true, ":1"},
+    {"attack", 0.0f, 1.0f, 0.01f, true, "s"},
+    {"release", 0.0f, 5.0f, 0.15f, true, "s"},
+    {"lowGain", -24.0f, 24.0f, 0.0f, false, "dB"},
+    {"midGain", -24.0f, 24.0f, 0.0f, false, "dB"},
+    {"highGain", -24.0f, 24.0f, 0.0f, false, "dB"},
 };
 constexpr EffectKey kLimiter[] = {{"ceiling", -60.0f, 0.0f, -1.0f, false, "dB"}};
 constexpr EffectKey kDistortion[] = {
@@ -154,6 +173,8 @@ std::span<const EffectKey> effectKeys(EffectKind kind) {
     case EffectKind::Gate: return kGate;
     case EffectKind::Phaser: return kPhaser;
     case EffectKind::Crusher: return kCrusher;
+    case EffectKind::Parametric: return kParametric;
+    case EffectKind::Multiband: return kMultiband;
     }
     return {};
 }

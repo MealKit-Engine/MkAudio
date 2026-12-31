@@ -247,7 +247,56 @@ void App::putBus(const BusDef& shown, const BusDef& edited) {
     BusDef base = was;
     if (SnapshotDef* s = recording()) recordEdit(base, *s, shown, edited);
     else base = edited;
-    if (busText(base) != busText(was)) makeBus(m_file, base.name) = base;
+    if (busText(base) != busText(was)) {
+        makeBus(m_file, base.name) = base;
+        applyVcas(m_file);
+    }
+}
+
+// ---------------------------------------------------------------- VCAs
+
+// Which VCA holds a bus, in its menu
+void App::drawVcaPick(BusDef& b) {
+    if (!ImGui::BeginMenu(tr("VCA fader"))) return;
+    ImGui::SetItemTooltip("%s", tr("One fader over several buses, wherever they are"));
+    if (ImGui::MenuItem(tr("none"), nullptr, b.vca.empty())) b.vca.clear(), b.vcaVolume = 1.0f;
+    for (const VcaDef& v : m_file.vcas)
+        if (ImGui::MenuItem(v.name.c_str(), nullptr, b.vca == v.name)) b.vca = v.name, b.vcaVolume = v.volume;
+    static char name[32] = {};
+    ImGui::SetNextItemWidth(140.0f * form::dpi());
+    if (ImGui::InputTextWithHint("##newvca", tr("new VCA"), name, sizeof(name), ImGuiInputTextFlags_EnterReturnsTrue) && validName(name)) {
+        if (std::none_of(m_file.vcas.begin(), m_file.vcas.end(), [&](const VcaDef& v) { return v.name == name; })) m_file.vcas.push_back({name, 1.0f});
+        b.vca = name;
+        const auto made = std::find_if(m_file.vcas.begin(), m_file.vcas.end(), [&](const VcaDef& v) { return v.name == b.vca; });
+        b.vcaVolume = made->volume;
+        name[0] = 0;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndMenu();
+}
+
+// The faders, above the buses
+void App::drawVcas() {
+    const float d = form::dpi();
+    int removed = -1;
+    for (int i = 0; i < static_cast<int>(m_file.vcas.size()); ++i) {
+        VcaDef& v = m_file.vcas[static_cast<size_t>(i)];
+        ImGui::PushID(i);
+        ImGui::AlignTextToFramePadding();
+        ImGui::Text("VCA %s", v.name.c_str());
+        ImGui::SameLine(110.0f * d);
+        ImGui::SetNextItemWidth(std::min(220.0f * d, ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() - ImGui::GetStyle().ItemSpacing.x));
+        if (gainSlider("##vca", v.volume)) applyVcas(m_file);
+        ImGui::SameLine();
+        if (iconButton(kIconRemove, tr("Remove"))) removed = i;
+        ImGui::PopID();
+    }
+    if (removed < 0) return;
+    const std::string gone = m_file.vcas[static_cast<size_t>(removed)].name;
+    m_file.vcas.erase(m_file.vcas.begin() + removed);
+    for (BusDef& b : m_file.buses)
+        if (b.vca == gone) b.vca.clear();
+    applyVcas(m_file);
 }
 
 // ---------------------------------------------------------------- Strips
@@ -483,6 +532,8 @@ void App::drawStrip(const Strip& strip, BusDef& b, const BusInfo& now, ImVec2 si
             }
             ImGui::Separator();
         }
+        drawVcaPick(b);
+        ImGui::Separator();
         const bool there = busIn(m_file, b.name) != nullptr;
         if (ImGui::MenuItem(iconFont ? (std::string(kIconRemove) + "  " + tr("Remove bus")).c_str() : tr("Remove bus"), nullptr, false, there)) m_busOp = [this, name = b.name] { removeBus(name); };
         ImGui::SetItemTooltip("%s", tr("A standard bus stays, without its settings"));
@@ -644,6 +695,7 @@ void App::drawBuses() {
         ImGui::SameLine();
         if (ImGui::Button(tr("Done"))) m_recording.clear();
     }
+    drawVcas();
     const ImVec2 top = ImGui::GetCursorScreenPos();
     if (faders) drawMixer(live);
     else drawBusTable(live);
@@ -719,6 +771,7 @@ void App::drawBusTable(const std::vector<BusInfo>& live) {
                 form::label(tr("Parent"));
                 parent();
             }
+            drawVcaPick(b);
             drawFixedEffects(b);
             drawFreeOrder(busOf(m_file, name));
             form::section(tr("Effects in your order"));
