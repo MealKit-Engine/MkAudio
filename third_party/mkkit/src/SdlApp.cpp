@@ -3,6 +3,7 @@
 #include "mkkit/AssetDrag.h"
 #include "mkkit/Caption.h"
 #include "mkkit/Crash.h"
+#include "mkkit/IdleLoop.h"
 #include "mkkit/KitText.h"
 #include "mkkit/Style.h"
 
@@ -57,9 +58,15 @@ int runSdlApp(const SdlAppDesc& desc, const CommonArgs& args, const SdlAppHooks&
         if (hooks.requestQuit) hooks.requestQuit();
         else running = false;
     };
+    IdleLoop idle;
+    const bool rests = args.frames == 0 && !goldenRun(); // automated runs draw as fast as they can
     while (running) {
+        if (rests)
+            if (const int ms = idle.pause(static_cast<double>(SDL_GetTicks()) / 1000.0, (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0))
+                SDL_WaitEventTimeout(nullptr, ms);
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
+            idle.input();
             ImGui_ImplSDL3_ProcessEvent(&event);
             if (event.type == SDL_EVENT_WINDOW_MOUSE_ENTER) expectAssetDrop();
             if (hooks.event) hooks.event(event);
@@ -81,7 +88,7 @@ int runSdlApp(const SdlAppDesc& desc, const CommonArgs& args, const SdlAppHooks&
             send(SDL_EVENT_DROP_COMPLETE, nullptr);
         }
         if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) {
-            SDL_Delay(10);
+            SDL_Delay(50);
             continue;
         }
         const Uint64 now = SDL_GetPerformanceCounter();
@@ -98,6 +105,7 @@ int runSdlApp(const SdlAppDesc& desc, const CommonArgs& args, const SdlAppHooks&
         updateAssetDrag();
         hooks.frame(dt);
         ImGui::Render();
+        if (rests) idle.drawn(drawDataHash(*ImGui::GetDrawData()), hooks.still && hooks.still());
         if (hooks.done && hooks.done()) running = false;
 
         if (hooks.title) {

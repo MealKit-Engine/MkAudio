@@ -413,6 +413,7 @@ int main(int argc, char** argv) {
     hooks.requestQuit = [&] { app.requestQuit(); };
     hooks.done = [&] { return app.canQuit(); };
     hooks.frame = [&](double dt) { app.frame(dt); };
+    hooks.still = [&] { return app.quiet(); };
     hooks.title = [&] { return app.title(); };
     hooks.stop = [&] { app.shutdown(); };
     // The layout folder keeps the name from before the MkAudio rename
