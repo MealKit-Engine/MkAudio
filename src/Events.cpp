@@ -741,6 +741,83 @@ bool loadEventFile(const std::string& path, EventFile& out, std::vector<ParseMes
     return parseEvents(text.str(), out, messages);
 }
 
+// The comment lines of the file being replaced, put into the new text: before the line each stood above. A comment inside a block whose
+// line is no longer written (a value back at its default) goes under the block's first line; one of a block that is gone goes with it.
+namespace {
+struct CommentLine {
+    std::string block, text; // block: "event <name>", "mixbus <name>" ...; empty before the first
+};
+
+std::vector<CommentLine> commentLines(std::string_view text) {
+    std::vector<CommentLine> out;
+    std::string block;
+    while (!text.empty()) {
+        const size_t end = text.find('\n');
+        std::string_view line = text.substr(0, end);
+        text.remove_prefix(end == std::string_view::npos ? text.size() : end + 1);
+        const size_t start = line.find_first_not_of(" \t\r");
+        if (start == std::string_view::npos) continue;
+        line = line.substr(start, line.find_last_not_of(" \t\r") + 1 - start);
+        const std::string_view word = line.substr(0, line.find_first_of(" \t"));
+        if (word == "preset" || word == "mixbus" || word == "snapshot" || word == "music" || word == "event") block = line;
+        out.push_back({block, std::string(line)});
+    }
+    return out;
+}
+
+std::string keepComments(std::string_view before, const std::string& written) {
+    const std::vector<CommentLine> old = commentLines(before);
+    const std::vector<CommentLine> lines = commentLines(written);
+    const auto wordOf = [](const std::string& l) { return l.substr(0, l.find_first_of(" \t")); };
+    std::vector<std::vector<std::string>> above(lines.size() + 1); // [n]: comments written above the n-th line that isn't empty
+    std::vector<std::string> pending;
+    std::string pendingBlock;
+    const auto place = [&](const CommentLine* anchor) {
+        size_t at = lines.size(), header = lines.size(), sameWord = lines.size();
+        if (anchor) {
+            // Above a block's first line, the comment belongs to that block, else to the one it stood in
+            const std::string& block = anchor->block == anchor->text ? anchor->block : pendingBlock;
+            for (size_t i = 0; i < lines.size(); ++i) {
+                if (lines[i].block != block) continue;
+                if (header == lines.size()) header = i;
+                if (lines[i].text == anchor->text) {
+                    at = i;
+                    break;
+                }
+                if (sameWord == lines.size() && wordOf(lines[i].text) == wordOf(anchor->text)) sameWord = i;
+            }
+            if (at == lines.size()) at = sameWord;
+            if (at == lines.size() && header < lines.size()) at = block.empty() ? header : header + 1;
+            if (at == lines.size() && !block.empty()) return pending.clear(); // the block is gone
+        }
+        above[at].insert(above[at].end(), pending.begin(), pending.end());
+        pending.clear();
+    };
+    for (const CommentLine& l : old) {
+        if (l.text[0] == '#') {
+            if (l.text.rfind("# MealKit audio events.", 0) == 0) continue; // the line writeEvents makes itself
+            if (pending.empty()) pendingBlock = l.block;
+            pending.push_back(l.text);
+        } else if (!pending.empty()) place(&l);
+    }
+    if (!pending.empty()) place(nullptr);
+
+    std::string out;
+    size_t n = 0;
+    std::string_view rest = written;
+    while (!rest.empty()) {
+        const size_t end = rest.find('\n');
+        const std::string_view line = rest.substr(0, end);
+        rest.remove_prefix(end == std::string_view::npos ? rest.size() : end + 1);
+        if (line.find_first_not_of(" \t\r") != std::string_view::npos)
+            for (const std::string& c : above[n++]) (out += c) += '\n';
+        (out += line) += '\n';
+    }
+    for (const std::string& c : above[lines.size()]) (out += c) += '\n';
+    return out;
+}
+} // namespace
+
 bool saveEventFile(const std::string& path, const EventFile& file) {
     const std::filesystem::path target = pathOf(path);
     std::filesystem::path temp = target;
@@ -748,7 +825,13 @@ bool saveEventFile(const std::string& path, const EventFile& file) {
     {
         std::ofstream out(temp, std::ios::binary | std::ios::trunc);
         if (!out) return false;
-        const std::string text = writeEvents(file);
+        std::string text = writeEvents(file);
+        std::ifstream in(target, std::ios::binary);
+        if (in) {
+            std::ostringstream before;
+            before << in.rdbuf();
+            text = keepComments(before.str(), text);
+        }
         out.write(text.data(), static_cast<std::streamsize>(text.size()));
         if (!out) return false;
     }
