@@ -52,7 +52,7 @@ jobs:
       # A window that no longer looks like tests/window: what it drew, and the differences in red
       - name: Window pictures of a failed test
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: window-pictures-${{ runner.os }}
           path: build/**/golden/*.png
