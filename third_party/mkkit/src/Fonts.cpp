@@ -2,9 +2,14 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <initializer_list>
+#include <iterator>
+#include <map>
 #include <string>
+#include <vector>
 
 namespace mkkit {
 namespace {
@@ -36,6 +41,26 @@ ImFont* addFirst(Candidates files, float size, bool merge) {
         if (ImFont* font = ImGui::GetIO().Fonts->AddFontFromFileTTF(file.path, size, &config)) return font;
     }
     return nullptr;
+}
+
+// addFirst, merged, for the large fonts of other scripts: the file is read once for both weights and kept while the program runs
+void addShared(Candidates files, float size) {
+    static std::map<std::string, std::vector<char>> cache;
+    for (const FontFile& file : files) {
+        if (!exists(file.path)) continue;
+        std::vector<char>& data = cache[file.path];
+        if (data.empty()) {
+            std::ifstream in(std::filesystem::path(std::u8string(file.path, file.path + std::strlen(file.path))), std::ios::binary);
+            data.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        }
+        if (data.empty()) continue;
+        ImFontConfig config;
+        config.MergeMode = true;
+        config.FontNo = static_cast<ImU32>(file.face);
+        config.GlyphExcludeRanges = kPrivateUse;
+        config.FontDataOwnedByAtlas = false;
+        if (ImGui::GetIO().Fonts->AddFontFromMemoryTTF(data.data(), static_cast<int>(data.size()), size, &config)) return;
+    }
 }
 
 // Pretendard as the host ships it: beside the icon font (a tool's folder, beside the executable) or in
@@ -102,11 +127,15 @@ const Fonts& loadFonts(const std::string& iconFont, float size) {
     const Candidates korean = {{"C:\\Windows\\Fonts\\malgun.ttf"}};
     const Candidates latinStrong = {{"C:\\Windows\\Fonts\\seguisb.ttf"}};
     const Candidates koreanStrong = {{"C:\\Windows\\Fonts\\malgunbd.ttf"}};
+    const Candidates japanese = {{"C:\\Windows\\Fonts\\YuGothM.ttc"}, {"C:\\Windows\\Fonts\\meiryo.ttc"}, {"C:\\Windows\\Fonts\\msgothic.ttc"}};
+    const Candidates chinese = {{"C:\\Windows\\Fonts\\msyh.ttc"}, {"C:\\Windows\\Fonts\\simsun.ttc"}};
 #elif defined(__APPLE__)
     const Candidates latin = {{"/System/Library/Fonts/Supplemental/Arial.ttf"}};
     const Candidates korean = {{"/System/Library/Fonts/AppleSDGothicNeo.ttc"}};
     const Candidates latinStrong = {{"/System/Library/Fonts/Supplemental/Arial Bold.ttf"}};
     const Candidates koreanStrong = {{"/System/Library/Fonts/AppleSDGothicNeo.ttc"}};
+    const Candidates japanese = {{"/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc"}};
+    const Candidates chinese = {{"/System/Library/Fonts/STHeiti Light.ttc"}, {"/System/Library/Fonts/Supplemental/Songti.ttc"}};
 #else
     // Noto Sans CJK is a collection: face 1 is its Korean one
     // Debian/Ubuntu paths first, then Arch (noto-fonts: /usr/share/fonts/noto, noto-fonts-cjk: /usr/share/fonts/noto-cjk,
@@ -133,7 +162,19 @@ const Fonts& loadFonts(const std::string& iconFont, float size) {
                                      {"/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", 1},
                                      {"/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc", 1},
                                      {"/usr/share/fonts/google-noto-cjk/NotoSansCJK-Bold.ttc", 1}};
+    // Face 0 of the same collection is the Japanese one and has the Chinese characters too
+    const Candidates japanese = {{"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"},
+                                 {"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"},
+                                 {"/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc"},
+                                 {"/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf"},
+                                 {"/usr/share/fonts/droid/DroidSansFallbackFull.ttf"}};
+    const Candidates chinese = {{"/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf"}, {"/usr/share/fonts/droid/DroidSansFallbackFull.ttf"}};
 #endif
+    // Behind the Korean font, for names and texts in Japanese and Chinese (project, file and player names)
+    const auto addOtherScripts = [&] {
+        addShared(japanese, size);
+        addShared(chinese, size);
+    };
     g_fonts = {};
     g_fonts.regular = addText(bundled(iconFont, "Pretendard-Regular.ttf"), latin, size);
     if (!g_fonts.regular) {
@@ -142,10 +183,12 @@ const Fonts& loadFonts(const std::string& iconFont, float size) {
         g_fonts.regular = ImGui::GetIO().Fonts->AddFontDefaultVector(&config);
     }
     addFirst(korean, size, true);
+    addOtherScripts();
     g_fonts.icons = addIcons(iconFont, size, g_fonts.regular);
     g_fonts.semibold = addText(bundled(iconFont, "Pretendard-SemiBold.ttf"), latinStrong, size);
     if (g_fonts.semibold) {
         addFirst(koreanStrong, size, true);
+        addOtherScripts();
         addIcons(iconFont, size, g_fonts.semibold);
     } else {
         g_fonts.semibold = g_fonts.regular;
