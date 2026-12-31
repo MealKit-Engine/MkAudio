@@ -1180,6 +1180,8 @@ void App::drawEventRules(EventDef& e) {
 
     drawEventMarkers(e);
 
+    drawEventActions(e);
+
     // ---- When it starts, ends and comes again
     summary.clear();
     if (e.chance != 1.0f) part(trf("%.0f%% of the time", static_cast<double>(e.chance) * 100.0));

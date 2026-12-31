@@ -5,6 +5,7 @@
 #include "mkaudio/Mixer.h"
 
 #include "BusEffects.h"
+#include "EventText.h"
 #include "Effects.h"
 #include "Lowpass.h"
 #include "MiniaudioConfig.h"
@@ -532,6 +533,7 @@ struct Voice {
     bool stinger = false; // Mixer::stinger: music may duck under it
     bool waiting = false; // repeating event between two clips
     double nextAt = 0.0;  // when the next one plays
+    Handle leader; // the sound this one stays with (an action's "with")
     bool paused = false;
     uint64_t pausedAt = 0; // engine frame
     double from = 0.0;     // point of the clip it starts at (seek before it is mixed), seconds
@@ -845,6 +847,20 @@ struct Mixer::Impl {
     Handle request(std::string_view name, bool spatial, Vec3 position, std::initializer_list<Param> params);
     Handle request(std::string_view name, bool spatial, Vec3 position, const Param* params, size_t count);
     void stop(Handle h, float fadeSeconds);
+    // MixerActions.cpp: what events do beside sounding
+    struct DueAction {
+        ActionDef action;
+        double due = 0.0;
+        Handle source;
+        Vec3 position;
+        bool spatial = false;
+        std::vector<GivenParam> params;
+    };
+    std::vector<DueAction> waiting; // in the order they were noted
+    void queueActions(const Voice& v, ActionWhen when);
+    void dropActions(Handle source); // the start actions that still wait
+    void runActions(Mixer& mixer);
+    void followLeaders();
     // Requests waiting to start: per-event cooldown, concurrency limit (what to cut on overflow), same-frame grouping (loudest first)
     void startPending();
     // Picking voices to actually mix: priority × audibility. Other loops become virtual (only the playback position is counted), short sounds are cut

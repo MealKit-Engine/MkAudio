@@ -631,6 +631,7 @@ void Mixer::shutdown() {
     m->loadedBanks.clear();
     m->musicWait.reset();
     m->lines.clear();
+    m->waiting.clear();
     m->line = {};
     m->lineFree = 0.0;
     m->dialogues.clear();
@@ -781,6 +782,7 @@ void Mixer::stopAll() {
         if (m->voices[i].used) m->endVoice(m->voices[i], EndReason::Stopped);
     for (auto& w : m->tails) m->cutTail(*w);
     m->lines.clear();
+    m->waiting.clear(); // "stop everything" isn't a sound that is over
 }
 
 void Mixer::loadBank(std::string_view bank) {
@@ -1011,7 +1013,9 @@ void Mixer::update(double dt) {
     if (!m->ahead.empty()) m->runReads();
     m->updateLines();
     m->startPending();
+    m->followLeaders();
     m->manageVoices(dt);
+    m->runActions(*this); // what they start begins with the next update
     if (!m->tails.empty()) m->runTails();
     m->timeLineSubtitle();
     if (m->speaks) m->talk(dt);

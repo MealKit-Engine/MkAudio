@@ -51,6 +51,7 @@ bool whatItems(SnapshotDef& s, const BusDef& bus, const std::string& now, std::s
 } // namespace
 
 void App::renameSnapshot(const std::string& from, const std::string& to) {
+    renameActionTargets(m_file, ActionKind::Snapshot, from, to);
     for (std::string* name : {&m_recording, &m_output})
         if (*name == from) *name = to;
     // The mixer keeps by name what is on, and how much of it. An output preset follows m_output

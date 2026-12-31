@@ -88,6 +88,7 @@ struct EventDef {
     std::vector<ParamDef> params;
     std::vector<ModulatorDef> modulators;
     std::vector<CurveDef> curves;
+    std::vector<ActionDef> actions; // in file order
     std::vector<NodeDef> nodes; // clips, groups and tracks, in file order; those directly in the event come after `clips`
     std::vector<MarkerDef> markers;
     float chance = 1.0f; // 0..1, how often a play sounds

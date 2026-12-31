@@ -310,6 +310,130 @@ struct StereoEffect : Effect {
     }
 };
 
+struct FilterEffect : Effect {
+    uint32_t rate;
+    float set[4] = {-1.0f, -1.0f, -1.0f, -1.0f};
+    Biquad filter;
+    explicit FilterEffect(uint32_t r) : rate(r) {}
+    void process(float* s, uint32_t frames, uint32_t channels, const float* v) override {
+        if (!std::equal(v, v + 4, set)) {
+            std::copy(v, v + 4, set);
+            const long type = std::lround(v[0]);
+            const double w = kTurn * std::min(static_cast<double>(v[1]), rate * 0.45) / rate, c = std::cos(w);
+            const double alpha = std::sin(w) / (2.0 * std::max(static_cast<double>(v[2]), 0.1)), a = std::pow(10.0, static_cast<double>(v[3]) / 40.0);
+            switch (type) {
+            case 1: filter.set((1.0 + c) * 0.5, -(1.0 + c), (1.0 + c) * 0.5, 1.0 + alpha, -2.0 * c, 1.0 - alpha); break;
+            case 2: filter.set(alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * c, 1.0 - alpha); break;
+            case 3: filter.set(1.0, -2.0 * c, 1.0, 1.0 + alpha, -2.0 * c, 1.0 - alpha); break;
+            case 4: filter.set(1.0 + alpha * a, -2.0 * c, 1.0 - alpha * a, 1.0 + alpha / a, -2.0 * c, 1.0 - alpha / a); break;
+            default: filter.set((1.0 - c) * 0.5, 1.0 - c, (1.0 - c) * 0.5, 1.0 + alpha, -2.0 * c, 1.0 - alpha); break;
+            }
+        }
+        filter.process(s, frames, channels);
+    }
+    void clear() override { filter.clear(); }
+};
+
+struct GateEffect : Effect {
+    uint32_t rate;
+    float level = 0.0f, open = 0.0f, held = 0.0f; // detector, 0..1 of the way open, seconds left
+    float lowest = 1.0f;
+    explicit GateEffect(uint32_t r) : rate(r) {}
+    void process(float* s, uint32_t frames, uint32_t channels, const float* v) override {
+        const float threshold = gainOf(v[0]), closed = gainOf(v[1]), step = 1.0f / static_cast<float>(rate);
+        const float up = v[2] > 0.0f ? step / v[2] : 1.0f, down = v[4] > 0.0f ? step / v[4] : 1.0f;
+        const float fall = std::exp(-step / 0.01f); // of the detector, so that a low tone doesn't close it between its peaks
+        float least = 1.0f;
+        for (uint32_t f = 0; f < frames; ++f, s += channels) {
+            float peak = 0.0f;
+            for (uint32_t c = 0; c < channels; ++c) peak = std::max(peak, std::fabs(s[c]));
+            level = std::max(peak, level * fall);
+            const bool over = level >= threshold;
+            held = over ? v[3] : std::max(held - step, 0.0f);
+            open = over || held > 0.0f ? std::min(open + up, 1.0f) : std::max(open - down, 0.0f);
+            const float gain = closed + (1.0f - closed) * open;
+            least = std::min(least, gain);
+            for (uint32_t c = 0; c < channels; ++c) s[c] *= gain;
+        }
+        lowest = least;
+    }
+    void clear() override {
+        level = open = held = 0.0f;
+        lowest = 1.0f;
+    }
+    float gain() const override { return lowest; }
+};
+
+// Six all-pass filters in a row whose frequency swings, mixed with the sound: notches that move. The right side a quarter of a turn on
+struct PhaserEffect : Effect {
+    static constexpr int kStages = 6;
+    uint32_t rate;
+    double phase = 0.0;
+    float coefficient[2] = {}, x[2][kStages] = {}, y[2][kStages] = {}, last[2] = {};
+    uint32_t until = 0; // frames until the sweep is worked out again
+    explicit PhaserEffect(uint32_t r) : rate(r) {}
+    void process(float* s, uint32_t frames, uint32_t channels, const float* v) override {
+        const double step = kTurn * static_cast<double>(v[0]) / rate;
+        for (uint32_t f = 0; f < frames; ++f, s += channels) {
+            if (until == 0) {
+                until = 16;
+                for (int c = 0; c < 2; ++c) {
+                    const double wave = 0.5 + 0.5 * (c ? std::cos(phase) : std::sin(phase));
+                    const double hz = 200.0 * std::pow(20.0, wave * static_cast<double>(v[1])); // 200 Hz to 4 kHz
+                    const double t = std::tan(kTurn * 0.5 * hz / rate);
+                    coefficient[c] = static_cast<float>((t - 1.0) / (t + 1.0));
+                }
+            }
+            --until;
+            for (uint32_t c = 0; c < 2; ++c) {
+                float at = s[c] + v[2] * last[c];
+                for (int i = 0; i < kStages; ++i) {
+                    const float out = coefficient[c] * at + x[c][i] - coefficient[c] * y[c][i];
+                    x[c][i] = at;
+                    y[c][i] = out;
+                    at = out;
+                }
+                last[c] = at;
+                s[c] += v[3] * (at - s[c]);
+            }
+            phase += step;
+            if (phase >= kTurn) phase -= kTurn;
+        }
+    }
+    void clear() override {
+        phase = 0.0;
+        until = 0;
+        for (int c = 0; c < 2; ++c) {
+            last[c] = 0.0f;
+            for (int i = 0; i < kStages; ++i) x[c][i] = y[c][i] = 0.0f;
+        }
+    }
+};
+
+struct CrusherEffect : Effect {
+    uint32_t rate;
+    double due = 1.0; // of the next sample that is taken
+    float held[kMaxChannels] = {};
+    explicit CrusherEffect(uint32_t r) : rate(r) {}
+    void process(float* s, uint32_t frames, uint32_t channels, const float* v) override {
+        const float steps = std::pow(2.0f, std::round(v[0]) - 1.0f);
+        const double step = std::min(static_cast<double>(v[1]) / rate, 1.0);
+        for (uint32_t f = 0; f < frames; ++f, s += channels) {
+            due += step;
+            const bool take = due >= 1.0;
+            if (take) due -= std::floor(due);
+            for (uint32_t c = 0; c < channels; ++c) {
+                if (take) held[c] = std::round(s[c] * steps) / steps;
+                s[c] += v[2] * (held[c] - s[c]);
+            }
+        }
+    }
+    void clear() override {
+        due = 1.0;
+        std::fill(held, held + kMaxChannels, 0.0f);
+    }
+};
+
 std::unique_ptr<Effect> make(const EffectDef& d, const ChainNeeds& needs) {
     switch (d.kind) {
     case EffectKind::Eq: return std::make_unique<EqEffect>(needs.rate);
@@ -328,6 +452,10 @@ std::unique_ptr<Effect> make(const EffectDef& d, const ChainNeeds& needs) {
         return impulse ? std::make_unique<ConvolutionEffect>(std::move(impulse)) : nullptr;
     }
     case EffectKind::Stereo: return std::make_unique<StereoEffect>(needs.rate, needs.headphones);
+    case EffectKind::Filter: return std::make_unique<FilterEffect>(needs.rate);
+    case EffectKind::Gate: return std::make_unique<GateEffect>(needs.rate);
+    case EffectKind::Phaser: return std::make_unique<PhaserEffect>(needs.rate);
+    case EffectKind::Crusher: return std::make_unique<CrusherEffect>(needs.rate);
     }
     return nullptr;
 }
@@ -417,6 +545,7 @@ double Chain::ringing() const {
         double seconds = 0.05; // the longest of the short ones
         if (slot->kind == EffectKind::Echo) seconds = static_cast<double>(slot->want[0].load(std::memory_order_relaxed));
         if (slot->kind == EffectKind::Convolution) seconds = slot->seconds;
+        if (slot->kind == EffectKind::Gate) seconds = static_cast<double>(slot->want[3].load(std::memory_order_relaxed)) + 0.05;
         longest += seconds;
     }
     return longest;

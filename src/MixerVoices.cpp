@@ -388,6 +388,7 @@ void Mixer::Impl::start(Voice& v, bool sounds) {
     if (wait > 0.0f) v.startAt = std::max<uint64_t>(v.startAt, engineFrame()) + frames(wait);
     e.lastPlay = time;
     ++stats.playsThisFrame;
+    if (!d.actions.empty()) queueActions(v, ActionWhen::Start);
     if (!bankLoaded(d.bank) && !d.stream && !e.warned && !isLoading(d.bank) && !(e.clips.empty() && e.program && e.program->clips.empty())) {
         e.warned = true;
         log(LogLevel::Warn, "event " + d.name + " plays from disk: bank " + d.bank + " isn't loaded");
@@ -538,6 +539,7 @@ Handle Mixer::Impl::request(std::string_view name, bool spatial, Vec3 position, 
         if (v.used) continue;
         v.used = true;
         v.pending = true;
+        v.leader = {};
         v.real = v.fading = false;
         v.eventName = e->def.name;
         v.event = static_cast<uint32_t>(e - events.data());

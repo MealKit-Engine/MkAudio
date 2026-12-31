@@ -39,6 +39,10 @@ const char* effectText(EffectKind kind) {
     case EffectKind::Radio: return tr("Radio");
     case EffectKind::Convolution: return tr("Convolution");
     case EffectKind::Stereo: return tr("Stereo width");
+    case EffectKind::Filter: return tr("Filter");
+    case EffectKind::Gate: return tr("Noise gate");
+    case EffectKind::Phaser: return tr("Phaser");
+    case EffectKind::Crusher: return tr("Bit crusher");
     }
     return "";
 }
@@ -60,6 +64,10 @@ const char* effectAbout(EffectKind kind) {
     case EffectKind::Radio: return tr("A walkie-talkie: narrow, driven, with noise");
     case EffectKind::Convolution: return tr("The sound of a real room or thing, from a recording of it");
     case EffectKind::Stereo: return tr("Wider or narrower, and for headphones some of each side on the other");
+    case EffectKind::Filter: return tr("Cuts or lifts around one pitch, with a resonance to sweep");
+    case EffectKind::Gate: return tr("Silent while it is quieter than the threshold: cuts hiss and tails");
+    case EffectKind::Phaser: return tr("Notches that wander through the sound: a swirl");
+    case EffectKind::Crusher: return tr("Fewer bits and a lower sample rate: old consoles, broken radios");
     }
     return "";
 }
@@ -96,6 +104,13 @@ const char* simpleKeyText(std::string_view key) {
     if (key == "noise") return tr("Noise");
     if (key == "gain") return tr("Gain");
     if (key == "cross") return tr("Crossfeed");
+    if (key == "type") return tr("Type");
+    if (key == "cutoff") return tr("Frequency");
+    if (key == "q") return tr("Resonance");
+    if (key == "range") return tr("Turns down by");
+    if (key == "hold") return tr("Hold");
+    if (key == "bits") return tr("Bits");
+    if (key == "sampleRate") return tr("Sample rate");
     if (key == "on") return tr("on");
     return nullptr;
 }
@@ -103,6 +118,8 @@ const char* simpleKeyText(std::string_view key) {
 const char* keyAbout(EffectKind kind, std::string_view key) {
     if (key == "highpass") return tr("Cuts everything lower than this: rumble under voices, for example");
     if (key == "makeup") return tr("Volume added after it");
+    if (kind == EffectKind::Filter && key == "gain") return tr("Only of a peak: how much it lifts or cuts");
+    if (kind == EffectKind::Gate && key == "hold") return tr("How long it stays open after the sound gets quiet");
     if (kind == EffectKind::Echo && key == "feedback") return tr("How much of each repeat comes back");
     if (kind == EffectKind::Flanger && key == "feedback") return tr("How sharp it is. Below 0 it sounds hollow");
     if (kind == EffectKind::Echo && key == "mix") return tr("How loud the repeats are");
@@ -193,6 +210,17 @@ bool doubleClicked() {
 } // namespace
 
 bool keySlider(const char* id, const EffectKey& key, float& value) {
+    if (key.choices) {
+        const char* const names[] = {tr("Low-pass"), tr("High-pass"), tr("Band-pass"), tr("Notch"), tr("Peak")}; // of a filter's type, the only choice so far
+        const int now = std::clamp(static_cast<int>(std::lround(value)), 0, 4);
+        bool picked = false;
+        if (ImGui::BeginCombo(id, names[now])) {
+            for (int i = 0; i < 5; ++i)
+                if (ImGui::Selectable(names[i], i == now)) value = static_cast<float>(i), picked = true;
+            ImGui::EndCombo();
+        }
+        return picked;
+    }
     const std::string format = keyFormat(key, value);
     bool changed = form::slider(id, &value, key.min, key.max, format.c_str(), key.log ? ImGuiSliderFlags_Logarithmic : 0);
     if (changed) dragged(value, key.log ? std::max(std::fabs(value), 0.01f) * 10.0f : key.max - key.min);
@@ -224,11 +252,11 @@ bool effectMenu(EffectKind& picked) {
             ImGui::SetItemTooltip("%s", effectAbout(k));
         }
     };
-    group(tr("Tone"), {EffectKind::Eq});
-    group(tr("Dynamics"), {EffectKind::Compressor, EffectKind::Limiter});
+    group(tr("Tone"), {EffectKind::Eq, EffectKind::Filter});
+    group(tr("Dynamics"), {EffectKind::Compressor, EffectKind::Limiter, EffectKind::Gate});
     group(tr("Space"), {EffectKind::Reverb, EffectKind::Convolution, EffectKind::Echo, EffectKind::Stereo});
-    group(tr("Movement"), {EffectKind::Chorus, EffectKind::Flanger, EffectKind::Tremolo});
-    group(tr("Character"), {EffectKind::Distortion, EffectKind::Radio, EffectKind::Pitch});
+    group(tr("Movement"), {EffectKind::Chorus, EffectKind::Flanger, EffectKind::Phaser, EffectKind::Tremolo});
+    group(tr("Character"), {EffectKind::Distortion, EffectKind::Crusher, EffectKind::Radio, EffectKind::Pitch});
     return any;
 }
 

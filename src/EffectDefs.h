@@ -16,6 +16,7 @@ uint32_t effectKeyNamed(EffectKind kind, std::string_view name); // its number i
 constexpr size_t kBusEffectKeys = 15; // of busKeys(): those of the fixed equalizer, compressor and echo
 const BusKey* busKeyNamed(std::string_view name);
 float clampTo(const EffectKey& key, float value); // NaN: the initial value
+std::string choiceName(const EffectKey& key, float value); // of a key with choices
 
 // "<id>.<key> <value>": -1 unknown key, 0 bad value, 1 read
 int setEffectValue(EffectDef& effect, std::string_view key, const std::string& value);

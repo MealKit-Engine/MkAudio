@@ -1160,6 +1160,7 @@ void testDropNumbers() {
 }
 
 void formatTests(); // FormatTests.cpp
+void actionTests(); // ActionTests.cpp
 void paramTests();  // ParamTests.cpp
 void structureTests(); // StructureTests.cpp
 void workflowTests(); // WorkflowTests.cpp
@@ -1235,6 +1236,7 @@ int main(int argc, char** argv) {
     steamTests();
 #endif
     testDropNumbers();
+    actionTests();
     testEventFile3();
     testContainersAndTiming();
     testDistance();

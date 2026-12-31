@@ -182,6 +182,10 @@ Notice Mixer::Impl::noticeOf(const Voice& v, NoticeKind kind, uint64_t frame) co
 }
 
 void Mixer::Impl::endVoice(Voice& v, EndReason why, bool look) {
+    if (look && !v.pending && why != EndReason::Dropped) { // !look: its definition is gone
+        if (why != EndReason::Finished && !waiting.empty()) dropActions(handleOf(static_cast<uint32_t>(&v - voices.get())));
+        if (!events[v.event].def.actions.empty()) queueActions(v, ActionWhen::End);
+    }
     if ((noticeMask & kVoiceNotices) != 0) {
         const uint64_t now = engineFrame();
         if (look && why != EndReason::Dropped) watch(v, now); // what came before its end
