@@ -282,15 +282,10 @@ void App::headerDialog() {
             for (const std::string& line : *lines)
                 if (line.rfind("file ", 0) == 0) start = line.substr(5);
     if (start.empty()) start = utf8Of(pathOf(m_project) / "mealkit_sounds.h");
-    static const SDL_DialogFileFilter filters[] = {{"C++", "h;hpp"}};
-    SDL_ShowSaveFileDialog(
-        [](void* user, const char* const* files, int) {
-            if (!files || !files[0]) return;
-            App& app = *static_cast<App*>(user);
-            std::lock_guard<std::mutex> lock(app.m_pendingMutex);
-            app.m_pendingHeader = files[0];
-        },
-        this, static_cast<SDL_Window*>(window), filters, 1, start.c_str());
+    askForFile([this](const std::string& file) {
+        if (!m_project.empty()) writeNames(file);
+    });
+    m_dialog.saveFile(window, {{"C++", "h;hpp"}}, start);
 }
 
 void App::writeNames(const std::string& path) {

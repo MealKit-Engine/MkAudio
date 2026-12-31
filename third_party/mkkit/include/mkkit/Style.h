@@ -12,15 +12,23 @@ namespace mkkit {
 inline ImVec4 rgb(unsigned v, float a = 1.0f) {
     return ImVec4(((v >> 16) & 0xFF) / 255.0f, ((v >> 8) & 0xFF) / 255.0f, (v & 0xFF) / 255.0f, a);
 }
-inline ImVec4 gray(int step) { return rgb(tokens::kGray[step < 1 ? 1 : step > 12 ? 12 : step]); }
-inline ImVec4 textStrong() { return rgb(tokens::kTextStrong); } // active tab, selected row, panel title
-inline ImVec4 accent() { return rgb(tokens::kAccent); }
-inline ImVec4 accentHover() { return rgb(tokens::kAccentHover); }
-inline ImVec4 accentDown() { return rgb(tokens::kAccentDown); }
-inline ImVec4 focus() { return rgb(tokens::kFocus); }
-inline ImVec4 warning() { return rgb(tokens::kWarning); }
-inline ImVec4 danger() { return rgb(tokens::kDanger); }
-inline ImVec4 good() { return rgb(tokens::kGood); }
+
+// The look the user picked (Appearance.h keeps it): dark is the suite's default
+enum class Theme { Dark, Light, Contrast };
+void setTheme(Theme theme); // the colors below at once; Dear ImGui's own with the next applyStyle
+Theme theme();
+const tokens::Colors& colors(); // of the current theme
+
+inline ImVec4 gray(int step) { return rgb(colors().gray[step < 1 ? 1 : step > 12 ? 12 : step]); }
+inline ImVec4 textStrong() { return rgb(colors().textStrong); } // active tab, selected row, panel title
+inline ImVec4 onAccent() { return rgb(colors().onAccent); }     // text and marks on the accent
+inline ImVec4 accent() { return rgb(colors().accent); }
+inline ImVec4 accentHover() { return rgb(colors().accentHover); }
+inline ImVec4 accentDown() { return rgb(colors().accentDown); }
+inline ImVec4 focus() { return rgb(colors().focus); }
+inline ImVec4 warning() { return rgb(colors().warning); }
+inline ImVec4 danger() { return rgb(colors().danger); }
+inline ImVec4 good() { return rgb(colors().good); }
 
 // The two kinds of screens of TOOL_DESIGN section 1
 enum class Screen {
@@ -31,5 +39,10 @@ enum class Screen {
 
 // Resets the style to the suite theme at the given scale (the display's times the user's). Between two frames it can change at any time
 void applyStyle(float scale, Screen screen = Screen::Work);
+
+// The user's text size (Appearance.h) on top of the scale: 1 is the type ramp as it is. Kept by applyStyle. Rows and boxes whose height is
+// given in pixels and hold text multiply it by this
+void setTextScale(float scale); // clamped to 0.75 .. 2
+float textScale();
 
 } // namespace mkkit

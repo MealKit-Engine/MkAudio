@@ -221,11 +221,11 @@ WaveEdit waveEditor(WaveView& view, const FineWave* fine, const std::vector<floa
     }
     const float x0 = xOf(from), x1 = xOf(to);
     if (shape.trims) {
-        const ImU32 off = faded(ImVec4(0, 0, 0, 1), 0.55f), line = ImGui::GetColorU32(mkkit::textStrong());
+        const ImU32 off = faded(mkkit::gray(1), 0.7f), line = ImGui::GetColorU32(mkkit::textStrong());
         if (x0 > min.x) draw.AddRectFilled(min, ImVec2(x0, max.y), off); // what doesn't play
         if (x1 < max.x) draw.AddRectFilled(ImVec2(x1, min.y), max, off);
         const float in = xOf(from + shape.fadeIn), away = xOf(to - shape.fadeOut);
-        const ImU32 dark = faded(ImVec4(0, 0, 0, 1), 0.4f);
+        const ImU32 dark = faded(mkkit::gray(1), 0.5f);
         if (shape.fadeIn > 0.0) draw.AddTriangleFilled(ImVec2(x0, min.y), ImVec2(in, min.y), ImVec2(x0, bottom), dark), draw.AddLine(ImVec2(x0, bottom), ImVec2(in, min.y), line, d);
         if (shape.fadeOut > 0.0) draw.AddTriangleFilled(ImVec2(away, min.y), ImVec2(x1, min.y), ImVec2(x1, bottom), dark), draw.AddLine(ImVec2(away, min.y), ImVec2(x1, bottom), line, d);
         const auto edge = [&](float x, bool on) { draw.AddRectFilled(ImVec2(x - (on ? 1.5f : 0.75f) * d, min.y), ImVec2(x + (on ? 1.5f : 0.75f) * d, max.y - band), on ? played : line); };
@@ -259,7 +259,7 @@ WaveEdit waveEditor(WaveView& view, const FineWave* fine, const std::vector<floa
             const bool on = static_cast<int>(i) == hotMark;
             const ImU32 color = ImGui::GetColorU32(on ? mkkit::textStrong() : mkkit::accentHover());
             draw.AddLine(ImVec2(x, min.y), ImVec2(x, bottom), color, (on ? 2.0f : 1.0f) * d);
-            draw.AddRectFilled(ImVec2(x, bottom - lineHeight), ImVec2(x + 6.0f * d + ImGui::CalcTextSize(m.name.c_str()).x, bottom), faded(ImVec4(0, 0, 0, 1), 0.55f), 2.0f * d);
+            draw.AddRectFilled(ImVec2(x, bottom - lineHeight), ImVec2(x + 6.0f * d + ImGui::CalcTextSize(m.name.c_str()).x, bottom), faded(mkkit::gray(1), 0.7f), 2.0f * d);
             draw.AddText(ImVec2(x + 3.0f * d, bottom - lineHeight), color, m.name.c_str());
         }
     if (playhead >= 0.0) draw.AddRectFilled(ImVec2(xOf(playhead) - 0.5f * d, min.y), ImVec2(xOf(playhead) + 0.5f * d, max.y), ImGui::GetColorU32(mkkit::textStrong()));

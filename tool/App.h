@@ -18,7 +18,9 @@
 #include "mkaudio/Session.h"
 
 #include <imgui.h> // ImVec2
+#include <mkkit/AssetPicker.h>
 #include <mkkit/AssetRename.h>
+#include <mkkit/FileDialog.h>
 #include <mkkit/ProjectIcons.h>
 #include <mkkit/Projects.h>
 #include <mkkit/Shell.h>
@@ -48,6 +50,7 @@
 // MkAudio: authoring tool for sound designers. Edits the project's assets/sounds.events (read by the game as is),
 // previews with the runtime (mkaudio::Mixer), and plays in a running game/editor and watches state over the live connection.
 union SDL_Event;
+struct SDL_Window;
 
 namespace mkaudio::tool {
 
@@ -80,12 +83,9 @@ public:
     void requestQuit() { m_quitAsked = true; }
     bool canQuit() const { return m_quitConfirmed; }
     std::string title() const;
-    // Project passed from another thread (folder picker dialog)
-    void setPendingProject(const std::string& dir);
     void select(const std::string& event); // selects the event with this name (command line --select)
     enum class FileAsk : uint8_t { ImportTable, ExportTable, ExportMissing, OpenSession, SaveSession, RenderSynth };
-    void answerFile(FileAsk what, const std::string& path); // of a file dialog, from another thread
-    void* window = nullptr; // SDL_Window* (dialog parent)
+    SDL_Window* window = nullptr; // parent of dialogs
     SDL_Renderer* renderer = nullptr;
     bool iconFont = false;  // the icon font merged into the UI font (mkkit/Fonts.h)
     std::string languageOverride; // --lang: used instead of the suite language, which isn't followed then
@@ -284,14 +284,14 @@ private:
     };
     std::vector<Fine> m_fines;
     std::map<std::string, WaveView> m_waveViews;
-    enum class DropPlace : uint8_t { List, Event, Music, Voices };
+    enum class DropPlace : uint8_t { List, Event, Music, Voices, None };
     struct Drop {
         std::vector<std::string> files;
         uintmax_t bytes = 0;
         DropPlace place = DropPlace::List;
         std::string folder, bus; // of the row it fell on
     };
-    DropPlace dropPlace() const;
+    DropPlace dropPlace(bool exactly = false) const; // exactly: None beside the panels that take files
     void updateDrops();
     void takeDrop(const Drop& drop);
     void drawDropDialog();
@@ -401,7 +401,6 @@ private:
     bool m_callbacksShown = false, m_callbackBeats = true;
     void headerDialog();
     void writeNames(const std::string& path);
-    std::string m_pendingHeader; // the path comes from another thread (m_pendingMutex)
     bool blockPlays(const EventDef& e, const Block& b) const;
     Line m_line;
     bool m_timelineShown = false;
@@ -622,7 +621,6 @@ private:
     void askFile(FileAsk what);
     void tookFile(FileAsk what, const std::string& path);
     void drawImportDialog();
-    std::vector<std::pair<FileAsk, std::string>> m_pendingFiles; // from another thread (m_pendingMutex)
     void planAgain();
     std::optional<ImportPlan> m_import;
     Table m_importTable; // that it is made from
@@ -943,7 +941,7 @@ private:
     // Export Event to WAV
     void exportDialog();
     void exportWav(const std::string& path);
-    std::string m_exportEvent, m_pendingExport; // the path comes from another thread (m_pendingMutex)
+    std::string m_exportEvent;
     // Values for the parameters of the selected event, by name. One that isn't here has its default, or is measured (ParamDef::source)
     std::map<std::string, float> m_params;
     static std::vector<ParamDef> previewParams(const EventDef& e);
@@ -978,7 +976,12 @@ private:
     double m_time = 0.0;
     bool m_layoutDone = false, m_resetLayout = false;
     bool m_quitAsked = false, m_quitConfirmed = false;
-    std::string m_pendingProject;
+    // One file dialog at a time, and what its answer is for
+    void askForFile(std::function<void(const std::string&)> then);
+    mkkit::FileDialog m_dialog;
+    std::function<void(const std::string&)> m_dialogThen;
+    void drawAssets(); // the project's sound files: to hear, and to drag into an event, the music, a recording or another tool
+    mkkit::AssetPicker m_assets;
     std::vector<std::string> m_audioLog; // the mixer's warnings, shown next frame
     std::mutex m_pendingMutex;
 };

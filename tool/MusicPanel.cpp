@@ -213,13 +213,13 @@ void App::drawMusicTransport(MusicDef& d, bool onDeck) {
             if (std::exchange(begun, true)) form::sameLineIfFits(buttonWidth(s.name.c_str()));
             ImGui::PushID(i);
             const bool now = plays && info.section == s.name;
-            if (now) ImGui::PushStyleColor(ImGuiCol_Button, mkkit::accent());
+            if (now) ImGui::PushStyleColor(ImGuiCol_Button, mkkit::accent()), ImGui::PushStyleColor(ImGuiCol_Text, mkkit::onAccent());
             if (ImGui::Button(s.name.c_str())) {
                 if (plays) m_mixer.musicGoTo(s.name, Quantize::Bar);
                 else playMusic(std::string(d.name), static_cast<double>(s.from));
                 m_sectionShown = s.name;
             }
-            if (now) ImGui::PopStyleColor();
+            if (now) ImGui::PopStyleColor(2);
             if (musicInGames() && ImGui::BeginPopupContextItem("##section")) {
                 if (ImGui::MenuItem(tr("Go there in the game"))) musicInGame("section=" + urlEncode(s.name) + "&at=bar");
                 ImGui::EndPopup();

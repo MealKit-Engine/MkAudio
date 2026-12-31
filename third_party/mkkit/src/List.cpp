@@ -39,7 +39,7 @@ void rowText(ImDrawList& draw, ImVec2 min, ImVec2 max, const RowText& text) {
 
 ListRowResult listRow(const ListRow& row) {
     const float dpi = ImGui::GetStyle().FontScaleDpi;
-    const float height = std::floor((row.large ? 60.0f : row.detail.empty() ? 30.0f : 44.0f) * dpi);
+    const float height = std::floor((row.large ? 60.0f : row.detail.empty() ? 30.0f : 44.0f) * dpi * std::max(1.0f, textScale()));
     const float picture = std::floor((row.large ? 44.0f : row.detail.empty() ? 20.0f : 32.0f) * dpi);
     const float pad = std::floor((row.large ? 14.0f : 8.0f) * dpi);
     const float width = row.width > 0.0f ? row.width : ImGui::GetContentRegionAvail().x;

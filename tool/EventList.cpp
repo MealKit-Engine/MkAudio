@@ -263,7 +263,7 @@ void App::auditionLetters(const std::string& bus, std::vector<std::string>& mute
     const auto letter = [&](const char* text, const char* tip, std::vector<std::string>& names, const ImVec4& color) {
         const bool on = has(names, bus);
         ImGui::PushStyleColor(ImGuiCol_Button, on ? color : ImVec4(0, 0, 0, 0));
-        if (on) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0, 0, 0, 1)), ImGui::PushStyleColor(ImGuiCol_ButtonHovered, color);
+        if (on) ImGui::PushStyleColor(ImGuiCol_Text, mkkit::gray(2)), ImGui::PushStyleColor(ImGuiCol_ButtonHovered, color);
         const std::string id = std::string(text) + "##" + bus + text;
         if (ImGui::Button(id.c_str(), ImVec2(ImGui::GetFrameHeight(), 0.0f))) put(names, bus, !on);
         ImGui::PopStyleColor(on ? 3 : 1);

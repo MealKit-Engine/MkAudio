@@ -18,6 +18,7 @@
 #include <mkkit/HistoryPanel.h>
 #include <mkkit/Form.h>
 #include <mkkit/Dialogs.h>
+#include <mkkit/KitText.h>
 #include <mkkit/Language.h>
 #include <mkkit/List.h>
 #include <mkkit/StatusBar.h>
@@ -99,6 +100,7 @@ static std::vector<std::filesystem::path> earFiles(const std::string& projectDir
 
 void App::startAudio(const std::string& projectDir) {
     Desc d;
+    d.noDevice = mkkit::goldenRun(); // the same window with and without a sound card
     d.streamFromMemory = true; // another program may render over a file while it plays
     d.log = [this](LogLevel, const std::string& text) {
         std::lock_guard<std::mutex> lock(m_pendingMutex); // waveforms are read on another thread
@@ -119,7 +121,11 @@ void App::startAudio(const std::string& projectDir) {
 #endif
     m_audio = m_mixer.init(d);
     m_cpuOn = false;
-    if (!m_audio) notify(tr("No audio output device: preview is off"), true);
+    if (!m_audio) {
+        std::lock_guard<std::mutex> lock(m_pendingMutex);
+        m_audioLog.clear(); // the mixer's own words for the same thing
+        notify(tr("No audio output device: preview is off"), true);
+    }
     m_canHeadphones = m_audio && m_mixer.setHeadphones(true); // whether it can: it stays off until asked for
     if (m_canHeadphones) m_mixer.setHeadphones(false);
 }
@@ -184,11 +190,6 @@ void App::requestProject(const std::string& dir) {
 std::string App::title() const {
     if (m_project.empty()) return "MkAudio";
     return std::string(dirty() ? "* " : "") + utf8Of(pathOf(m_project).filename()) + " - MkAudio";
-}
-
-void App::setPendingProject(const std::string& dir) {
-    std::lock_guard<std::mutex> lock(m_pendingMutex);
-    m_pendingProject = dir;
 }
 
 void App::select(const std::string& event) {
@@ -313,6 +314,7 @@ const App::Wave* App::waveOf(const std::string& path) {
 
 void App::updateWaves() {
     if (m_waveJob.valid()) {
+        if (mkkit::goldenRun()) m_waveJob.wait();
         if (m_waveJob.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
         WaveJob job = m_waveJob.get();
         if (const auto it = m_waves.find(job.file); it != m_waves.end()) { // else another project was opened meanwhile
@@ -564,22 +566,12 @@ bool App::iconButton(const char* glyph, const char* name, bool small, const char
 
 void App::frame(double dt) {
     m_time += dt;
+    if (std::string answer; m_dialog.take(answer) && m_dialogThen) std::exchange(m_dialogThen, nullptr)(answer);
+    if (const std::string why = m_dialog.takeProblem(); !why.empty()) notify(trf("Cannot open the file dialog: %s", why.c_str()), true);
     {
-        std::string pending, exportTo, header;
-        std::vector<std::pair<FileAsk, std::string>> files;
-        {
-            std::lock_guard<std::mutex> lock(m_pendingMutex);
-            pending.swap(m_pendingProject);
-            exportTo.swap(m_pendingExport);
-            header.swap(m_pendingHeader);
-            files.swap(m_pendingFiles);
-            for (const std::string& text : m_audioLog) notify(trf("Audio: %s", text.c_str()), true);
-            m_audioLog.clear();
-        }
-        if (!pending.empty()) requestProject(pending);
-        if (!exportTo.empty()) exportWav(exportTo);
-        if (!header.empty() && !m_project.empty()) writeNames(header);
-        for (const auto& [what, path] : files) tookFile(what, path);
+        std::lock_guard<std::mutex> lock(m_pendingMutex);
+        for (const std::string& text : m_audioLog) notify(trf("Audio: %s", text.c_str()), true);
+        m_audioLog.clear();
     }
     if (m_audio) {
         updatePlaces();
@@ -621,6 +613,7 @@ void App::frame(double dt) {
         if (!m_layoutDone || m_resetLayout) layoutDocks(dock);
         drawEventList();
         drawHistory();
+        drawAssets();
         drawEventEditor();
         drawTimeline();
         drawBuses();
@@ -707,6 +700,7 @@ void App::layoutDocks(unsigned dockspace) {
     ImGui::DockBuilderSplitNode(left, ImGuiDir_Down, 0.42f, &leftBottom, &left);
     ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.32f, &bottom, &center);
     ImGui::DockBuilderDockWindow("###Events", left);
+    ImGui::DockBuilderDockWindow("###Assets", left);
     ImGui::DockBuilderDockWindow("###History", left);
     ImGui::DockBuilderDockWindow("###Preview", leftBottom);
     for (const char* name : {"###Event", "###Music", "###Mix", "###Top view", "###Materials", "###Dialogue", "###Recordings"}) ImGui::DockBuilderDockWindow(name, center);
@@ -729,6 +723,10 @@ void App::buildCommands(const std::string& userDir) {
     const auto noPopup = [] { return !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup); };
     const auto playable = [this] { return m_audio && (m_sessionFocused || eventSelected() || m_sound.active || (m_musicFocused && m_musicSelected >= 0)); };
     using namespace mkkit::keys;
+    m_assets.iconFont = iconFont;
+    m_assets.extensions = {".wav", ".ogg"};
+    m_assets.menu = [this](const mkkit::AssetFile& f) { m_assetRename.menuItems(m_project, f.path, iconFont); };
+    m_shell.help = {.page = "manual/sound.html", .section = "mkaudio", .panels = {}, .about = "MkAudio " MKAUDIO_VERSION};
     m_shell.setup(&tr, userDir, iconFont, {
         {.name = trn("Open Project Folder..."), .chord = kOpen, .run = [this] { openProjectDialog(); }, .section = trn("File")},
         {.name = trn("Save"), .chord = kSave, .enabled = project, .run = [this] { save(); }, .section = trn("File"), .flags = mkkit::kWhileTyping},
@@ -804,6 +802,7 @@ void App::buildCommands(const std::string& userDir) {
         window(trn("Problems")),
         window(trn("Live")),
         window(trn("History")),
+        window(trn("Assets")),
         {.name = trn("Reset layout"), .enabled = project, .run = [this] { m_resetLayout = true; }, .section = trn("View")},
     });
 }
@@ -832,11 +831,29 @@ void App::paletteItems(const char* query, const mkkit::Palette::Add& add) {
 }
 
 void App::openProjectDialog() {
-    SDL_ShowOpenFolderDialog(
-        [](void* user, const char* const* list, int) {
-            if (list && list[0]) static_cast<App*>(user)->setPendingProject(list[0]);
-        },
-        this, static_cast<SDL_Window*>(window), m_project.empty() ? nullptr : m_project.c_str(), false);
+    askForFile([this](const std::string& folder) { requestProject(folder); });
+    m_dialog.openFolder(window, m_project);
+}
+
+void App::askForFile(std::function<void(const std::string&)> then) {
+    if (!m_dialog.isOpen()) m_dialogThen = std::move(then); // its answer is still for the one before
+}
+
+void App::drawAssets() {
+    bool* open = m_shell.dock.panel("Assets");
+    if (!open) return;
+    m_shell.dock.firstBeside("Events");
+    m_assets.project = m_project;
+    if (ImGui::Begin(panelTitle(nullptr, "Assets").c_str(), open, ImGuiWindowFlags_NoFocusOnAppearing)) {
+        if (const auto r = m_assets.draw(); r.opened && m_audio) playClip(assetsDir() + "/" + r.opened->path, 0.0);
+    }
+    ImGui::End();
+    // Let go over a panel, not on a field that takes files itself: the same as files from the file manager
+    const ImGuiPayload* dragged = ImGui::GetDragDropPayload();
+    if (!dragged || !dragged->IsDataType(mkkit::kAssetPayload) || !ImGui::IsMouseReleased(ImGuiMouseButton_Left) || ImGui::GetCurrentContext()->DragDropAcceptIdPrev) return;
+    if (dropPlace(true) == DropPlace::None) return;
+    m_dropped = {assetsDir() + "/" + std::string(static_cast<const char*>(dragged->Data), static_cast<size_t>(dragged->DataSize))};
+    m_dropFrames = 2;
 }
 
 void App::newEvent() {
@@ -931,12 +948,14 @@ void App::drawMenu() {
         c.menuItem("Command Palette");
         c.menuItem("Keyboard Shortcuts");
         ImGui::Separator();
-        m_shell.panelItems({"Events", "Event", "Preview", "Timeline", "Buses", "Music", "Mix", "Soundboard", "Top view", "Materials", "Dialogue", "Recordings", "Loudness", "Profiler", "Problems", "Live", "History"});
+        m_shell.panelItems({"Events", "Event", "Preview", "Timeline", "Buses", "Music", "Mix", "Soundboard", "Top view", "Materials", "Dialogue", "Recordings", "Loudness", "Profiler", "Problems", "Live", "History", "Assets"});
         ImGui::Separator();
         c.menuItem("Maximize Panel", m_shell.dock.maximized());
         c.menuItem("Reset layout");
+        m_shell.viewItems();
         ImGui::EndMenu();
     }
+    m_shell.helpMenu();
     if (!m_project.empty()) takePick(m_picker.menu(m_info, ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x));
     drawLanguageButton();
     ImGui::EndMainMenuBar();
@@ -1246,7 +1265,11 @@ void App::drawEventRules(EventDef& e) {
 
 // The project's audio files with a filter; the picked one, or empty. The caller sets the width
 std::string App::clipCombo(const char* id, const char* preview) {
-    if (!ImGui::BeginCombo(id, preview, ImGuiComboFlags_HeightLarge)) return {};
+    const bool open = ImGui::BeginCombo(id, preview, ImGuiComboFlags_HeightLarge);
+    if (!open) {
+        std::string dropped;
+        return mkkit::acceptAsset(dropped, m_assets.extensions) ? withoutLanguage(dropped) : std::string();
+    }
     const std::string picked = clipList();
     ImGui::EndCombo();
     return picked;
@@ -1355,6 +1378,7 @@ void App::measureAll() {
 }
 
 void App::updateMeasures() {
+    if (m_measureJob.valid() && mkkit::goldenRun()) m_measureJob.wait();
     if (m_measureJob.valid()) {
         if (m_measureJob.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
         Measured done = m_measureJob.get();

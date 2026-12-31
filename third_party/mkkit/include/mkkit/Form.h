@@ -20,8 +20,12 @@ namespace mktool::form {
 
 inline float dpi() { return ImGui::GetStyle().FontScaleDpi; }
 
-// Accent of TOOL_DESIGN 3.1 (Spectrum 2 blue 800/900)
-inline ImVec4 accent(float alpha = 1.0f) { return ImVec4(0x3B / 255.0f, 0x63 / 255.0f, 0xFB / 255.0f, alpha); }
+// The accent of the current theme (Style.h). From the style's check mark, so this header stays usable without the kit's sources
+inline ImVec4 accent(float alpha = 1.0f) {
+    ImVec4 color = ImGui::GetStyle().Colors[ImGuiCol_CheckMark];
+    color.w = alpha;
+    return color;
+}
 
 inline constexpr float kValueWidth = 340.0f;   // widest control of a row, at 100%
 inline constexpr float kWide = 100000.0f;      // label(..., kWide): the whole panel (long text, a curve)

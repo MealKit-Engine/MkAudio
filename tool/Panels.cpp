@@ -7,6 +7,7 @@
 
 #include <mkkit/Controls.h>
 #include <mkkit/Form.h>
+#include <mkkit/KitText.h>
 #include <mkkit/Style.h>
 
 #include <SDL3/SDL.h>
@@ -33,16 +34,8 @@ constexpr double kProfileSeconds = 30.0;
 void App::exportDialog() {
     if (!eventSelected()) return;
     m_exportEvent = m_file.events[static_cast<size_t>(m_selected)].name;
-    static const SDL_DialogFileFilter filters[] = {{"WAV", "wav"}};
-    const std::string name = m_exportEvent + ".wav";
-    SDL_ShowSaveFileDialog(
-        [](void* user, const char* const* files, int) {
-            if (!files || !files[0]) return;
-            App& app = *static_cast<App*>(user);
-            std::lock_guard<std::mutex> lock(app.m_pendingMutex);
-            app.m_pendingExport = files[0];
-        },
-        this, static_cast<SDL_Window*>(window), filters, 1, name.c_str());
+    askForFile([this](const std::string& file) { exportWav(file); });
+    m_dialog.saveFile(window, {{"WAV", "wav"}}, m_exportEvent + ".wav");
 }
 
 void App::exportWav(const std::string& path) {
@@ -72,6 +65,7 @@ void App::checkProblems() {
 
 void App::updateProblems() {
     if (m_checkJob.valid()) {
+        if (mkkit::goldenRun()) m_checkJob.wait();
         if (m_checkJob.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
         CheckJob done = m_checkJob.get();
         if (!m_checkAsked) { // else it is out of date already

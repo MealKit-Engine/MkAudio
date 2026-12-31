@@ -98,6 +98,11 @@ bool* DockArea::panel(const char* name) {
     return p.open ? &p.open : nullptr;
 }
 
+void DockArea::firstBeside(const char* name) const {
+    const ImGuiWindow* other = ImGui::FindWindowByName((std::string("###") + name).c_str());
+    if (other && other->DockId) ImGui::SetNextWindowDockID(other->DockId, ImGuiCond_FirstUseEver);
+}
+
 void DockArea::show(const char* name) {
     Panel& p = m_panels.find(name);
     const bool wasOpen = std::exchange(p.open, true);
@@ -129,10 +134,21 @@ void DockArea::beforeFrame(ImGuiContext*, ImGuiContextHook* hook) {
     DockArea& self = *static_cast<DockArea*>(hook->UserData);
     if (!self.m_restoring) return;
     const std::string layout = self.m_layout;
+    const bool loading = self.m_loading;
     self.reset();
-    self.m_panels.keep = true;
+    self.m_panels.keep = !loading;
     ImGui::LoadIniSettingsFromMemory(layout.c_str(), layout.size());
     self.m_panels.keep = false;
+    if (loading) ImGui::MarkIniSettingsDirty();
+}
+
+void DockArea::load(std::string layout) {
+    attach();
+    if (panelMaximized()) keepLayoutFile(true);
+    m_name.clear();
+    m_view = false;
+    m_layout = std::move(layout);
+    m_restoring = m_loading = true;
 }
 
 // The file on disk stays the user's layout while a panel is maximized, so a quit now opens with it next time
@@ -152,7 +168,7 @@ void DockArea::reset() {
     if (panelMaximized()) keepLayoutFile(true);
     m_name.clear();
     m_layout.clear();
-    m_view = m_restoring = m_asked = false;
+    m_view = m_restoring = m_loading = m_asked = false;
 }
 
 std::string DockArea::layoutText() const {

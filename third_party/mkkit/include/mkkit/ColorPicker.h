@@ -3,6 +3,8 @@
 // Color field of the MealKit tools.
 // ImGui::ColorEdit4 with its own picker popup, which adds OKLab and OKLCH rows under the picker's RGB, HSV and hex rows
 // (ImGui's popup can't be extended). The math is the engine editor's (module-editor Oklab.h, https://bottosson.github.io/posts/oklab/).
+#include "Style.h"
+
 #include <imgui.h>
 #include <imgui_internal.h> // FindRenderedTextEnd
 
@@ -113,7 +115,7 @@ inline bool oklabRows(float* value, ImGuiColorEditFlags flags, bool linear, floa
         bool edited = false;
         ImGui::PushID(name);
         ImGui::AlignTextToFramePadding();
-        if (state.outside) ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.4f, 1.0f), "%s", name);
+        if (state.outside) ImGui::TextColored(mkkit::warning(), "%s", name);
         else ImGui::TextDisabled("%s", name);
         if (state.outside) ImGui::SetItemTooltip("%s", outsideTip);
         for (int i = 0; i < 3; ++i) {

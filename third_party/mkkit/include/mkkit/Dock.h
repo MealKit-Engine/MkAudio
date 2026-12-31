@@ -47,12 +47,16 @@ public:
     // button), or nullptr while closed: the app then draws nothing of it. Which ones are closed is kept in the layout file
     //     bool* open = m_shell.dock.panel("Files"); if (!open) return;
     bool* panel(const char* name);
+    // Before Begin of a panel a newer version of the app brings: people whose saved layout doesn't have it find it as a tab beside this one
+    void firstBeside(const char* name) const;
     void show(const char* name);  // opened if closed, and in front: instead of ImGui::SetWindowFocus
     void close(const char* name);
     void openAll();               // with "Reset layout"
     bool isOpen(const char* name) const;
     // The layout to keep (Dear ImGui's ini text): the one from before maximizing
     std::string layoutText() const;
+    // Takes over a layout kept with layoutText from the next frame on, with the panels that were closed in it (Shell.h "Layouts")
+    void load(std::string layout);
 
 private:
     friend class Shell;
@@ -79,6 +83,7 @@ private:
     std::string m_name;         // the maximized window, empty: none
     bool m_view = false;        // the view is maximized
     bool m_restoring = false;   // the old layout is read before the next frame
+    bool m_loading = false;     // with m_restoring: it is another one, load()
     std::string m_layout;       // ini text from before maximizing
     const char* m_iniFile = nullptr; // io.IniFilename while a panel is maximized: that state is never written to the user's layout
     bool m_asked = false;
