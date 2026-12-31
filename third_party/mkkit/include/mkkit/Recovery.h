@@ -44,6 +44,9 @@ public:
 
     // Every frame. now: seconds; unsaved: the documents with unsaved changes, asked for every kSeconds. false once when writing fails
     bool update(double now, const std::function<std::vector<RecoveryFile>()>& unsaved);
+    // The same at once, whatever the clock says: before a program has to end, such as after a lost graphics device.
+    // False when nothing can be kept (no project open) or writing fails
+    bool saveNow(const std::function<std::vector<RecoveryFile>()>& unsaved);
 
 private:
     struct Lock {
@@ -52,6 +55,7 @@ private:
         bool take(const std::string& directory);
         void release();
     };
+    bool keep(const std::vector<RecoveryFile>& files); // writes them unless they are the ones written
     bool write(const std::vector<RecoveryFile>& files);
 
     std::string m_root, m_project; // <recovery>/<project key>

@@ -201,6 +201,23 @@ const char* DockArea::target() const {
     return m_hasView ? "" : nullptr;
 }
 
+namespace {
+
+ImGuiDockNode* findCentralNode(ImGuiDockNode* node) {
+    if (!node || node->IsCentralNode()) return node;
+    ImGuiDockNode* found = findCentralNode(node->ChildNodes[0]);
+    return found ? found : findCentralNode(node->ChildNodes[1]);
+}
+
+// Taking a window out of the layout can fold a split and free its nodes. Dear ImGui sets the root's pointer to the central node
+// again only when the dock space updates, which it doesn't while a panel is maximized: DockBuilderGetCentralNode (the kit's and the
+// apps') would read freed memory until then.
+void refreshCentralNode(ImGuiID mainId) {
+    if (ImGuiDockNode* root = ImGui::DockBuilderGetNode(mainId)) root->CentralNode = findCentralNode(root);
+}
+
+} // namespace
+
 void DockArea::maximize(const char* windowName) {
     if (!windowName) return;
     if (!*windowName) {
@@ -218,6 +235,7 @@ void DockArea::maximize(const char* windowName) {
     }
     ImGui::DockBuilderDockWindow(windowName, id);
     ImGui::DockBuilderFinish(id);
+    refreshCentralNode(m_main);
     m_focus = windowName;
     m_focusFrames = 3;
 }

@@ -240,7 +240,14 @@ bool Recovery::update(double now, const std::function<std::vector<RecoveryFile>(
     if (m_at == 0.0) m_at = now + kSeconds;
     if (now < m_at) return true;
     m_at = now + kSeconds;
-    const std::vector<RecoveryFile> files = unsaved();
+    return keep(unsaved());
+}
+
+bool Recovery::saveNow(const std::function<std::vector<RecoveryFile>()>& unsaved) {
+    return !m_root.empty() && keep(unsaved()) && !m_failed; // also while the last session's question is open: this one has its own folder
+}
+
+bool Recovery::keep(const std::vector<RecoveryFile>& files) {
     const bool same = std::equal(files.begin(), files.end(), m_written.begin(), m_written.end(),
                                  [](const RecoveryFile& a, const RecoveryFile& b) { return a.path == b.path && a.text == b.text; });
     if (same && !(files.empty() && !m_session.dir.empty())) return true;
