@@ -90,9 +90,15 @@ bool curveEditor(const char* id, std::vector<CurvePoint>& points, const CurveVie
     const bool hovered = ImGui::IsItemHovered();
     const ImVec2 mouse = ImGui::GetIO().MousePos;
     draw->AddRectFilled(p0, p1, ImGui::GetColorU32(ImGuiCol_FrameBg), 4.0f * dpi);
+    const ImU32 grid = ImGui::GetColorU32(mkkit::gray(6)); // drawn as the kit's curve editor is, so every tool's curves look alike
+    for (int i = 0; i <= 4; ++i) {
+        const float x = p0.x + pad + (size.x - 2 * pad) * static_cast<float>(i) / 4.0f;
+        draw->AddLine(ImVec2(x, p0.y + pad), ImVec2(x, p1.y - pad), grid);
+    }
+    if (yMin <= 0.0f && yMax >= 0.0f && !log) draw->AddLine(ImVec2(p0.x + pad, yOf(0.0f)), ImVec2(p1.x - pad, yOf(0.0f)), grid);
     if (!std::isnan(view.at)) draw->AddLine(ImVec2(xOf(view.at), p0.y + 2), ImVec2(xOf(view.at), p1.y - 2), ImGui::GetColorU32(ImGuiCol_TextDisabled));
     // Drawn from the runtime's own curveValue, so every shape is what is heard
-    const ImU32 color = ImGui::GetColorU32(ImGuiCol_PlotLines);
+    const ImU32 color = ImGui::GetColorU32(mkkit::accent());
     const float width = size.x - 2 * pad, step = 2.0f * dpi;
     draw->PathClear();
     size_t next = 0;
@@ -135,7 +141,10 @@ bool curveEditor(const char* id, std::vector<CurvePoint>& points, const CurveVie
         }
         if (over && ImGui::IsMouseReleased(ImGuiMouseButton_Right)) menuFor = static_cast<int>(i);
         ImGui::PopID();
-        draw->AddCircleFilled(ImVec2(xOf(p.x), yOf(p.y)), active || over ? 6.0f * dpi : 4.5f * dpi, ImGui::GetColorU32(active ? ImGuiCol_SliderGrabActive : ImGuiCol_SliderGrab));
+        const ImVec2 dot(xOf(p.x), yOf(p.y));
+        const float radius = (active || over ? 6.0f : 4.5f) * dpi;
+        draw->AddCircleFilled(dot, radius, active ? color : ImGui::GetColorU32(ImGuiCol_FrameBg));
+        draw->AddCircle(dot, radius, active ? ImGui::GetColorU32(ImGuiCol_Text) : color, 0, 1.5f * dpi);
         if (active || over) ImGui::SetTooltip("%s", valueText(p).c_str());
     }
     store.SetBool(dragging, anyActive);
