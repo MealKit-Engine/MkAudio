@@ -1,6 +1,7 @@
 // What events do beside sounding (ActionDef, "do" lines). A sound only notes what is to be done; it is done in update(), so that no voice starts or
 // ends while the mixer goes through them.
 #include "MixerImpl.h"
+#include "mkaudio/Check.h"
 
 #include <algorithm>
 
@@ -28,6 +29,34 @@ void Mixer::Impl::queueActions(const Voice& v, ActionWhen when) {
     }
 }
 
+void Mixer::Impl::queueNested(Voice& v) {
+    if (!v.live || v.live->nested.empty()) return;
+    const Handle source = handleOf(static_cast<uint32_t>(&v - voices.get()));
+    const double delay = v.startAt > engineFrame() ? static_cast<double>(v.startAt - engineFrame()) / static_cast<double>(ma_engine_get_sample_rate(&engine)) : 0.0;
+    for (const Instance::Nested& n : v.live->nested) {
+        if (v.depth >= kMaxNesting || waiting.size() >= kMaxWaiting) {
+            tell("events inside events go too deep or are too many: does " + events[v.event].def.name + " contain itself?");
+            break;
+        }
+        ActionDef a;
+        a.kind = ActionKind::Play;
+        a.target = n.name;
+        a.with = true;
+        waiting.push_back({a, time + delay + n.at, source, v.position, v.spatial, v.params, true, n.volume, n.pitch});
+        v.live->nests = true;
+    }
+    v.live->nested.clear();
+}
+
+bool Mixer::Impl::holds(const Voice& v) const {
+    const auto index = static_cast<uint32_t>(&v - voices.get());
+    const auto mine = [&](Handle h) { return h.valid() && h.index == index && h.generation == v.generation; };
+    if (std::any_of(waiting.begin(), waiting.end(), [&](const DueAction& d) { return d.nested && mine(d.source); })) return true;
+    for (uint32_t i = 0; i < kVoiceSlots; ++i)
+        if (voices[i].used && voices[i].depth > 0 && mine(voices[i].leader)) return true;
+    return false;
+}
+
 void Mixer::Impl::dropActions(Handle source) {
     std::erase_if(waiting, [&](const DueAction& d) { return d.action.when == ActionWhen::Start && d.source.index == source.index && d.source.generation == source.generation; });
 }
@@ -48,7 +77,14 @@ void Mixer::Impl::runActions(Mixer& mixer) {
             std::vector<Param> params;
             for (const GivenParam& p : d.params) params.push_back({p.name.c_str(), p.value, p.state.empty() ? nullptr : p.state.c_str()});
             const Handle h = request(a.target, d.spatial, d.position, params.data(), params.size());
-            if (Voice* v = a.with ? voiceOf(h) : nullptr) v->leader = d.source;
+            if (Voice* v = a.with ? voiceOf(h) : nullptr) {
+                v->leader = d.source;
+                if (const Voice* outer = voiceOf(d.source); outer && d.nested) {
+                    v->depth = static_cast<uint8_t>(outer->depth + 1);
+                    v->outerVolume = d.volume;
+                    v->outerPitch = d.pitch;
+                }
+            }
             break;
         }
         case ActionKind::Stop: // the sound that says so goes on: "stop" of its own name is for the others

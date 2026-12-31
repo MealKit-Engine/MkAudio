@@ -1,6 +1,7 @@
 // Sounds of events with a Program: their parameters and modulators, which clips and groups play, and what becomes of them when the events change.
 // When they play is in Timeline.cpp
 #include "MixerImpl.h"
+#include "mkaudio/Events.h"
 #include "SynthDefs.h"
 
 namespace mkaudio {
@@ -69,6 +70,7 @@ void Mixer::Impl::pickParts(Voice& v, bool keep) {
     Instance& live = *v.live;
     live.picks.clear();
     live.timeline.reset();
+    live.nested.clear();
     live.unmatched = live.missed = live.missing = false;
     e.groups.resize(e.program->holders.size());
     if (!keep) v.clip = 0;
@@ -112,7 +114,14 @@ void Mixer::Impl::choose(Voice& v, uint32_t holder, const Path& path) {
                 return;
             }
         }
-        if (c.clip == kMissing && !c.synth) {
+        if (c.event) {
+            if (path.round == 0 && inside.at >= path.from && (path.until <= 0.0 || inside.at < path.until) && live.nested.size() < kMaxParts)
+                live.nested.push_back({c.event->name.substr(kEventClip.size()), inside.at, inside.volume, inside.pitch});
+            return;
+        }
+        // The game's clip takes the place of the part called "slot", or without one of every clip that plays
+        const bool given = v.given != kMissing && !c.synth && (partNamed(e.def, "slot") == kMissing || (c.holder && e.def.nodes[c.holder - 1].id == "slot"));
+        if (c.clip == kMissing && !c.synth && !given) {
             live.missing = true;
             return;
         }
@@ -124,6 +133,7 @@ void Mixer::Impl::choose(Voice& v, uint32_t holder, const Path& path) {
         Instance::Pick p;
         p.holder = holder;
         p.child = child;
+        if (given) p.given = v.given;
         p.loop = loop;
         p.into = into;
         p.again = into > 0.0;
@@ -247,7 +257,7 @@ bool Mixer::Impl::openPart(Voice& v, PartVoice& part) {
     Instance::Pick& p = v.live->picks[part.pick];
     const bool lowpass = filtered(v, p);
     part.cut = cutOf(e.def, *e.program, p);
-    return openLayer(part.layer, v, e.program->holders[p.holder].children[p.child].clip, lowpass, lowpass ? cutoffOf(v, e.def, curveT(v, e.def), p.lowpass) : 0.0f, p.loop,
+    return openLayer(part.layer, v, pickClip(e, p), lowpass, lowpass ? cutoffOf(v, e.def, curveT(v, e.def), p.lowpass) : 0.0f, p.loop,
                      v.live->timeline ? p.cursor + 1e-6 : p.cursor, &part, p.again); // counted in whole frames, which must not fall just under
 }
 
@@ -266,7 +276,7 @@ ClipCut Mixer::Impl::cutOf(const EventDef& d, const Program& p, const Instance::
 
 void Mixer::Impl::turn(const EventInfo& e, Instance::Pick& p) {
     if (!p.loop) return;
-    const uint32_t clip = e.program->holders[p.holder].children[p.child].clip;
+    const uint32_t clip = pickClip(e, p);
     if (clip == kMissing && !e.program->holders[p.holder].children[p.child].synth) return;
     const double rate = ma_engine_get_sample_rate(&engine);
     ClipCut cut = cutOf(e.def, *e.program, p);
@@ -335,7 +345,7 @@ void Mixer::Impl::rebind(Voice& v, const EventInfo& was) {
             for (uint32_t i = 0; i < h.children.size(); ++i) {
                 const Program::Child& now = h.children[i];
                 const bool same = c.holder ? now.holder && e.def.nodes[now.holder - 1].id == was.def.nodes[c.holder - 1].id && !now.group && (now.synth ? c.synth != nullptr : !c.synth && now.clip != kMissing)
-                                           : !now.holder && now.clip == c.clip;
+                                           : !now.holder && !now.event && now.clip == c.clip;
                 if (!same || (found && now.ref != c.ref)) continue; // the same file twice: the one at its place
                 child = i;
                 found = true;
@@ -441,6 +451,7 @@ void Mixer::Impl::rebind(Voice& v, const EventInfo& was) {
 }
 
 std::string Mixer::Impl::clipName(const EventDef& d, const Program& p, const Instance::Pick& pick) const {
+    if (pick.given != kMissing) return clips[pick.given]->file;
     const Program::Child& c = p.holders[pick.holder].children[pick.child];
     if (c.synth) return "synth:" + d.nodes[c.holder - 1].id;
     if (c.holder) return d.nodes[c.holder - 1].clip.name;
@@ -448,6 +459,7 @@ std::string Mixer::Impl::clipName(const EventDef& d, const Program& p, const Ins
 }
 
 std::string Mixer::Impl::clipName(const Voice& v) const {
+    if (!v.live && v.given != kMissing) return clips[v.given]->file;
     if (v.pending || v.waiting) return {};
     const EventInfo& e = events[v.event];
     if (v.live) {
@@ -502,7 +514,8 @@ void Mixer::Impl::parts(const Voice& v, std::vector<PartInfo>& out) const {
         return;
     }
     uint32_t layer = 0;
-    const auto count = static_cast<uint32_t>(std::min(e.clips.size(), e.def.clips.size()));
+    const auto count = v.given != kMissing ? 0u : static_cast<uint32_t>(std::min(e.clips.size(), e.def.clips.size()));
+    if (v.given != kMissing && v.layerCount > 0) add(v.layers[0], {}, clips[v.given]->file);
     for (uint32_t i = 0; i < count && layer < v.layerCount; ++i) {
         const bool plays = together(e.def.container) ? e.clips[i] != kMissing : i == v.clip % count;
         if (plays) add(v.layers[layer++], {}, e.def.clips[i].name);

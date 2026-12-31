@@ -21,6 +21,7 @@ The runtime (`mkaudio::Mixer`, built on [miniaudio](https://github.com/mackron/m
 - a start delay, fade in and out, and playing again after a random pause (birds, creaks)
 - random volume and pitch, parameter curves for volume, pitch and low-pass
 - 3D position with three falloff shapes and Doppler, buses with volume and peak meters
+- events inside events (`event:NAME` as a clip), and `playWith` for a sound the game chooses at run time
 - VCA faders: one volume over several buses, wherever they are in the tree
 - bus effects: high-pass and 3-band EQ, compressor (also driven by another bus: a sidechain), echo, reverb, limiter
 - 19 kinds of effects in any order on buses and on single events (distortion, chorus, flanger, pitch, tremolo, radio, convolution with a recording of a room, ...), and sends to other buses
@@ -261,6 +262,12 @@ do end set weather storm
 ```
 
 WHEN is `start` or `end`. The verbs are `play EVENT` (where this sound is, with its parameters; `with` keeps it to this sound), `stop EVENT` (of its own name: the others), `snapshot NAME on|off`, `set PARAMETER VALUE` (global) and `music TRACK|none`. Each takes `after SECONDS`, and `stop` and `music none` a `fade SECONDS`. A `start` action that still waits is dropped when the sound is stopped or cut, but not when it is over by itself. A sound that never started does nothing, and `stopAll` starts nothing. In the tool this is the **Actions** section of the Event panel, and Problems reports names that aren't there and events that start each other for ever.
+
+### Events inside events, and sounds from the game
+
+A clip called `event:NAME` isn't a file: where it would play, that event starts. So a random or sequence list can choose between events (`clips event:yell event:grunt`), and a timeline or layer can hold one at its time (`clip late event:boom` with `late.at 0.5`). The inner event plays with its own bus and settings, where the outer one is and with its parameters; `weight`, `volume` and `pitch` of the part count. The outer sound lasts until the inner ones are over, stopping it stops them, and they go at most 8 deep. In the tool this is **Add event** under the clips.
+
+`playWith("say", "path/to/recording.wav", position)` (and `play2DWith`) plays an event with a sound the game chose, for a recording of the player or a downloaded line. The file takes the place of the part called `slot`, or without one of every clip that would play; bus, volume, effects and 3D are the event's. The length of a timeline is still that of the clips in the file, so give such an event a `length` or a loop if it needs one.
 
 ### API
 

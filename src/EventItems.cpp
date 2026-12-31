@@ -519,21 +519,19 @@ std::string freeId(const EventDef& event, std::string_view wish) {
 
 // ---------------------------------------------------------------- Clips
 void forEachClip(EventDef& event, const std::function<void(ClipRef&)>& visit) {
-    for (ClipRef& c : event.clips) visit(c);
+    const auto file = [&](ClipRef& c) {
+        if (!isEventClip(c)) visit(c);
+    };
+    for (ClipRef& c : event.clips) file(c);
     for (NodeDef& n : event.nodes) {
-        if (n.kind == NodeKind::Clip) visit(n.clip);
+        if (n.kind == NodeKind::Clip) file(n.clip);
         else if (n.kind == NodeKind::Group)
-            for (ClipRef& c : n.clips) visit(c);
+            for (ClipRef& c : n.clips) file(c);
     }
 }
 
 void forEachClip(const EventDef& event, const std::function<void(const ClipRef&)>& visit) {
-    for (const ClipRef& c : event.clips) visit(c);
-    for (const NodeDef& n : event.nodes) {
-        if (n.kind == NodeKind::Clip) visit(n.clip);
-        else if (n.kind == NodeKind::Group)
-            for (const ClipRef& c : n.clips) visit(c);
-    }
+    forEachClip(const_cast<EventDef&>(event), [&](ClipRef& c) { visit(c); });
 }
 
 namespace {
@@ -599,6 +597,19 @@ void renameActionTargets(EventFile& file, ActionKind kind, std::string_view from
         for (EventDef& e : *list)
             for (ActionDef& a : e.actions)
                 if (group(a.kind) == group(kind) && a.target == from) a.target = to;
+    if (kind != ActionKind::Play) return;
+    const std::string was = std::string(kEventClip) + std::string(from), now = std::string(kEventClip) + std::string(to);
+    const auto rename = [&](ClipRef& c) {
+        if (c.name == was) c.name = now;
+    };
+    for (std::vector<EventDef>* list : {&file.events, &file.presets})
+        for (EventDef& e : *list) {
+            for (ClipRef& c : e.clips) rename(c);
+            for (NodeDef& n : e.nodes) {
+                rename(n.clip);
+                for (ClipRef& c : n.clips) rename(c);
+            }
+        }
 }
 
 // ---------------------------------------------------------------- Reading

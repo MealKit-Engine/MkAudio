@@ -286,9 +286,18 @@ PlayedCheck checkPlayed(const EventFile& file, const std::vector<PlayedName>& pl
         for (const EnterDef& e : m.enters) used.insert(e.fill.event);
     }
     for (const SnapshotDef& s : file.snapshots) snapshots.insert(s.name);
-    for (const EventDef& e : file.events) // what another event starts is played
+    for (const EventDef& e : file.events) { // what another event starts is played
         for (const ActionDef& a : e.actions)
             if (a.kind == ActionKind::Play && a.target != e.name) used.insert(a.target);
+        const auto part = [&](const ClipRef& c) {
+            if (isEventClip(c) && c.name.substr(kEventClip.size()) != e.name) used.insert(c.name.substr(kEventClip.size()));
+        };
+        for (const ClipRef& c : e.clips) part(c);
+        for (const NodeDef& n : e.nodes) {
+            part(n.clip);
+            for (const ClipRef& c : n.clips) part(c);
+        }
+    }
 
     PlayedCheck out;
     std::set<std::pair<PlayedKind, std::string>> told;

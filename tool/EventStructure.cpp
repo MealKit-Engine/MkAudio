@@ -241,6 +241,15 @@ void App::drawClips(EventDef& e) {
     if (const std::string file = clipCombo("##addclip", tr("+ Add clip from assets/")); !file.empty())
         m_partOp = [this, file](EventDef& event) { m_partPicks = {addClip(event, addHolder(event), file)}; };
     dropPart(e, {}, e.clips.size() + root.size(), Part::Body, ImGui::GetItemRectMin().y);
+    if (ImGui::Button(tr("Add event"))) ImGui::OpenPopup("##addEvent");
+    ImGui::SetItemTooltip("%s", tr("Another event where a clip would be: one of several events at random, or one at its time on the timeline"));
+    if (ImGui::BeginPopup("##addEvent")) {
+        for (const EventDef& o : m_file.events)
+            if (o.name != e.name && ImGui::Selectable(o.name.c_str()))
+                m_partOp = [this, file = std::string(kEventClip) + o.name](EventDef& event) { m_partPicks = {addClip(event, addHolder(event), file)}; };
+        ImGui::EndPopup();
+    }
+    form::sameLineIfFits(ImGui::CalcTextSize(tr("Sound without a file")).x + ImGui::GetStyle().FramePadding.x * 2.0f);
     if (ImGui::Button(tr("Sound without a file"))) ImGui::OpenPopup("##addSynth");
     ImGui::SetItemTooltip("%s", tr("Wind, engines and the clicks of a menu, made while they play. Parameters can move them"));
     if (ImGui::BeginPopup("##addSynth")) {
@@ -316,7 +325,8 @@ void App::drawPart(EventDef& e, const std::string& key, int depth) {
     const NodeDef* n = k.id.empty() ? nullptr : findNode(e, k.id);
     if ((k.id.empty() && k.index >= plainCount(e, k.holder)) || (!k.id.empty() && !n) || depth > static_cast<int>(kMaxNesting) + 1) return;
     const std::string clip = n ? n->clip.name : (*plainClips(e, k.holder))[k.index].name, holder = holderOf(e, key);
-    const bool isClip = !n || n->kind == NodeKind::Clip, synth = isSynth(n), leaf = isClip || synth, missing = (isClip && resolveClip(clip).empty()) || (synth && !n->synth.other.empty());
+    const bool isClip = !n || n->kind == NodeKind::Clip, synth = isSynth(n), leaf = isClip || synth, event = isClip && clip.starts_with(kEventClip), // another event in the place of a file
+               missing = (isClip && !event && resolveClip(clip).empty()) || (event && std::none_of(m_file.events.begin(), m_file.events.end(), [&](const EventDef& o) { return o.name == clip.substr(kEventClip.size()); })) || (synth && !n->synth.other.empty());
     const Part part = n ? n->part : Part::Body;
     const Container in = containerOf(e, holder);
     const size_t place = indexOf(e, key), siblings = plainCount(e, holder) + childNodes(e, holder).size();
@@ -329,7 +339,9 @@ void App::drawPart(EventDef& e, const std::string& key, int depth) {
     ImGuiStorage& store = *ImGui::GetStateStorage();
     const ImGuiID foldId = ImGui::GetID("closed");
     bool closed = store.GetBool(foldId);
-    if (isClip) {
+    if (event) {
+        ImGui::Dummy(ImVec2(square, square));
+    } else if (isClip) {
         clipButton(clip);
     } else if (synth) {
         synthButton(n->synth);
@@ -342,7 +354,7 @@ void App::drawPart(EventDef& e, const std::string& key, int depth) {
     ImGui::SameLine();
 
     // ---- Name, and in dim text what isn't as usual
-    std::string name = isClip ? missing ? trf("%s (missing)", clip.c_str()) : depth ? fileOf(clip) : clip : n->id, detail;
+    std::string name = event ? trf(missing ? "Event: %s (missing)" : "Event: %s", clip.substr(kEventClip.size()).c_str()) : isClip ? missing ? trf("%s (missing)", clip.c_str()) : depth ? fileOf(clip) : clip : n->id, detail;
     const auto add = [&](const std::string& text) { detail += (detail.empty() ? "" : ", ") + text; };
     const std::string when = n ? n->when : std::string();
     if (part == Part::Body && in == Container::Switch) name = (when.empty() ? std::to_string(place) : when) + "  " + name;
@@ -444,7 +456,9 @@ void App::drawPart(EventDef& e, const std::string& key, int depth) {
     if (open && !leaf) drawPartSettings(e, key, !weightHere);
 
     // ---- Below it: the waveform of a clip, and then its settings, so both are in sight
-    if (isClip) {
+    if (event) {
+        if (open) drawPartSettings(e, key, !weightHere);
+    } else if (isClip) {
         const PartInfo* now = partNow(e, n ? n->id : holder, clip);
         if (m_partPicks.size() == 1 && partPicked(key)) drawClipEditor(e, key, clip, now);
         else clipWave(clip, depth ? 24.0f : 36.0f, now);

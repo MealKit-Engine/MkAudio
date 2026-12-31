@@ -221,7 +221,7 @@ bool Mixer::Impl::letGo(Voice& v, uint32_t clip) {
     if (!v.used || v.pending || v.waiting) return false;
     if (v.live) {
         Instance& live = *v.live;
-        const auto uses = [&](const Instance::Pick& p) { return e.program->holders[p.holder].children[p.child].clip == clip; };
+        const auto uses = [&](const Instance::Pick& p) { return pickClip(e, p) == clip; };
         if (std::none_of(live.picks.begin(), live.picks.end(), uses)) return false;
         if (live.timeline) {
             count(v, static_cast<int64_t>(v.paused ? v.pausedAt : engineFrame()));
@@ -240,7 +240,7 @@ bool Mixer::Impl::letGo(Voice& v, uint32_t clip) {
             }
         }
     } else {
-        const bool plays = together(e.def.container) ? std::find(e.clips.begin(), e.clips.end(), clip) != e.clips.end() : !e.clips.empty() && e.clips[v.clip % e.clips.size()] == clip;
+        const bool plays = v.given != kMissing ? v.given == clip : together(e.def.container) ? std::find(e.clips.begin(), e.clips.end(), clip) != e.clips.end() : !e.clips.empty() && e.clips[v.clip % e.clips.size()] == clip;
         if (!plays) return false;
     }
     if (v.eventName == kAuditionEvent) {

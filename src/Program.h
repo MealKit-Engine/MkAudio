@@ -23,6 +23,7 @@ struct Program {
         uint32_t clip = kMissing; // the mixer's clip; kMissing also for a group
         uint32_t ref = 0; // plain clip: its number in the event's or group's list
         const SynthDef* synth = nullptr; // a sound without a file: clip is kMissing then
+        const ClipRef* event = nullptr; // an event that starts in its place
         bool group = false;
         bool hasWhen = false;
         float when = 0.0f; // switch, blend (NaN: a state nobody knows, never picked)

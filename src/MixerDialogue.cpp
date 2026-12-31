@@ -240,7 +240,7 @@ bool Mixer::Impl::spokenPlace(const Voice& v, SpokenPlace& out) {
     if (v.live) { // the first clip, as for markers
         if (v.live->picks.empty()) return false;
         const Instance::Pick& p = v.live->picks.front();
-        if (const Program::Child& c = e.program->holders[p.holder].children[p.child]; c.clip == kMissing && !c.synth) return false;
+        if (const Program::Child& c = e.program->holders[p.holder].children[p.child]; pickClip(e, p) == kMissing && !c.synth) return false;
         out.at = p.cursor;
         out.end = playedOf(e, p);
         out.speed = static_cast<double>(pitchOf(v, e.def) * p.pitch);
@@ -265,8 +265,9 @@ uint32_t Mixer::Impl::spokenClip(const Voice& v) const {
     if (v.live) {
         if (v.live->picks.empty()) return kMissing;
         const Instance::Pick& p = v.live->picks.front();
-        return e.program->holders[p.holder].children[p.child].clip;
+        return pickClip(e, p);
     }
+    if (v.given != kMissing) return v.given;
     if (!together(e.def.container)) return e.clips.empty() ? kMissing : e.clips[v.clip % e.clips.size()];
     for (size_t i = 0; i < e.clips.size() && i < kMaxLayers; ++i)
         if (e.clips[i] != kMissing) return e.clips[i];
