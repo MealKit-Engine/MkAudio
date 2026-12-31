@@ -1240,12 +1240,14 @@ static int vorbis_validate(uint8 *data)
 // (formula implied by specification)
 static int lookup1_values(int entries, int dim)
 {
-   int r = (int) floor(exp((float) log((float) entries) / dim));
-   if ((int) floor(pow((float) r+1, dim)) <= entries)   // (int) cast for MinGW warning;
+   int r;
+   if (entries <= 0 || dim <= 0) return -1; // MealKit: no such book, and no logarithm of it
+   r = (int) floor(exp((float) log((float) entries) / dim));
+   if (floor(pow((float) r+1, dim)) <= entries)   // (int) cast for MinGW warning;
       ++r;                                              // floor() to avoid _ftol() when non-CRT
    if (pow((float) r+1, dim) <= entries)
       return -1;
-   if ((int) floor(pow((float) r, dim)) > entries)
+   if (floor(pow((float) r, dim)) > entries)
       return -1;
    return r;
 }
@@ -3648,32 +3650,21 @@ static int start_decoder(vorb *f)
    if (get8_packet(f) != VORBIS_packet_comment)            return error(f, VORBIS_invalid_setup);
    for (i=0; i < 6; ++i) header[i] = get8_packet(f);
    if (!vorbis_validate(header))                    return error(f, VORBIS_invalid_setup);
-   //file vendor
-   len = get32_packet(f);
-   f->vendor = (char*)setup_malloc(f, sizeof(char) * (len+1));
-   if (f->vendor == NULL)                           return error(f, VORBIS_outofmem);
-   for(i=0; i < len; ++i) {
-      f->vendor[i] = get8_packet(f);
-   }
-   f->vendor[len] = (char)'\0';
-   //user comments
-   f->comment_list_length = get32_packet(f);
-   f->comment_list = NULL;
-   if (f->comment_list_length > 0)
+   // MealKit: the vendor and the comments are read past, not kept. Nothing here needs them, and a broken file gives any length for them: more memory than
+   // there is, or a list that is freed before it was filled (CVE-2023-45676, -45680, -45681)
    {
-      f->comment_list = (char**) setup_malloc(f, sizeof(char*) * (f->comment_list_length));
-      if (f->comment_list == NULL)                  return error(f, VORBIS_outofmem);
-   }
-
-   for(i=0; i < f->comment_list_length; ++i) {
+      int left;
       len = get32_packet(f);
-      f->comment_list[i] = (char*)setup_malloc(f, sizeof(char) * (len+1));
-      if (f->comment_list[i] == NULL)               return error(f, VORBIS_outofmem);
-
-      for(j=0; j < len; ++j) {
-         f->comment_list[i][j] = get8_packet(f);
+      for (i=0; i < len; ++i)
+         if (get8_packet(f) == EOP)                 return error(f, VORBIS_invalid_setup);
+      left = get32_packet(f);
+      for (; left > 0; --left) {
+         len = get32_packet(f);
+         for (j=0; j < len; ++j)
+            if (get8_packet(f) == EOP)              return error(f, VORBIS_invalid_setup);
+         if (len < 0)                               return error(f, VORBIS_invalid_setup);
       }
-      f->comment_list[i][len] = (char)'\0';
+      if (len < 0 || left < 0)                      return error(f, VORBIS_invalid_setup);
    }
 
    // framing_flag
@@ -3749,8 +3740,8 @@ static int start_decoder(vorb *f)
          while (current_entry < c->entries) {
             int limit = c->entries - current_entry;
             int n = get_bits(f, ilog(limit));
-            if (current_length >= 32) return error(f, VORBIS_invalid_setup);
-            if (current_entry + n > (int) c->entries) { return error(f, VORBIS_invalid_setup); }
+            if (current_length >= 32) { if (c->sparse) setup_temp_free(f, lengths, c->entries); return error(f, VORBIS_invalid_setup); } // MealKit: free
+            if (current_entry + n > (int) c->entries) { if (c->sparse) setup_temp_free(f, lengths, c->entries); return error(f, VORBIS_invalid_setup); } // MealKit: free
             memset(lengths + current_entry, current_length, n);
             current_entry += n;
             ++current_length;
@@ -3761,8 +3752,10 @@ static int start_decoder(vorb *f)
             if (present) {
                lengths[j] = get_bits(f, 5) + 1;
                ++total;
-               if (lengths[j] == 32)
+               if (lengths[j] == 32) {
+                  if (c->sparse) setup_temp_free(f, lengths, c->entries); // MealKit: it stayed for good
                   return error(f, VORBIS_invalid_setup);
+               }
             } else {
                lengths[j] = NO_CODE;
             }
@@ -3817,7 +3810,7 @@ static int start_decoder(vorb *f)
       }
 
       if (!compute_codewords(c, lengths, c->entries, values)) {
-         if (c->sparse) setup_temp_free(f, values, 0);
+         if (c->sparse) { setup_temp_free(f, values, 0); setup_temp_free(f, lengths, c->entries); } // MealKit: also the lengths
          return error(f, VORBIS_invalid_setup);
       }
 

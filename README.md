@@ -343,7 +343,7 @@ It has to write a WAV file to `{out}` within 60 seconds and exit with 0. The set
 
 **Profiler** shows the last 30 seconds of the preview or of the running game: how many sounds were mixed, the time they took, the master level, a row per event with a mark where a sound was dropped and why, and the memory each bank takes. It records only while its tab is open. A game with an older engine (before mkaudio 0.7.1) shows neither the drops nor the banks.
 
-**Changing the file from a script or an AI agent**: `MkAudio --write sounds.events --from <text file> --project <folder> [--base <text file>] [--dry-run]` takes the whole new text, checks it like `--check`, prints the difference and writes it. A mistake the new text brings in keeps the file as it is and exits with 1; `--dry-run` never writes. `MkAudio --undo-write sounds.events --project <folder>` takes the newest one back, unless the file was changed since. How it works is in MealKit-Contract `docs/CONTRACT.md` "Writing asset files".
+**Changing the file from a script or an AI agent**: `MkAudio --write sounds.events --from <text file> --project <folder> [--base <text file>] [--dry-run]` takes the whole new text, checks it like `--check`, prints the difference and writes it. A mistake the new text brings in keeps the file as it is and exits with 1; `--dry-run` never writes. `MkAudio --undo-write sounds.events --project <folder>` takes the newest one back, unless the file was changed since. `MkAudio --check-files --project <folder>` says what is wrong with the file that is there. How it works is in MealKit-Contract `docs/CONTRACT.md` "Writing asset files".
 
 **Where a clip is used, and renaming it**: right-click a clip of an event. The window lists every place in the project that names the file and changes them with it; **Edit > Undo asset rename** takes the newest rename back. A voice file is renamed in all languages at once. Without a window: `MkAudio --uses <asset>`, `--rename-asset <asset> --to <path> [--dry-run] [--anyway]` and `--undo-rename [--dry-run]`, each with `--project <folder>`, for any asset of the project. How it works is in MealKit-Contract `docs/CONTRACT.md` "Asset references".
 
@@ -371,7 +371,7 @@ The library includes no engine headers, so it can be used outside MealKit. MealK
 | Library | Version | License | Use |
 |---|---|---|---|
 | [miniaudio](https://github.com/mackron/miniaudio) | 0.11.25+1df46ae (CVE-2026-32837 fix) | MIT-0 | devices, node graph, decoding, 3D |
-| [stb_vorbis](https://github.com/nothings/stb) | v1.22 (stb 2c980bb) | MIT / public domain | Ogg Vorbis streaming |
+| [stb_vorbis](https://github.com/nothings/stb) | v1.22 (stb 2c980bb) | MIT / public domain | Ogg Vorbis streaming; patched for broken files (lines marked `MealKit:`) |
 | [SDL](https://github.com/libsdl-org/SDL) | 3.4.18 | Zlib | tool only: window, input, drawing |
 | [Dear ImGui](https://github.com/ocornut/imgui) | v1.92.9b-docking (b48d1af) | MIT | tool only: user interface |
 | [mkcontract](https://github.com/MealKit-Engine/MealKit-Contract) | see `third_party/mkcontract/VERSION.txt` | MIT | tool only: MealKit tool contract (live connection), copied with that repo's `tools/vendor.ps1` |

@@ -35,9 +35,13 @@ bool parseInfo(std::string_view json, Instance& out) {
     out.engine = j["engine"].str();
     out.url = j["url"].str();
     out.token = j["token"].str();
-    out.protocol = static_cast<uint32_t>(j["protocol"].num());
-    out.pid = static_cast<uint32_t>(j["pid"].num());
-    out.port = static_cast<uint16_t>(j["port"].num());
+    const auto whole = [&](const char* key, double most) { // 0 = not there, or not a number this field can hold
+        const double v = j[key].num();
+        return v >= 0 && v <= most ? v : 0.0;
+    };
+    out.protocol = static_cast<uint32_t>(whole("protocol", 4294967295.0));
+    out.pid = static_cast<uint32_t>(whole("pid", 4294967295.0));
+    out.port = static_cast<uint16_t>(whole("port", 65535.0));
     return out.port != 0 && !out.token.empty();
 }
 

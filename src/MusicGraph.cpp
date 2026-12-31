@@ -24,8 +24,9 @@ bool needsGraph(const MusicDef& d) {
 // ---------------------------------------------------------------- Bars and beats
 TempoMap::TempoMap(const MusicDef& d, double rate) {
     parts.clear();
+    const auto beatOf = [&](float bpm) { return 60.0 / std::clamp(static_cast<double>(bpm), 0.1, 1e4) * rate; }; // a beat has frames, whatever the file says
     const float bpm = d.bpm > 0.0f ? d.bpm : 120.0f;
-    parts.push_back({framesOf(d.offset, rate), 60.0 / static_cast<double>(bpm) * rate, std::max(d.beatsPerBar, 1u), 0, bpm});
+    parts.push_back({framesOf(d.offset, rate), beatOf(bpm), std::max(d.beatsPerBar, 1u), 0, bpm});
     for (const TempoDef& t : d.tempos) {
         const Part& last = parts.back();
         const int64_t at = framesOf(t.at, rate);
@@ -33,7 +34,7 @@ TempoMap::TempoMap(const MusicDef& d, double rate) {
         const uint32_t beats = t.beats ? t.beats : last.beats;
         // A bar that isn't full ends here, and counts
         const double bars = static_cast<double>(at - last.at) / (last.beat * last.beats);
-        parts.push_back({at, 60.0 / static_cast<double>(t.bpm) * rate, beats, last.bar + std::max(static_cast<uint32_t>(std::ceil(bars - 1e-4)), 1u), t.bpm});
+        parts.push_back({at, beatOf(t.bpm), beats, last.bar + std::max(static_cast<uint32_t>(std::ceil(bars - 1e-4)), 1u), t.bpm});
     }
 }
 

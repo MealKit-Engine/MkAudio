@@ -103,6 +103,7 @@ public:
     //   a Create with an id that exists, or id 0, is dropped; its parent that isn't there is left out;
     //   a Delete of an entity that still has children is dropped; a Move in front of an entity that isn't there is dropped;
     //   a Set/Unset of a key the format doesn't know, or an Unset of a line every entity has (or hdriIntensity, hdriRotation), is dropped.
+    //   a value loses the blanks at its end, and one with a line break in it is dropped: every copy holds what a newcomer reads.
     //   hdriIntensity (1) and hdriRotation (0) always have a value and are written only while hdri is there
     bool apply(const Op& op, std::string* why = nullptr);
 

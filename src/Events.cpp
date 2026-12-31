@@ -130,7 +130,7 @@ bool parseCompress(const std::string& value, std::string& out) {
 // Reads one key. false if the value is bad
 bool setKey(EventDef& e, const Key& k, const std::string& value) {
     switch (k.kind) {
-    case Kind::Float: return parseFloat(value, e.*k.f);
+    case Kind::Float: return parseFinite(value, e.*k.f);
     case Kind::Exact: return parseFinite(value, e.*k.f);
     case Kind::Bool: return parseBool(value, e.*k.b);
     case Kind::UInt: return parseUInt(value, e.*k.u);
@@ -329,7 +329,7 @@ bool parseQuantize(const std::string& text, Quantize& out) {
 int setBusKey(BusDef& b, const std::string& key, const std::string& value) {
     if (key == "parent") b.parent = value;
     else if (key == "duckBy") b.duckBy = value;
-    else if (key == "volume") return parseFloat(value, b.volume);
+    else if (key == "volume") return parseFinite(value, b.volume);
     else if (key == "reverb") return parseBool(value, b.reverb);
     else if (key == "limiter") return parseBool(value, b.limiter);
     else if (key == "compressor") return parseBool(value, b.compressor);
@@ -347,7 +347,7 @@ int setBusKey(BusDef& b, const std::string& key, const std::string& value) {
         b.effects.push_back(defaultEffect(kind));
         b.effects.back().id = words[0];
     } else if (const BusKey* k = busKeyNamed(key)) {
-        return k->value == &BusDef::hdrWindow || k->value == &BusDef::hdrRelease ? parseFinite(value, b.*k->value) : parseFloat(value, b.*k->value);
+        return k->value == &BusDef::hdrWindow || k->value == &BusDef::hdrRelease ? parseFinite(value, b.*k->value) : parseFinite(value, b.*k->value);
     } else {
         return -1;
     }
@@ -365,7 +365,7 @@ bool readMaterial(const std::string& value, MaterialDef& out) {
 }
 
 int setSnapshotKey(SnapshotDef& s, const std::string& key, const std::string& value) {
-    if (key == "fade") return parseFloat(value, s.fade);
+    if (key == "fade") return parseFinite(value, s.fade);
     if (key == "output") return parseBool(value, s.output);
     if (key == "priority") {
         float v = 0.0f;
@@ -395,7 +395,7 @@ int setSnapshotKey(SnapshotDef& s, const std::string& key, const std::string& va
     if (sp == std::string::npos) return 0;
     const std::string bus = value.substr(0, sp);
     float v = 0.0f;
-    if (!validName(bus) || !parseFloat(std::string(trim(std::string_view(value).substr(sp + 1))), v)) return 0;
+    if (!validName(bus) || !parseFinite(std::string(trim(std::string_view(value).substr(sp + 1))), v)) return 0;
     SnapshotBus* sb = nullptr;
     for (SnapshotBus& existing : s.buses)
         if (existing.bus == bus) sb = &existing;
@@ -414,23 +414,23 @@ int setMusicKey(MusicDef& m, const std::string& key, const std::string& value) {
     else if (key == "bus") m.bus = value;
     else if (key == "bpm") {
         float v = 0.0f;
-        if (!parseFloat(value, v) || v <= 0.0f) return 0;
+        if (!parseFinite(value, v) || v <= 0.0f) return 0;
         m.bpm = v;
     } else if (key == "beatsPerBar") {
         uint32_t v = 0;
         if (!parseUInt(value, v) || v == 0) return 0;
         m.beatsPerBar = v;
     }
-    else if (key == "offset") return parseFloat(value, m.offset);
+    else if (key == "offset") return parseFinite(value, m.offset);
     else if (key == "transition") return parseQuantize(value, m.transition);
-    else if (key == "crossfade") return parseFloat(value, m.crossfade);
-    else if (key == "paramMin") return parseFloat(value, m.paramMin);
-    else if (key == "paramMax") return parseFloat(value, m.paramMax);
-    else if (key == "stemFade") return parseFloat(value, m.stemFade);
-    else if (key == "volume") return parseFloat(value, m.volume);
+    else if (key == "crossfade") return parseFinite(value, m.crossfade);
+    else if (key == "paramMin") return parseFinite(value, m.paramMin);
+    else if (key == "paramMax") return parseFinite(value, m.paramMax);
+    else if (key == "stemFade") return parseFinite(value, m.stemFade);
+    else if (key == "volume") return parseFinite(value, m.volume);
     else if (key == "loop") return parseBool(value, m.loop);
-    else if (key == "loopStart") return parseFloat(value, m.loopStart);
-    else if (key == "loopEnd") return parseFloat(value, m.loopEnd);
+    else if (key == "loopStart") return parseFinite(value, m.loopStart);
+    else if (key == "loopEnd") return parseFinite(value, m.loopEnd);
     else return -1;
     return 1;
 }
