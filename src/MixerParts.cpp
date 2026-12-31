@@ -83,7 +83,7 @@ void Mixer::Impl::pickParts(Voice& v, bool keep) {
     if (!keep) scatter(v);
     for (size_t i = 0; i < live.motion.modulators.size(); ++i) {
         const ModulatorDef& m = e.def.modulators[i];
-        if (m.kind == ModulatorKind::Lfo && m.shape == LfoShape::Random && live.motion.modulators[i].seed == 0) live.motion.modulators[i].seed = rng.next() | 1u;
+        if (m.kind == ModulatorKind::Lfo && (m.shape == LfoShape::Random || m.shape == LfoShape::Noise) && live.motion.modulators[i].seed == 0) live.motion.modulators[i].seed = rng.next() | 1u;
     }
 }
 

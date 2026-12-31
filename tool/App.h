@@ -517,6 +517,8 @@ private:
         bool open = false; // asked for in this frame
     };
     void drawBuses();
+    void drawVcas(); // MixerView.cpp: the faders over several buses
+    void drawVcaPick(BusDef& b);
     void drawMixer(const std::vector<BusInfo>& live);
     void drawBusTable(const std::vector<BusInfo>& live);
     void drawStrip(const Strip& strip, BusDef& b, const BusInfo& now, ImVec2 size, bool low, const std::vector<HdrInfo>& hdr, const std::vector<VoiceInfo>& voices);

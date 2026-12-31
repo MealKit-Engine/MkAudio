@@ -136,6 +136,7 @@ const char* issueText(Issue issue) {
     case Issue::SynthTwoCurves: return "two curves turn the same value, the last one counts: %s";
     case Issue::UnknownAction: return "an action names something that isn't there: %s";
     case Issue::ActionLoop: return "its actions start it again at once, for ever: %s";
+    case Issue::UnknownVca: return "no vca line makes this one: %s";
     case Issue::Memory: return "clips in memory are over the budget: %s";
     }
     return "%s";
@@ -175,6 +176,7 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
 
     for (const BusDef& b : file.buses) {
         if (b.name != "master") bus("mixbus", b.name, b.parent);
+        if (!b.vca.empty() && std::none_of(file.vcas.begin(), file.vcas.end(), [&](const VcaDef& v) { return v.name == b.vca; })) add(Issue::UnknownVca, false, "mixbus", b.name, b.vca);
         for (const std::string* key : {&b.duckBy, &b.sidechain}) {
             if (key->empty() || (key == &b.sidechain && !b.compressor)) continue;
             bus("mixbus", b.name, *key);

@@ -310,6 +310,105 @@ struct StereoEffect : Effect {
     }
 };
 
+// The band of a filter effect (its values: type, cutoff, q, gain)
+void setFilter(Biquad& filter, const float* v, uint32_t rate) {
+    const long type = std::lround(v[0]);
+    const double w = kTurn * std::min(static_cast<double>(v[1]), rate * 0.45) / rate, c = std::cos(w);
+    const double alpha = std::sin(w) / (2.0 * std::max(static_cast<double>(v[2]), 0.1)), a = std::pow(10.0, static_cast<double>(v[3]) / 40.0);
+    switch (type) {
+    case 1: filter.set((1.0 + c) * 0.5, -(1.0 + c), (1.0 + c) * 0.5, 1.0 + alpha, -2.0 * c, 1.0 - alpha); break;
+    case 2: filter.set(alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * c, 1.0 - alpha); break;
+    case 3: filter.set(1.0, -2.0 * c, 1.0, 1.0 + alpha, -2.0 * c, 1.0 - alpha); break;
+    case 4: filter.set(1.0 + alpha * a, -2.0 * c, 1.0 - alpha * a, 1.0 + alpha / a, -2.0 * c, 1.0 - alpha / a); break;
+    default: filter.set((1.0 - c) * 0.5, 1.0 - c, (1.0 - c) * 0.5, 1.0 + alpha, -2.0 * c, 1.0 - alpha); break;
+    }
+}
+
+double pitchIn(float hz, uint32_t rate) { return std::clamp(static_cast<double>(hz), 10.0, rate * 0.45); }
+
+struct ParametricEffect : Effect {
+    static constexpr int kBands = 4;
+    uint32_t rate;
+    float set[kBands * 3] = {};
+    bool on[kBands] = {};
+    Biquad bands[kBands];
+    explicit ParametricEffect(uint32_t r) : rate(r) {}
+    void process(float* s, uint32_t frames, uint32_t channels, const float* v) override {
+        if (!std::equal(v, v + kBands * 3, set)) {
+            std::copy(v, v + kBands * 3, set);
+            for (int i = 0; i < kBands; ++i) {
+                const bool next = v[i * 3 + 1] != 0.0f; // a band at 0 costs nothing
+                if (next && !on[i]) bands[i].clear();
+                on[i] = next;
+                if (next) bands[i].peak(pitchIn(v[i * 3], rate), v[i * 3 + 1], rate, std::max(v[i * 3 + 2], 0.1f));
+            }
+        }
+        for (int i = 0; i < kBands; ++i)
+            if (on[i]) bands[i].process(s, frames, channels);
+    }
+    void clear() override {
+        for (Biquad& b : bands) b.clear();
+    }
+};
+
+// Lows, mids and highs apart by fourth-order crossovers (two filters in a row), each with a compressor of its own. The lows also go through the
+// high crossover as an all-pass, so that the three add up again to the sound as it was
+struct MultibandEffect : Effect {
+    uint32_t rate;
+    float split[2] = {-1.0f, -1.0f};
+    Biquad lowPass[2], highPass[2], midPass[2], topPass[2], lowAll[2];
+    Compressor comps[3];
+    float lowest = 1.0f;
+    std::vector<float> low, mid, high;
+    MultibandEffect(uint32_t r, uint32_t channels) : rate(r), low(256 * channels), mid(256 * channels), high(256 * channels) {}
+    void process(float* s, uint32_t frames, uint32_t channels, const float* v) override {
+        if (v[0] != split[0] || v[1] != split[1]) {
+            split[0] = v[0];
+            split[1] = v[1];
+            const double a = pitchIn(v[0], rate), b = pitchIn(std::max(v[1], v[0]), rate);
+            for (int i = 0; i < 2; ++i) {
+                lowPass[i].lowpass(a, rate);
+                highPass[i].highpass(a, rate);
+                midPass[i].lowpass(b, rate);
+                topPass[i].highpass(b, rate);
+            }
+            // The all-pass the two sides of a crossover add up to
+            const double w = kTurn * b / rate, c = std::cos(w), alpha = std::sin(w) * 0.7071067811865476;
+            lowAll[0].set(1.0 - alpha, -2.0 * c, 1.0 + alpha, 1.0 + alpha, -2.0 * c, 1.0 - alpha);
+        }
+        float least = 1.0f;
+        for (uint32_t done = 0; done < frames; done += 256) {
+            const uint32_t n = std::min(frames - done, 256u);
+            float* at = s + static_cast<size_t>(done) * channels;
+            const size_t samples = static_cast<size_t>(n) * channels;
+            std::copy(at, at + samples, low.begin());
+            std::copy(at, at + samples, high.begin());
+            for (Biquad& f : lowPass) f.process(low.data(), n, channels);
+            lowAll[0].process(low.data(), n, channels);
+            for (Biquad& f : highPass) f.process(high.data(), n, channels);
+            std::copy(high.begin(), high.begin() + static_cast<std::ptrdiff_t>(samples), mid.begin());
+            for (Biquad& f : midPass) f.process(mid.data(), n, channels);
+            for (Biquad& f : topPass) f.process(high.data(), n, channels);
+            float* const bands[] = {low.data(), mid.data(), high.data()};
+            for (int i = 0; i < 3; ++i) least = std::min(least, comps[i].process(bands[i], n, channels, -1.0f, v[2 + i], v[5], v[6], v[7], v[8 + i], rate));
+            for (size_t i = 0; i < samples; ++i) at[i] = low[i] + mid[i] + high[i];
+        }
+        lowest = least;
+    }
+    void clear() override {
+        for (int i = 0; i < 2; ++i) {
+            lowPass[i].clear();
+            highPass[i].clear();
+            midPass[i].clear();
+            topPass[i].clear();
+            lowAll[i].clear();
+        }
+        for (Compressor& c : comps) c.clear();
+        lowest = 1.0f;
+    }
+    float gain() const override { return lowest; }
+};
+
 struct FilterEffect : Effect {
     uint32_t rate;
     float set[4] = {-1.0f, -1.0f, -1.0f, -1.0f};
@@ -318,16 +417,7 @@ struct FilterEffect : Effect {
     void process(float* s, uint32_t frames, uint32_t channels, const float* v) override {
         if (!std::equal(v, v + 4, set)) {
             std::copy(v, v + 4, set);
-            const long type = std::lround(v[0]);
-            const double w = kTurn * std::min(static_cast<double>(v[1]), rate * 0.45) / rate, c = std::cos(w);
-            const double alpha = std::sin(w) / (2.0 * std::max(static_cast<double>(v[2]), 0.1)), a = std::pow(10.0, static_cast<double>(v[3]) / 40.0);
-            switch (type) {
-            case 1: filter.set((1.0 + c) * 0.5, -(1.0 + c), (1.0 + c) * 0.5, 1.0 + alpha, -2.0 * c, 1.0 - alpha); break;
-            case 2: filter.set(alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * c, 1.0 - alpha); break;
-            case 3: filter.set(1.0, -2.0 * c, 1.0, 1.0 + alpha, -2.0 * c, 1.0 - alpha); break;
-            case 4: filter.set(1.0 + alpha * a, -2.0 * c, 1.0 - alpha * a, 1.0 + alpha / a, -2.0 * c, 1.0 - alpha / a); break;
-            default: filter.set((1.0 - c) * 0.5, 1.0 - c, (1.0 - c) * 0.5, 1.0 + alpha, -2.0 * c, 1.0 - alpha); break;
-            }
+            setFilter(filter, v, rate);
         }
         filter.process(s, frames, channels);
     }
@@ -456,6 +546,8 @@ std::unique_ptr<Effect> make(const EffectDef& d, const ChainNeeds& needs) {
     case EffectKind::Gate: return std::make_unique<GateEffect>(needs.rate);
     case EffectKind::Phaser: return std::make_unique<PhaserEffect>(needs.rate);
     case EffectKind::Crusher: return std::make_unique<CrusherEffect>(needs.rate);
+    case EffectKind::Parametric: return std::make_unique<ParametricEffect>(needs.rate);
+    case EffectKind::Multiband: return std::make_unique<MultibandEffect>(needs.rate, needs.channels);
     }
     return nullptr;
 }
@@ -596,6 +688,34 @@ void setValues(Chain& chain, const std::vector<EffectDef>& effects) {
         slot->on.store(e.on, std::memory_order_relaxed);
         for (uint32_t i = 0; i < effectKeys(e.kind).size(); ++i) setValue(*slot, i, e.values[i]);
     }
+}
+
+bool effectResponseDb(const EffectDef& d, float hz, float& db, uint32_t rate) {
+    const std::span<const EffectKey> keys = effectKeys(d.kind);
+    float v[kEffectValues] = {};
+    for (size_t i = 0; i < keys.size(); ++i) v[i] = clampTo(keys[i], d.values[i]);
+    double gain = 1.0;
+    Biquad band;
+    const auto add = [&] {
+        gain *= band.gainAt(hz, rate);
+        band = {};
+    };
+    switch (d.kind) {
+    case EffectKind::Eq:
+        if (v[0] > 0.0f) band.highpass(pitchIn(v[0], rate), rate), add();
+        if (v[1] != 0.0f) band.shelf(pitchIn(v[2], rate), v[1], rate, false), add();
+        if (v[3] != 0.0f) band.peak(pitchIn(v[4], rate), v[3], rate), add();
+        if (v[5] != 0.0f) band.shelf(pitchIn(v[6], rate), v[5], rate, true), add();
+        break;
+    case EffectKind::Filter: setFilter(band, v, rate), add(); break;
+    case EffectKind::Parametric:
+        for (int i = 0; i < 4; ++i)
+            if (v[i * 3 + 1] != 0.0f) band.peak(pitchIn(v[i * 3], rate), v[i * 3 + 1], rate, v[i * 3 + 2]), add();
+        break;
+    default: return false;
+    }
+    db = static_cast<float>(20.0 * std::log10(std::max(gain, 1e-6)));
+    return true;
 }
 
 } // namespace mkaudio

@@ -50,6 +50,7 @@ const char* waveText(LfoShape s) {
     case LfoShape::Square: return tr("square");
     case LfoShape::Saw: return tr("saw");
     case LfoShape::Random: return tr("random steps");
+    case LfoShape::Noise: return tr("smooth random");
     }
     return "";
 }
@@ -554,7 +555,7 @@ void App::drawModulatorList(EventDef& e, const std::vector<ModulatorDef>* baseMo
             if (m.kind == ModulatorKind::Lfo) {
                 settingIn(m, base, tr("Wave"), nullptr, &ModulatorDef::shape);
                 if (ImGui::BeginCombo("##shape", waveText(m.shape))) {
-                    for (const LfoShape s : {LfoShape::Sine, LfoShape::Triangle, LfoShape::Square, LfoShape::Saw, LfoShape::Random})
+                    for (const LfoShape s : {LfoShape::Sine, LfoShape::Triangle, LfoShape::Square, LfoShape::Saw, LfoShape::Random, LfoShape::Noise})
                         if (ImGui::Selectable(waveText(s), s == m.shape)) m.shape = s;
                     ImGui::EndCombo();
                 }

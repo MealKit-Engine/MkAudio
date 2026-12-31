@@ -21,8 +21,9 @@ The runtime (`mkaudio::Mixer`, built on [miniaudio](https://github.com/mackron/m
 - a start delay, fade in and out, and playing again after a random pause (birds, creaks)
 - random volume and pitch, parameter curves for volume, pitch and low-pass
 - 3D position with three falloff shapes and Doppler, buses with volume and peak meters
+- VCA faders: one volume over several buses, wherever they are in the tree
 - bus effects: high-pass and 3-band EQ, compressor (also driven by another bus: a sidechain), echo, reverb, limiter
-- 17 kinds of effects in any order on buses and on single events (distortion, chorus, flanger, pitch, tremolo, radio, convolution with a recording of a room, ...), and sends to other buses
+- 19 kinds of effects in any order on buses and on single events (distortion, chorus, flanger, pitch, tremolo, radio, convolution with a recording of a room, ...), and sends to other buses
 - HDR: a loud sound pushes the quiet ones down instead of clipping
 - instance limits with stealing (oldest, quietest, none), cooldowns, same-frame grouping
 - voice management: a cap on mixed voices, inaudible loops become virtual and resume in place
@@ -225,6 +226,12 @@ set master night.on true
 | `gate` | `threshold` -40 dB (-80 to 0), `range` -80 dB (how far down it turns), `attack` 0.002 s (0 to 0.5), `hold` 0.05 s (0 to 2), `release` 0.15 s (0 to 5) |
 | `phaser` | `rate` 0.4 Hz (0.01 to 20), `depth` 0.8 (0 to 1), `feedback` 0.4 (±0.95), `mix` 0.5 (0 to 1) |
 | `crusher` | `bits` 8 (1 to 16), `sampleRate` 11025 Hz (100 to 48000), `mix` 1 (0 to 1) |
+| `parametric` | four bands: `freq1` 100 to `freq4` 8000 Hz (100, 500, 2000, 8000; 20 to 20000), `gain1`..`gain4` 0 dB (±24), `q1`..`q4` 1 (0.1 to 20) |
+| `multiband` | `lowSplit` 200 Hz (40 to 1000), `highSplit` 2500 Hz (1000 to 12000), `lowThreshold` `midThreshold` `highThreshold` -18 dB (-80 to 0), `ratio` 3 (1 to 50), `attack` 0.01 s (0 to 1), `release` 0.15 s (0 to 5), `lowGain` `midGain` `highGain` 0 dB (±24) |
+
+The tool draws the curve of an `eq`, `filter` or `parametric` above its values; `effectResponseDb` is that curve in code.
+
+**VCA faders.** `vca NAME VOLUME` (before the first block, with the materials) makes a fader, and `vca NAME` under a `mixbus` puts that bus on it. It turns each of its buses, on top of their own volume, without routing anything. The game's `setVcaVolume(name, volume)` comes on top. In the tool the faders are above the buses, and a bus picks one in its menu (**VCA fader**).
 
 `mkaudio::effectKeys(kind)` and `busKeys()` are these tables in code. A value outside its range plays as the nearest one.
 

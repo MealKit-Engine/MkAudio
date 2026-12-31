@@ -190,6 +190,12 @@ void testModulators() {
     }
     CHECK(low < 0.05f && high > 0.95f && lfoValue(LfoShape::Random, 1.0, 3) != lfoValue(LfoShape::Random, 1.0, 4));
 
+    // Smooth random starts each cycle at the value random steps have, and goes on to the next one without a jump
+    for (int i = 0; i < 20; ++i) {
+        CHECK(closeTo(lfoValue(LfoShape::Noise, i + 0.0, 3), lfoValue(LfoShape::Random, i + 0.0, 3), 1e-6));
+        CHECK(closeTo(lfoValue(LfoShape::Noise, i + 0.9999, 3), lfoValue(LfoShape::Noise, i + 1.0, 3), 1e-3));
+    }
+
     Quiet q;
     Mixer& m = q.mixer;
     m.setEvents(events("event wave\nspatial false\nclips tone\nloop true\nmodulator w lfo\nw.rate 4\nw.shape triangle\ncurve w volume 0:0 1:1\n\n"

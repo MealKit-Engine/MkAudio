@@ -109,6 +109,7 @@ void testNeutral() {
         {effect(EffectKind::Gate, {{"range", 0.0f}}), 0},
         {effect(EffectKind::Phaser, {{"mix", 0.0f}}), 0},
         {effect(EffectKind::Crusher, {{"mix", 0.0f}}), 0},
+        {effect(EffectKind::Parametric), 0}, // every band at 0 dB
     };
     const auto impulse = impulseOf({0.5f, 0.25f});
     for (const Neutral& n : all)
@@ -195,6 +196,29 @@ void testChoices() {
     CHECK(f.buses.size() == 1 && f.buses[0].effects.size() == 1 && f.buses[0].effects[0].values[0] == 3.0f);
     CHECK(writeEvents(f).find("f.type notch\n") != std::string::npos);
     CHECK(parseEvents("@format audio-events 3\n\nmixbus sfx\neffect f filter\nf.type round\n", f, &messages) && messages.size() == 1);
+}
+
+// The drawn curve is what is heard
+void testParametric() {
+    const EffectDef e = effect(EffectKind::Parametric, {{"gain2", 9.0f}, {"q2", 2.0f}, {"gain4", -12.0f}});
+    for (const double hz : {100.0, 500.0, 700.0, 8000.0}) {
+        float db = 0.0f;
+        CHECK(effectResponseDb(e, static_cast<float>(hz), db));
+        CHECK(closeTo(loudest(through(e, sine(hz, 0.4)), 14400, 19200), 0.3 * std::pow(10.0, db / 20.0), 0.015));
+    }
+    float db = 0.0f;
+    CHECK(effectResponseDb(e, 500.0f, db) && closeTo(db, 9.0, 0.2));
+    CHECK(!effectResponseDb(effect(EffectKind::Reverb), 500.0f, db));
+}
+
+void testMultiband() {
+    // With nothing to hold down the three bands add up to every tone as loud as it was, also where they meet
+    const EffectDef flat = effect(EffectKind::Multiband, {{"ratio", 1.0f}});
+    for (const double hz : {60.0, 200.0, 700.0, 2500.0, 9000.0}) CHECK(closeTo(loudest(through(flat, sine(hz, 0.4)), 14400, 19200), 0.3, 0.006));
+    // Only the band that is over its threshold is turned down
+    const EffectDef lows = effect(EffectKind::Multiband, {{"lowThreshold", -40.0f}, {"midThreshold", 0.0f}, {"highThreshold", 0.0f}, {"ratio", 20.0f}});
+    CHECK(loudest(through(lows, sine(60.0, 0.6)), 24000, 28800) < 0.1f);
+    CHECK(closeTo(loudest(through(lows, sine(7000.0, 0.6)), 24000, 28800), 0.3, 0.01));
 }
 
 void testRadio() {
@@ -457,6 +481,8 @@ void effectTests() {
     testCrusher();
     testPhaser();
     testChoices();
+    testParametric();
+    testMultiband();
     testPitch();
     testChorus();
     testStereo();

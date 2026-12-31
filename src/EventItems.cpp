@@ -25,7 +25,7 @@ const char* const kContainers[] = {"random", "switch", "blend", "sequence", "shu
 const char* const kShapes[] = {"linear", "hold", "smooth", "in", "out", "exp"};
 const char* const kSources[] = {"game", "distance", "angle", "speed"};
 const char* const kModulators[] = {"lfo", "adsr", "follower"};
-const char* const kLfoShapes[] = {"sine", "triangle", "square", "saw", "random"};
+const char* const kLfoShapes[] = {"sine", "triangle", "square", "saw", "random", "noise"};
 const char* const kParts[] = {"body", "start", "end"};
 const char* const kNodes[] = {"clip", "group", "track", "synth"}; // headers
 

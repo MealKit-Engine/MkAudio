@@ -4,7 +4,6 @@
 #include "EffectEditor.h"
 #include "Shorthand.h"
 #include "Strings.h"
-#include "../src/BusEffects.h" // Biquad: the line of the EQ is what it does
 
 #include <mkkit/Controls.h>
 #include <mkkit/Form.h>
@@ -15,7 +14,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <complex>
 #include <utility>
 
 namespace mkaudio::tool {
@@ -43,6 +41,8 @@ const char* effectText(EffectKind kind) {
     case EffectKind::Gate: return tr("Noise gate");
     case EffectKind::Phaser: return tr("Phaser");
     case EffectKind::Crusher: return tr("Bit crusher");
+    case EffectKind::Parametric: return tr("Parametric EQ");
+    case EffectKind::Multiband: return tr("Multiband compressor");
     }
     return "";
 }
@@ -68,6 +68,8 @@ const char* effectAbout(EffectKind kind) {
     case EffectKind::Gate: return tr("Silent while it is quieter than the threshold: cuts hiss and tails");
     case EffectKind::Phaser: return tr("Notches that wander through the sound: a swirl");
     case EffectKind::Crusher: return tr("Fewer bits and a lower sample rate: old consoles, broken radios");
+    case EffectKind::Parametric: return tr("Four bands, each with its own pitch, gain and width");
+    case EffectKind::Multiband: return tr("Lows, mids and highs, each held by a compressor of its own");
     }
     return "";
 }
@@ -111,6 +113,26 @@ const char* simpleKeyText(std::string_view key) {
     if (key == "hold") return tr("Hold");
     if (key == "bits") return tr("Bits");
     if (key == "sampleRate") return tr("Sample rate");
+    if (key == "freq1") return tr("Band 1: pitch");
+    if (key == "gain1") return tr("Band 1: gain");
+    if (key == "q1") return tr("Band 1: Q");
+    if (key == "freq2") return tr("Band 2: pitch");
+    if (key == "gain2") return tr("Band 2: gain");
+    if (key == "q2") return tr("Band 2: Q");
+    if (key == "freq3") return tr("Band 3: pitch");
+    if (key == "gain3") return tr("Band 3: gain");
+    if (key == "q3") return tr("Band 3: Q");
+    if (key == "freq4") return tr("Band 4: pitch");
+    if (key == "gain4") return tr("Band 4: gain");
+    if (key == "q4") return tr("Band 4: Q");
+    if (key == "lowSplit") return tr("Lows end at");
+    if (key == "highSplit") return tr("Highs start at");
+    if (key == "lowThreshold") return tr("Lows: threshold");
+    if (key == "midThreshold") return tr("Mids: threshold");
+    if (key == "highThreshold") return tr("Highs: threshold");
+    if (key == "lowGain") return tr("Lows: volume");
+    if (key == "midGain") return tr("Mids: volume");
+    if (key == "highGain") return tr("Highs: volume");
     if (key == "on") return tr("on");
     return nullptr;
 }
@@ -252,8 +274,8 @@ bool effectMenu(EffectKind& picked) {
             ImGui::SetItemTooltip("%s", effectAbout(k));
         }
     };
-    group(tr("Tone"), {EffectKind::Eq, EffectKind::Filter});
-    group(tr("Dynamics"), {EffectKind::Compressor, EffectKind::Limiter, EffectKind::Gate});
+    group(tr("Tone"), {EffectKind::Eq, EffectKind::Parametric, EffectKind::Filter});
+    group(tr("Dynamics"), {EffectKind::Compressor, EffectKind::Multiband, EffectKind::Limiter, EffectKind::Gate});
     group(tr("Space"), {EffectKind::Reverb, EffectKind::Convolution, EffectKind::Echo, EffectKind::Stereo});
     group(tr("Movement"), {EffectKind::Chorus, EffectKind::Flanger, EffectKind::Phaser, EffectKind::Tremolo});
     group(tr("Character"), {EffectKind::Distortion, EffectKind::Crusher, EffectKind::Radio, EffectKind::Pitch});
@@ -281,37 +303,39 @@ Plot plot(const char* id, float height) {
     return p;
 }
 
-// What the EQ does to each tone, 20 Hz to 20 kHz, -24 to +24 dB
-void eqPlot(const EffectDef& d) {
-    const Plot p = plot("##eq", 64.0f);
-    constexpr double kRate = 48000.0;
-    const auto v = [&](const char* key) { return static_cast<double>(valueOf(d, key)); };
-    const auto hz = [&](const char* key) { return std::clamp(v(key), 10.0, kRate * 0.45); };
-    std::vector<Biquad> bands;
-    if (v("highpass") > 0.0) bands.emplace_back().highpass(hz("highpass"), kRate);
-    if (v("eqLow") != 0.0) bands.emplace_back().shelf(hz("eqLowHz"), v("eqLow"), kRate, false);
-    if (v("eqMid") != 0.0) bands.emplace_back().peak(hz("eqMidHz"), v("eqMid"), kRate);
-    if (v("eqHigh") != 0.0) bands.emplace_back().shelf(hz("eqHighHz"), v("eqHigh"), kRate, true);
+// What an EQ, a filter or a parametric EQ does to each tone, 20 Hz to 20 kHz, -24 to +24 dB
+void curvePlot(const EffectDef& d) {
+    const Plot p = plot("##eq", d.kind == EffectKind::Parametric ? 96.0f : 64.0f);
     const auto yOf = [&](double db) { return p.min.y + p.height() * static_cast<float>(0.5 - std::clamp(db, -24.0, 24.0) / 52.0); };
+    const auto xOf = [&](float hz) { return p.min.x + p.width() * std::log(hz / 20.0f) / std::log(1000.0f); };
     const ImU32 line = ImGui::GetColorU32(mkkit::gray(5));
     p.draw->AddLine(ImVec2(p.min.x, yOf(0.0)), ImVec2(p.max.x, yOf(0.0)), line);
-    for (const float mark : {100.0f, 1000.0f, 10000.0f}) {
-        const float x = p.min.x + p.width() * std::log(mark / 20.0f) / std::log(1000.0f);
-        p.draw->AddLine(ImVec2(x, p.min.y), ImVec2(x, p.max.y), line);
-    }
+    for (const float mark : {100.0f, 1000.0f, 10000.0f}) p.draw->AddLine(ImVec2(xOf(mark), p.min.y), ImVec2(xOf(mark), p.max.y), line);
     const int steps = std::max(static_cast<int>(p.width() / 2.0f), 2);
     for (int i = 0; i <= steps; ++i) {
-        const double w = 6.283185307179586 * 20.0 * std::pow(1000.0, static_cast<double>(i) / steps) / kRate;
-        const std::complex<double> z = std::polar(1.0, -w), zz = z * z;
-        double gain = 1.0;
-        for (const Biquad& b : bands)
-            gain *= std::abs((static_cast<double>(b.b0) + static_cast<double>(b.b1) * z + static_cast<double>(b.b2) * zz) / (1.0 + static_cast<double>(b.a1) * z + static_cast<double>(b.a2) * zz));
-        p.draw->PathLineTo(ImVec2(p.min.x + p.width() * static_cast<float>(i) / static_cast<float>(steps), yOf(20.0 * std::log10(std::max(gain, 1e-6)))));
+        float db = 0.0f;
+        effectResponseDb(d, 20.0f * std::pow(1000.0f, static_cast<float>(i) / static_cast<float>(steps)), db);
+        p.draw->PathLineTo(ImVec2(p.min.x + p.width() * static_cast<float>(i) / static_cast<float>(steps), yOf(db)));
     }
     p.draw->PathStroke(ImGui::GetColorU32(ImGuiCol_PlotLines), 0, 2.0f * form::dpi());
     if (ImGui::IsItemHovered()) {
         const float t = std::clamp((ImGui::GetIO().MousePos.x - p.min.x) / p.width(), 0.0f, 1.0f);
         ImGui::SetTooltip("%.0f Hz", static_cast<double>(20.0f * std::pow(1000.0f, t)));
+    }
+}
+
+// The bands of a parametric EQ on the curve just drawn
+void bandDots(const EffectDef& d) {
+    const ImVec2 min = ImGui::GetItemRectMin(), size = ImGui::GetItemRectSize();
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    for (int i = 0; i < 4; ++i) {
+        const float hz = d.values[i * 3];
+        float db = 0.0f;
+        effectResponseDb(d, hz, db);
+        const ImVec2 at(min.x + size.x * std::clamp(std::log(hz / 20.0f) / std::log(1000.0f), 0.0f, 1.0f), min.y + size.y * static_cast<float>(0.5f - std::clamp(db, -24.0f, 24.0f) / 52.0f));
+        const std::string number = std::to_string(i + 1);
+        draw->AddCircleFilled(at, 3.5f * form::dpi(), ImGui::GetColorU32(ImGuiCol_PlotLines));
+        draw->AddText(ImVec2(at.x + 3.0f * form::dpi(), at.y - ImGui::GetFontSize()), ImGui::GetColorU32(mkkit::gray(9)), number.c_str());
     }
 }
 
@@ -344,7 +368,11 @@ void compressorPlot(const EffectDef& d, float gain) {
 // base: the same one of the preset, or null. bus: the bus it is on, empty in an event. gain: what a compressor turns down now
 void App::drawEffect(EffectDef& d, const EffectDef* base, const std::string& bus, float gain) {
     if (base && base->kind != d.kind) base = nullptr;
-    if (d.kind == EffectKind::Eq) eqPlot(d);
+    if (float db = 0.0f; effectResponseDb(d, 1000.0f, db)) {
+        curvePlot(d);
+        if (d.kind == EffectKind::Parametric) // a dot where each band sits
+            bandDots(d);
+    }
     if (d.kind == EffectKind::Compressor) compressorPlot(d, gain);
     if (d.kind == EffectKind::Convolution) {
         bool back = false;

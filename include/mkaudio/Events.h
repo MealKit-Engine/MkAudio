@@ -91,6 +91,7 @@
 // "<id>.on false", "<id>.ir PATH" (convolution) and "<id>.sidechain BUS" (compressor). In an event they are parts like the others ("none effects", "none sends").
 // A mixbus has "hdrWindow DB" and "hdrRelease S", an event "loudness DB". A snapshot has "priority N", "output true" and "set BUS WHAT VALUE", where WHAT is
 // "<effect>.<key>", "send.<bus>" or a number key of the bus.
+// VCAs: "vca NAME VOLUME" before all blocks, like materials; a mixbus line "vca NAME" puts the bus under it
 // Space: "size M", "coneInner D", "coneOuter D" (full angles), "coneVolume V" and "coneLowpass HZ" of an event; the curve targets "flat" (0..1) and "spread"
 // (0..360 degrees), which are of the whole sound; "sub V" of a mixbus. What walls let through stands before all blocks, one line each:
 //   material wood volume 0.35 lowpass 1200
@@ -133,6 +134,12 @@ struct MaterialDef {
     float lowpass = 20000.0f; // Hz, 20000 = off
 };
 
+// One fader over several buses ("vca NAME VOLUME"; a bus says "vca NAME" to be held by it)
+struct VcaDef {
+    std::string name;
+    float volume = 1.0f;
+};
+
 struct EventFile {
     std::vector<BusDef> buses;
     std::vector<EventDef> events; // file order
@@ -140,6 +147,7 @@ struct EventFile {
     std::vector<MusicDef> music;
     std::vector<EventDef> presets; // "preset <name>": events that only others are made from (EventDef::base). They hold effective values too
     std::vector<MaterialDef> materials; // the first of a name counts
+    std::vector<VcaDef> vcas;
 };
 
 struct ParseMessage {
@@ -175,6 +183,8 @@ bool setBase(const EventFile& file, EventDef& event, std::string_view base, std:
 // tracks don't. `lost` gets what target has no place for, e.g. a setting of a part it doesn't have
 void applyChange(const EventFile& file, const EventDef& before, const EventDef& after, EventDef& target, std::vector<std::string>* lost = nullptr);
 
+// Gives every bus the volume of its VCA (BusDef::vcaVolume). parseEvents did it; call it again after changing vcas or a bus's vca
+void applyVcas(EventFile& file);
 // The "do" lines of events and presets follow a new name. `kind` Play: of an event (also in "stop" lines)
 void renameActionTargets(EventFile& file, ActionKind kind, std::string_view from, std::string_view to);
 

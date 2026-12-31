@@ -725,7 +725,12 @@ struct Mixer::Impl {
 
     // ---------------------------------------------------------------- Buses
     uint32_t bus(std::string_view name);
-    void applyBusVolume(Bus& b) { ma_sound_group_set_volume(&b.group, b.volume * b.mix * b.duck * b.snapshot * b.audition); }
+    void applyBusVolume(Bus& b) { ma_sound_group_set_volume(&b.group, b.volume * b.mix * b.duck * b.snapshot * b.audition * vcaOf(b)); }
+    float vcaOf(const Bus& b) const {
+        const auto at = vcaLevels.find(b.def.vca);
+        return b.def.vca.empty() ? 1.0f : b.def.vcaVolume * (at == vcaLevels.end() ? 1.0f : at->second);
+    }
+    std::unordered_map<std::string, float> vcaLevels; // setVcaVolume
     void setBuses(const std::vector<BusDef>& given);
     void applyNumbers(Bus& b); // Bus::now to its effects
     void setEffects(Bus& b, const std::vector<EffectDef>& effects); // before Bus::def takes them

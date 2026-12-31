@@ -73,7 +73,7 @@ struct ParamDef {
 };
 
 enum class ModulatorKind : uint8_t { Lfo, Adsr, Follower };
-enum class LfoShape : uint8_t { Sine, Triangle, Square, Saw, Random };
+enum class LfoShape : uint8_t { Sine, Triangle, Square, Saw, Random, Noise }; // Noise: from one random value smoothly to the next
 // Something that moves by itself, 0..1: a wave, the life of the sound, or how loud a bus is. Curves connect it. defaultModulator has the file's defaults
 struct ModulatorDef {
     std::string name;
@@ -230,8 +230,10 @@ enum class EffectKind : uint8_t {
     Gate,   // quiet under the threshold
     Phaser,
     Crusher, // fewer bits and a lower sample rate
+    Parametric, // four bands with their own pitch, gain and width
+    Multiband,  // a compressor each for the lows, mids and highs
 };
-inline constexpr uint32_t kEffectKinds = 17;
+inline constexpr uint32_t kEffectKinds = 19;
 // A value of an effect: "<id>.<name>" in the file. Values outside of min..max play as the nearest one
 struct EffectKey {
     const char* name;
@@ -242,7 +244,7 @@ struct EffectKey {
     const char* choices = nullptr;
 };
 std::span<const EffectKey> effectKeys(EffectKind kind);
-inline constexpr uint32_t kEffectValues = 8; // the most keys a kind has
+inline constexpr uint32_t kEffectValues = 12; // the most keys a kind has
 struct EffectDef {
     std::string id;
     EffectKind kind = EffectKind::Eq;
@@ -252,6 +254,8 @@ struct EffectDef {
     ClipRef ir;                       // convolution: the recording ("ir" in the file)
 };
 EffectDef defaultEffect(EffectKind kind);
+// How much an equalizer (eq, filter, parametric) lifts or cuts at a pitch, dB; for drawing its curve. false: the kind has no such curve
+bool effectResponseDb(const EffectDef& effect, float hz, float& db, uint32_t sampleRate = 48000);
 struct SendDef { // a copy of the sound to another bus, after effects and volume
     std::string bus;
     float amount = 0.0f; // 0..kMaxSend

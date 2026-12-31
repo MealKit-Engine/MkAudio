@@ -864,6 +864,13 @@ void Mixer::setBusVolume(std::string_view name, float volume) {
     m->applyBusVolume(b);
 }
 
+void Mixer::setVcaVolume(std::string_view name, float volume) {
+    if (!m->ready || !std::isfinite(volume)) return;
+    m->vcaLevels[std::string(name)] = std::max(volume, 0.0f);
+    for (auto& b : m->buses)
+        if (b->def.vca == name) m->applyBusVolume(*b);
+}
+
 float Mixer::busVolume(std::string_view name) const {
     for (const auto& b : m->buses)
         if (b->name == name) return b->volume;

@@ -334,6 +334,10 @@ int setBusKey(BusDef& b, const std::string& key, const std::string& value) {
     else if (key == "limiter") return parseBool(value, b.limiter);
     else if (key == "compressor") return parseBool(value, b.compressor);
     else if (key == "sidechain") b.sidechain = value;
+    else if (key == "vca") {
+        if (!validName(value)) return 0;
+        b.vca = value;
+    }
     else if (key == "sub") return parseFinite(value, b.sub);
     else if (key == "send") {
         if (b.sends.size() >= kMaxItems) return 0;
@@ -457,6 +461,13 @@ std::string voicePath(std::string_view clip, std::string_view language) {
     return std::string(kVoices) + std::string(language) + '/' + std::string(clip.substr(kVoices.size()));
 }
 
+void applyVcas(EventFile& file) {
+    for (BusDef& b : file.buses) {
+        const auto at = std::find_if(file.vcas.begin(), file.vcas.end(), [&](const VcaDef& v) { return v.name == b.vca; });
+        b.vcaVolume = at == file.vcas.end() ? 1.0f : at->volume;
+    }
+}
+
 bool parseEvents(std::string_view text, EventFile& out, std::vector<ParseMessage>* messages) {
     out = {};
     auto note = [&](uint32_t line, bool error, std::string msg) {
@@ -553,6 +564,16 @@ bool parseEvents(std::string_view text, EventFile& out, std::vector<ParseMessage
             else note(lineNo, true, "bad value for material: '" + value + "'");
             continue;
         }
+        if (block == Block::None && key == "vca") {
+            const std::vector<std::string> words = splitWords(value);
+            VcaDef v;
+            if (words.size() == 2 && validName(words[0]) && parseFinite(words[1], v.volume) && v.volume >= 0.0f &&
+                std::none_of(out.vcas.begin(), out.vcas.end(), [&](const VcaDef& o) { return o.name == words[0]; })) {
+                v.name = words[0];
+                out.vcas.push_back(std::move(v));
+            } else note(lineNo, true, "bad value for vca: '" + value + "'");
+            continue;
+        }
         if (block == Block::None) {
             note(lineNo, true, "'" + key + "' before the first event, mixbus, snapshot or music");
             continue;
@@ -600,15 +621,16 @@ bool parseEvents(std::string_view text, EventFile& out, std::vector<ParseMessage
         if (graph.find(def.base) < 0) note(at, true, "no preset '" + def.base + "'");
         else if (b.preset && graph.loops[b.index]) note(at, true, "preset '" + def.name + "' is made from itself: its base is ignored");
     }
+    applyVcas(out);
     if (messages) std::stable_sort(messages->begin(), messages->end(), [](const ParseMessage& a, const ParseMessage& b) { return a.line < b.line; });
     return ours;
 }
 
 uint32_t eventsFormatOf(const EventFile& file) {
-    if (!file.presets.empty() || !file.materials.empty()) return 3;
+    if (!file.presets.empty() || !file.materials.empty() || !file.vcas.empty()) return 3;
     const BusDef bus;
     for (const BusDef& b : file.buses)
-        if (!b.effects.empty() || !b.sends.empty() || b.hdrWindow != bus.hdrWindow || b.hdrRelease != bus.hdrRelease || b.sub != bus.sub) return 3;
+        if (!b.vca.empty() || !b.effects.empty() || !b.sends.empty() || b.hdrWindow != bus.hdrWindow || b.hdrRelease != bus.hdrRelease || b.sub != bus.sub) return 3;
     for (const SnapshotDef& s : file.snapshots)
         if (s.priority != 0 || s.output || !s.sets.empty()) return 3;
     for (const MusicDef& m : file.music)
@@ -636,6 +658,8 @@ std::string writeEvents(const EventFile& file) {
         if (m.lowpass != defaultMaterial.lowpass) out += " lowpass " + exactNumber(m.lowpass);
         out += "\n";
     }
+    if (!file.vcas.empty()) out += "\n";
+    for (const VcaDef& v : file.vcas) out += "vca " + v.name + " " + exactNumber(v.volume) + "\n";
     const PresetGraph graph(file.presets);
     for (size_t i = 0; i < file.presets.size(); ++i) // first, so an older reader doesn't take their lines for the block before
         out += "\npreset " + file.presets[i].name + "\n" + eventLines(file.presets[i], graph.baseOfPreset(i));
@@ -653,6 +677,7 @@ std::string writeEvents(const EventFile& file) {
         if (b.ceiling != defaultBus.ceiling) out += "ceiling " + number(b.ceiling) + "\n";
         if (b.compressor != defaultBus.compressor) out += std::string("compressor ") + (b.compressor ? "true" : "false") + "\n";
         if (b.sidechain != defaultBus.sidechain) out += "sidechain " + b.sidechain + "\n";
+        if (!b.vca.empty()) out += "vca " + b.vca + "\n";
         for (const BusKey& k : busKeys().first(kBusEffectKeys))
             if (b.*k.value != defaultBus.*k.value) out += std::string(k.key.name) + " " + number(b.*k.value) + "\n";
         if (b.hdrWindow != defaultBus.hdrWindow) out += "hdrWindow " + exactNumber(b.hdrWindow) + "\n";
