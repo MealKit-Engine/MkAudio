@@ -14,7 +14,26 @@
 #            mkkit_app_strings(<target> <folder>) (cmake/AppStrings.cmake), the language files beside the program
 # Standalone (the kit's own tests): cmake -S . -B build/linux -G Ninja && cmake --build build/linux && ctest --test-dir build/linux
 cmake_minimum_required(VERSION 3.25)
-project(mkkit VERSION 0.20.1 LANGUAGES CXX)
+project(mkkit VERSION 0.21.0 LANGUAGES CXX)
+
+# Built on its own with clang or GCC: compiles through ccache and links with lld, where they are installed. A host project sets its own.
+# Objects fit any folder this repository is checked out to (a git worktree, another machine), so paths are hashed relative to it and no
+# precompiled headers are used (SDL's): those hold full paths
+if(PROJECT_IS_TOP_LEVEL AND NOT MSVC AND NOT EMSCRIPTEN)
+    find_program(MK_CCACHE_PROGRAM ccache)
+    if(MK_CCACHE_PROGRAM AND (NOT CMAKE_CXX_COMPILER_LAUNCHER OR CMAKE_CXX_COMPILER_LAUNCHER MATCHES "(^|/)ccache$"))
+        execute_process(COMMAND ${MK_CCACHE_PROGRAM} --version OUTPUT_VARIABLE mk_ccache_version ERROR_QUIET)
+        if(mk_ccache_version MATCHES "version ([0-9]+\\.[0-9]+)" AND CMAKE_MATCH_1 VERSION_GREATER_EQUAL 4.8) # takes settings as arguments
+            set(CMAKE_C_COMPILER_LAUNCHER ${MK_CCACHE_PROGRAM} "base_dir=${CMAKE_SOURCE_DIR}" "hash_dir=false")
+            set(CMAKE_CXX_COMPILER_LAUNCHER ${CMAKE_C_COMPILER_LAUNCHER})
+            set(CMAKE_DISABLE_PRECOMPILE_HEADERS ON)
+        endif()
+    endif()
+    find_program(MK_LLD_PROGRAM ld.lld)
+    if(MK_LLD_PROGRAM AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        add_link_options(-fuse-ld=lld)
+    endif()
+endif()
 
 option(MKKIT_BUILD_TESTS "Build MkKit tests" ${PROJECT_IS_TOP_LEVEL})
 set(MKKIT_IMGUI_VERSION "1.92.9b")
@@ -121,6 +140,8 @@ if(MKKIT_IMGUI_TARGET)
         include/mkkit/AssetPicker.h
         include/mkkit/AssetDrag.h
         src/MealKitLogo.h
+        include/mkkit/IdleLoop.h
+        src/IdleLoop.cpp
         src/Style.cpp
         src/Controls.cpp
         src/Fonts.cpp

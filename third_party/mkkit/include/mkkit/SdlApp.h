@@ -41,6 +41,8 @@ struct SdlAppHooks {
     std::function<void(double)> frame;                // builds the screen; the argument is seconds since the last one
     std::function<float()> uiScale;                   // a scale of the app's own instead of the user's (Appearance.h); usually left empty
     std::function<std::string()> title;               // the window title when it changes
+    std::function<bool()> still;                      // true: nothing goes on that the Dear ImGui drawing wouldn't show (a preview in a texture of its own, a sound):
+                                                      // while the picture stays the same the window then makes 10 frames a second instead of all (IdleLoop.h)
     std::function<void()> stop;                       // before the backends shut down
 };
 

@@ -83,6 +83,8 @@ public:
     void requestQuit() { m_quitAsked = true; }
     bool canQuit() const { return m_quitConfirmed; }
     std::string title() const;
+    // Nothing plays: the window may draw less often (mkkit/IdleLoop.h)
+    bool quiet() const { return !m_sound.active && !m_music.active && m_mixer.stats().realVoices + m_mixer.stats().virtualVoices == 0; }
     void select(const std::string& event); // selects the event with this name (command line --select)
     enum class FileAsk : uint8_t { ImportTable, ExportTable, ExportMissing, OpenSession, SaveSession, RenderSynth };
     SDL_Window* window = nullptr; // parent of dialogs
