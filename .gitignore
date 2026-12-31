@@ -1,2 +1,3 @@
 build/
 *.wav
+!tests/window/project/**/*.wav
