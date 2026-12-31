@@ -142,6 +142,22 @@ const char* issueText(Issue issue) {
     return "%s";
 }
 
+namespace {
+// The events its "event:" clips name
+std::vector<std::string> eventClips(const EventDef& e) {
+    std::vector<std::string> out;
+    const auto take = [&](const ClipRef& c) {
+        if (isEventClip(c)) out.push_back(c.name.substr(kEventClip.size()));
+    };
+    for (const ClipRef& c : e.clips) take(c);
+    for (const NodeDef& n : e.nodes) {
+        if (n.kind == NodeKind::Clip) take(n.clip);
+        for (const ClipRef& c : n.clips) take(c);
+    }
+    return out;
+}
+} // namespace
+
 std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& options) {
     std::vector<Problem> out;
     const auto add = [&](Issue issue, bool error, const char* kind, const std::string& name, std::string detail = {}) {
@@ -347,7 +363,7 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
     for (const EventDef& e : file.events) {
         std::vector<ClipRef> all;
         forEachClip(e, [&](const ClipRef& c) { all.push_back(c); });
-        if (!all.empty() || std::none_of(e.nodes.begin(), e.nodes.end(), [](const NodeDef& n) { return n.kind == NodeKind::Synth; })) clips("event", e.name, all);
+        if (!all.empty() || (eventClips(e).empty() && std::none_of(e.nodes.begin(), e.nodes.end(), [](const NodeDef& n) { return n.kind == NodeKind::Synth; }))) clips("event", e.name, all);
         bus("event", e.name, e.bus);
         base("event", e);
         mixing("event", e.name, e.effects, e.sends, kMaxEventEffects, kMaxEventSends);
@@ -520,21 +536,28 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
         }
     };
     for (const EventDef& p : file.presets) actions("preset", p);
+    for (const EventDef& e : file.events)
+        for (const std::string& name : eventClips(e))
+            if (!byName.count(name)) add(Issue::UnknownAction, false, "event", e.name, std::string(kEventClip) + name);
     for (const EventDef& e : file.events) {
         actions("event", e);
         // Does a chain of starts without a wait lead back here?
         std::set<const EventDef*> seen;
         std::vector<const EventDef*> todo{&e};
         bool loops = false;
+        const auto follow = [&](const std::string& name) {
+            const auto next = byName.find(name);
+            if (next == byName.end()) return;
+            if (next->second == &e) loops = true;
+            else if (seen.insert(next->second).second) todo.push_back(next->second);
+        };
         while (!todo.empty() && !loops) {
             const EventDef* const at = todo.back();
             todo.pop_back();
+            for (const std::string& name : eventClips(*at)) follow(name);
             for (const ActionDef& a : at->actions) {
                 if (a.kind != ActionKind::Play || a.when != ActionWhen::Start || a.after > 0.0f) continue;
-                const auto next = byName.find(a.target);
-                if (next == byName.end()) continue;
-                if (next->second == &e) loops = true;
-                else if (seen.insert(next->second).second) todo.push_back(next->second);
+                follow(a.target);
             }
         }
         if (loops) add(Issue::ActionLoop, false, "event", e.name, e.name);

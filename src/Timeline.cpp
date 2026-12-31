@@ -43,7 +43,7 @@ double Mixer::Impl::timelineSeconds(EventInfo& e) {
 double Mixer::Impl::playedOf(const EventInfo& e, const Instance::Pick& p) {
     if (const SynthDef* const synth = e.program->holders[p.holder].children[p.child].synth) return p.loop && synthEndless(synth->kind) ? 0.0 : synthSeconds(*synth);
     const ClipCut cut = cutOf(e.def, *e.program, p);
-    const double whole = static_cast<double>(clipFrames(e.program->holders[p.holder].children[p.child].clip)) / ma_engine_get_sample_rate(&engine);
+    const double whole = static_cast<double>(clipFrames(pickClip(e, p))) / ma_engine_get_sample_rate(&engine);
     return std::max((cut.to > 0.0 ? std::min(cut.to, whole) : whole) - cut.from, 0.0);
 }
 

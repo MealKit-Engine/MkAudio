@@ -520,7 +520,7 @@ void App::drawEventRow(int index) {
     ImGui::PushID(e.name.c_str());
     const mkkit::ListRowResult row = mkkit::listRow({.id = "event",
                                                      .name = e.name,
-                                                     .detail = trf("%d clip(s), %s", clipCount(e) + static_cast<int>(synthCount(e)), e.bus.c_str()),
+                                                     .detail = trf("%d clip(s), %s", clipCount(e) + static_cast<int>(synthCount(e) + std::count_if(e.clips.begin(), e.clips.end(), isEventClip)), e.bus.c_str()),
                                                      .state = bad ? noClip ? tr("no clip") : tr("missing clip") : muted ? tr("muted") : solo ? tr("solo") : "",
                                                      .stateColor = bad ? mkkit::danger() : muted ? mkkit::warning() : mkkit::good(),
                                                      .picture = [&](ImDrawList& draw, ImVec2 min, float size) {

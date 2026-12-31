@@ -170,6 +170,16 @@ bool App::dirty() const { return !m_project.empty() && (m_texts != m_savedTexts 
 
 bool App::broken(const EventDef& e) const {
     bool any = synthCount(e) > 0, missing = false;
+    const auto other = [&](const ClipRef& c) { // "event:" clips: the event has to be there
+        if (!isEventClip(c)) return;
+        any = true;
+        missing = missing || std::none_of(m_file.events.begin(), m_file.events.end(), [&](const EventDef& o) { return o.name == c.name.substr(kEventClip.size()); });
+    };
+    for (const ClipRef& c : e.clips) other(c);
+    for (const NodeDef& n : e.nodes) {
+        other(n.clip);
+        for (const ClipRef& c : n.clips) other(c);
+    }
     forEachClip(e, [&](const ClipRef& c) {
         any = true;
         missing = missing || resolveClip(c.name).empty();

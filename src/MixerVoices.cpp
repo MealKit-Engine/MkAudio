@@ -232,7 +232,9 @@ bool Mixer::Impl::realize(Voice& v, double cursor) {
     } else {
         // Blend and layer play all clips together, others the one chosen clip
         std::vector<uint32_t> chosen;
-        if (together(d.container))
+        if (v.given != kMissing)
+            chosen.push_back(v.given);
+        else if (together(d.container))
             for (uint32_t i = 0; i < e.clips.size() && i < kMaxLayers; ++i) chosen.push_back(e.clips[i]);
         else if (!e.clips.empty())
             chosen.push_back(e.clips[v.clip % e.clips.size()]);
@@ -389,6 +391,7 @@ void Mixer::Impl::start(Voice& v, bool sounds) {
     e.lastPlay = time;
     ++stats.playsThisFrame;
     if (!d.actions.empty()) queueActions(v, ActionWhen::Start);
+    queueNested(v);
     if (!bankLoaded(d.bank) && !d.stream && !e.warned && !isLoading(d.bank) && !(e.clips.empty() && e.program && e.program->clips.empty())) {
         e.warned = true;
         log(LogLevel::Warn, "event " + d.name + " plays from disk: bank " + d.bank + " isn't loaded");
@@ -400,6 +403,8 @@ void Mixer::Impl::pick(Voice& v) {
     const EventDef& d = e.def;
     v.volumeScale = 1.0f + (d.volumeRandom > 0.0f ? rng.range(-d.volumeRandom, d.volumeRandom) : 0.0f);
     v.pitchScale = 1.0f + (d.pitchRandom > 0.0f ? rng.range(-d.pitchRandom, d.pitchRandom) : 0.0f);
+    v.volumeScale *= v.outerVolume;
+    v.pitchScale *= v.outerPitch;
     if (v.live) {
         pickParts(v);
         return;
@@ -540,6 +545,9 @@ Handle Mixer::Impl::request(std::string_view name, bool spatial, Vec3 position, 
         v.used = true;
         v.pending = true;
         v.leader = {};
+        v.given = kMissing;
+        v.outerVolume = v.outerPitch = 1.0f;
+        v.depth = 0;
         v.real = v.fading = false;
         v.eventName = e->def.name;
         v.event = static_cast<uint32_t>(e - events.data());
@@ -664,11 +672,14 @@ void Mixer::Impl::manageVoices(double dt) {
         }
         const bool done = finished(v), ending = v.live && v.live->timeline && v.live->timeline->ending; // its end part goes on after the fade
         const double heardOut = v.eared ? static_cast<double>(behind(v)) / ma_engine_get_sample_rate(&engine) : 0.0;
-        if ((v.fading && time >= v.fadeEnd + heardOut && !ending) || (done && ending) || ((done || v.waiting) && !repeats(d))) {
+        const bool holding = v.live && v.live->nests && holds(v);
+        if (holding && !v.fading && v.live->picks.empty() && !v.waiting) continue; // nothing of its own: only its events
+        if ((v.fading && time >= v.fadeEnd + heardOut && !ending) || (done && ending) || ((done || v.waiting) && !repeats(d) && !holding) ||
+            (v.live && v.live->nests && !holding && v.live->picks.empty() && !v.waiting && !repeats(d))) {
             endVoice(v, v.fading || ending ? EndReason::Stopped : EndReason::Finished);
             continue;
         }
-        if (done) rest(v);
+        if (done && !holding) rest(v);
         if (v.waiting) {
             if (time < v.nextAt) {
                 if (v.live) advance(v, dt);
@@ -683,6 +694,7 @@ void Mixer::Impl::manageVoices(double dt) {
                 continue;
             }
             pick(v);
+            queueNested(v);
         }
         follow(v.velocity, v.lastPosition, v.position, dt);
         const float step = static_cast<float>(dt) / kOcclusionEase;
@@ -695,13 +707,14 @@ void Mixer::Impl::manageVoices(double dt) {
         if (v.live) {
             const Timeline* clock = v.live->timeline.get();
             // A timeline that comes round goes on when chance left all of a round out
-            const bool nothing = v.live->picks.empty() && (!clock || (!clock->placed && !(events[v.event].program->rounds && !v.live->missing)));
+            const bool nothing = v.live->picks.empty() && v.live->nested.empty() && (!clock || (!clock->placed && !(events[v.event].program->rounds && !v.live->missing)));
             if (nothing && v.live->missed && !v.live->missing && repeats(d)) {
                 rest(v);
                 advance(v, dt);
                 continue;
             }
             if (!nothing) advance(v, dt);
+            if (nothing && v.live->nests) continue;
             if (nothing || (clock && clock->over && clock->failed && !clock->heard)) {
                 cull(v.eventName, nothing && v.live->unmatched ? "nothing picked" : "missing clip");
                 endVoice(v, taken(v));
@@ -762,7 +775,7 @@ void Mixer::Impl::manageVoices(double dt) {
             rest(v);
             continue;
         }
-        if (!loop && !(v.live && v.live->timeline && !v.live->timeline->ending)) { // short sounds aren't kept virtual. A timeline is: its clock costs nothing
+        if (!loop && !(v.live && (v.live->nests || (v.live->timeline && !v.live->timeline->ending)))) { // short sounds aren't kept virtual. A timeline is: its clock costs nothing
             cull(v.eventName, v.audibility < kInaudible ? "inaudible" : "voice limit");
             endVoice(v, taken(v));
             continue;

@@ -454,6 +454,7 @@ double headSeconds(const Timeline& t, bool loop, int64_t frame);
 struct Instance {
     struct Pick { // a clip chosen for this play. It stays chosen while the sound is virtual
         uint32_t holder = 0, child = 0;
+        uint32_t given = kMissing; // the clip the game gave (playWith), in place of its own
         bool loop = false;
         bool again = false;  // its loop came round: its fade in is over
         double cursor = 0.0; // where to open it (seconds of the clip, from where it is cut)
@@ -482,6 +483,13 @@ struct Instance {
     size_t mixed = 0;
     bool unmatched = false; // a switch had nothing for the value, or a part missed its chance
     bool missed = false;    // it was the chance
+    struct Nested { // an "event:" clip that was picked
+        std::string name;
+        double at = 0.0; // seconds after the sound begins
+        float volume = 1.0f, pitch = 1.0f;
+    };
+    std::vector<Nested> nested;
+    bool nests = false;     // it started events, and stays as long as one of them plays
     bool missing = false;   // a clip isn't there
 };
 
@@ -534,6 +542,9 @@ struct Voice {
     bool waiting = false; // repeating event between two clips
     double nextAt = 0.0;  // when the next one plays
     Handle leader; // the sound this one stays with (an action's "with")
+    uint32_t given = kMissing;                  // playWith: the game's clip
+    float outerVolume = 1.0f, outerPitch = 1.0f; // of the "event:" clip that started it
+    uint8_t depth = 0;                          // how many events it is inside of. Over kMaxNesting none start any more
     bool paused = false;
     uint64_t pausedAt = 0; // engine frame
     double from = 0.0;     // point of the clip it starts at (seek before it is mixed), seconds
@@ -860,9 +871,15 @@ struct Mixer::Impl {
         Vec3 position;
         bool spatial = false;
         std::vector<GivenParam> params;
-    };
+        bool nested = false; // an "event:" clip, not a "do" line
+    float volume = 1.0f, pitch = 1.0f;
+};
     std::vector<DueAction> waiting; // in the order they were noted
     void queueActions(const Voice& v, ActionWhen when);
+    static uint32_t pickClip(const EventInfo& e, const Instance::Pick& p) { return p.given != kMissing ? p.given : e.program->holders[p.holder].children[p.child].clip; }
+    Handle give(Handle h, const std::string& file); // playWith
+    void queueNested(Voice& v); // the events its pick started
+    bool holds(const Voice& v) const; // one of them waits or plays
     void dropActions(Handle source); // the start actions that still wait
     void runActions(Mixer& mixer);
     void followLeaders();

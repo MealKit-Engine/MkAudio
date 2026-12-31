@@ -546,6 +546,11 @@ public:
     // Play request. The actual start happens in update() (if the same event is played many times in one frame, up to the limit, loudest first)
     Handle play(std::string_view event, Vec3 position, std::initializer_list<Param> params = {});
     Handle play2D(std::string_view event, std::initializer_list<Param> params = {});
+    // The event with a sound the game chose (a recording of the player, a downloaded line): `file` (a path as in ClipRef::file) plays in place of the
+    // event's part called "slot", or without one of every clip that would play. Bus, volume, effects, 3D and the rest are the event's own.
+    // The file is read at once (a "stream" event streams it). One that can't be read ends the sound
+    Handle playWith(std::string_view event, const std::string& file, Vec3 position, std::initializer_list<Param> params = {});
+    Handle play2DWith(std::string_view event, const std::string& file, std::initializer_list<Param> params = {});
     void setParam(Handle handle, std::string_view name, float value); // NaN and infinite values are ignored, here and in setGlobalParam
     void setParam(Handle handle, std::string_view name, std::string_view state); // by the name of a state: "wood"
     void setPosition(Handle handle, Vec3 position);

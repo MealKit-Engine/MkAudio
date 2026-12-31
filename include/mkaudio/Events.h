@@ -188,7 +188,10 @@ void applyVcas(EventFile& file);
 // The "do" lines of events and presets follow a new name. `kind` Play: of an event (also in "stop" lines)
 void renameActionTargets(EventFile& file, ActionKind kind, std::string_view from, std::string_view to);
 
-// Every clip of an event: the plain list, clip parts and the lists of groups
+// A clip named "event:NAME" isn't a file: where it would play, the event of that name starts, and lasts as long as the outer one at least
+inline constexpr std::string_view kEventClip = "event:";
+inline bool isEventClip(const ClipRef& c) { return std::string_view(c.name).starts_with(kEventClip); }
+// Every sound file clip of an event: the plain list, clip parts and the lists of groups ("event:" ones are no files)
 void forEachClip(EventDef& event, const std::function<void(ClipRef&)>& visit);
 void forEachClip(const EventDef& event, const std::function<void(const ClipRef&)>& visit);
 // The recordings of convolution effects, of an event or a bus (forEachClip doesn't visit them: they aren't played)

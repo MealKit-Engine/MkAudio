@@ -277,7 +277,7 @@ void Mixer::Impl::watchClip(Voice& v, uint64_t now, bool recent) {
         const Instance& live = *v.live;
         if (!live.picks.empty()) {
             const Instance::Pick& p = live.picks.front();
-            clip = e.program->holders[p.holder].children[p.child].clip;
+            clip = pickClip(e, p);
             const SynthDef* const synth = e.program->holders[p.holder].children[p.child].synth;
             if (clip != kMissing || synth) {
                 known = true;
@@ -294,7 +294,9 @@ void Mixer::Impl::watchClip(Voice& v, uint64_t now, bool recent) {
             }
         }
     } else {
-        if (together(e.def.container)) {
+        if (v.given != kMissing) {
+            clip = v.given;
+        } else if (together(e.def.container)) {
             for (size_t i = 0; i < e.clips.size() && i < kMaxLayers && clip == kMissing; ++i) clip = e.clips[i];
         } else if (!e.clips.empty()) {
             clip = e.clips[v.clip % e.clips.size()];
