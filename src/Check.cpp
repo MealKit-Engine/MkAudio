@@ -134,6 +134,8 @@ const char* issueText(Issue issue) {
     case Issue::SynthEndless: return "it never ends, so what comes after it is never heard: %s";
     case Issue::SynthRounds: return "it plays for its length and stops, as the event comes round: %s";
     case Issue::SynthTwoCurves: return "two curves turn the same value, the last one counts: %s";
+    case Issue::UnknownAction: return "an action names something that isn't there: %s";
+    case Issue::ActionLoop: return "its actions start it again at once, for ever: %s";
     case Issue::Memory: return "clips in memory are over the budget: %s";
     }
     return "%s";
@@ -501,6 +503,39 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
                 add(Issue::LongInMemory, false, "event", e.name, c.name + text(" (%.0f s, %.1f MB)", i.seconds, static_cast<double>(i.bytes) / 1048576.0));
             if (inMemory.insert(c.file).second) bytes += i.bytes;
         }
+    }
+    // "do" lines: of events and of presets
+    std::map<std::string, const EventDef*> byName;
+    for (const EventDef& e : file.events) byName.emplace(e.name, &e);
+    const auto among = [](const auto& list, const std::string& name) { return std::any_of(list.begin(), list.end(), [&](const auto& item) { return item.name == name; }); };
+    const auto actions = [&](const char* kind, const EventDef& e) {
+        for (const ActionDef& a : e.actions) {
+            const bool missing = a.kind == ActionKind::Play || a.kind == ActionKind::Stop ? !byName.count(a.target)
+                                 : a.kind == ActionKind::Snapshot ? !among(file.snapshots, a.target)
+                                 : a.kind == ActionKind::Music    ? a.target != "none" && !among(file.music, a.target)
+                                                                  : false; // a parameter may be the game's
+            if (missing) add(Issue::UnknownAction, false, kind, e.name, a.target);
+        }
+    };
+    for (const EventDef& p : file.presets) actions("preset", p);
+    for (const EventDef& e : file.events) {
+        actions("event", e);
+        // Does a chain of starts without a wait lead back here?
+        std::set<const EventDef*> seen;
+        std::vector<const EventDef*> todo{&e};
+        bool loops = false;
+        while (!todo.empty() && !loops) {
+            const EventDef* const at = todo.back();
+            todo.pop_back();
+            for (const ActionDef& a : at->actions) {
+                if (a.kind != ActionKind::Play || a.when != ActionWhen::Start || a.after > 0.0f) continue;
+                const auto next = byName.find(a.target);
+                if (next == byName.end()) continue;
+                if (next->second == &e) loops = true;
+                else if (seen.insert(next->second).second) todo.push_back(next->second);
+            }
+        }
+        if (loops) add(Issue::ActionLoop, false, "event", e.name, e.name);
     }
     for (const NameClashInfo& c : nameClashes(file)) {
         std::string all, kind = c.space == "bus" ? "mixbus" : c.space, name = c.names.back();

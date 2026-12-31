@@ -250,6 +250,44 @@ void writeHeader(std::string& out, const EffectDef& e) { out += "effect " + e.id
 void writeHeader(std::string& out, const Cue& c) { out += "cue " + exactNumber(c.seconds) + ' ' + c.key + (c.language.empty() ? "" : ' ' + c.language) + '\n'; }
 void writeHeader(std::string& out, const SendDef& s) { out += "send " + s.bus + ' ' + exactNumber(s.amount) + '\n'; }
 
+const char* const kWhen[] = {"start", "end"};
+const char* const kVerbs[] = {"play", "stop", "snapshot", "set", "music"};
+bool takesValue(ActionKind k) { return k == ActionKind::Snapshot || k == ActionKind::Set; }
+
+void writeHeader(std::string& out, const ActionDef& a) {
+    out += std::string("do ") + kWhen[static_cast<int>(a.when)] + ' ' + kVerbs[static_cast<int>(a.kind)] + ' ' + a.target;
+    if (takesValue(a.kind)) out += ' ' + a.value;
+    if (a.after > 0.0f) out += " after " + exactNumber(a.after);
+    if (a.fade > 0.0f) out += " fade " + exactNumber(a.fade);
+    if (a.with) out += " with";
+    out += '\n';
+}
+
+// "start play boom after 0.5 with". All of the line or nothing
+bool parseAction(const std::string& text, ActionDef& out) {
+    const std::vector<std::string> words = splitWords(text);
+    if (words.size() < 3 || !parseName(kWhen, words[0], out.when) || !parseName(kVerbs, words[1], out.kind) || !validName(words[2])) return false;
+    out.target = words[2];
+    size_t at = 3;
+    if (takesValue(out.kind)) {
+        if (words.size() < 4) return false;
+        out.value = words[at++];
+        if (out.kind == ActionKind::Snapshot && out.value != "on" && out.value != "off") return false;
+        if (out.kind == ActionKind::Set && !validName(out.value)) return false;
+    }
+    while (at < words.size()) {
+        const std::string& word = words[at++];
+        if (word == "with") {
+            if (out.kind != ActionKind::Play || out.when != ActionWhen::Start) return false; // nothing is left to stay with at the end
+            out.with = true;
+        } else if ((word == "after" || word == "fade") && at < words.size()) {
+            float& v = word == "after" ? out.after : out.fade;
+            if (!parseFinite(words[at++], v) || v < 0.0f) return false;
+        } else return false;
+    }
+    return true;
+}
+
 // The dotted keys of an object that differ from another one with the same header
 void writeKeys(std::string& out, const ParamDef& p, const ParamDef& base) {
     writeFields(out, p.name, kParamFields, 0xFF, p, base);
@@ -291,6 +329,7 @@ bool sameHeader(const EffectDef& a, const EffectDef& b) { return a.id == b.id &&
 bool sameHeader(const SendDef& a, const SendDef& b) { return a.bus == b.bus && a.amount == b.amount; }
 bool sameHeader(const Cue& a, const Cue& b) { return a.seconds == b.seconds && a.key == b.key && a.language == b.language; }
 bool sameHeader(const ConditionDef& a, const ConditionDef& b) { return a.param == b.param && a.op == b.op && a.value == b.value; }
+bool sameHeader(const ActionDef& a, const ActionDef& b) { return a == b; }
 bool sameHeader(const CurveDef& a, const CurveDef& b) {
     return a.from == b.from && a.target == b.target && std::equal(a.points.begin(), a.points.end(), b.points.begin(), b.points.end(), [](const CurvePoint& p, const CurvePoint& q) {
         return p.x == q.x && p.y == q.y && p.shape == q.shape;
@@ -299,7 +338,7 @@ bool sameHeader(const CurveDef& a, const CurveDef& b) {
 
 template <class T>
 void writeKind(std::string& out, const char* plural, const std::vector<T>& items, const std::vector<T>* base) {
-    constexpr bool keys = !std::is_same_v<T, CurveDef> && !std::is_same_v<T, MarkerDef> && !std::is_same_v<T, SendDef> && !std::is_same_v<T, Cue>;
+    constexpr bool keys = !std::is_same_v<T, CurveDef> && !std::is_same_v<T, MarkerDef> && !std::is_same_v<T, SendDef> && !std::is_same_v<T, Cue> && !std::is_same_v<T, ActionDef>;
     if (base && !base->empty()) {
         if (items.empty()) {
             out += std::string("none ") + plural + '\n';
@@ -322,7 +361,7 @@ bool sameList(const std::vector<T>& a, const std::vector<T>& b) {
     return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const T& x, const T& y) { return sameHeader(x, y); });
 }
 
-const char* const kPlurals[] = {"parameters", "modulators", "curves", "structure", "markers", "effects", "sends", "if", "cue"}; // in the order of ItemReader::Kind
+const char* const kPlurals[] = {"parameters", "modulators", "curves", "structure", "markers", "effects", "sends", "if", "cue", "do"}; // in the order of ItemReader::Kind
 
 } // namespace
 
@@ -554,6 +593,14 @@ bool compactClips(EventDef& event, std::string_view group) {
     return true;
 }
 
+void renameActionTargets(EventFile& file, ActionKind kind, std::string_view from, std::string_view to) {
+    const auto group = [](ActionKind k) { return k == ActionKind::Stop ? ActionKind::Play : k; };
+    for (std::vector<EventDef>* list : {&file.events, &file.presets})
+        for (EventDef& e : *list)
+            for (ActionDef& a : e.actions)
+                if (group(a.kind) == group(kind) && a.target == from) a.target = to;
+}
+
 // ---------------------------------------------------------------- Reading
 int ItemReader::kindOf(std::string_view header) {
     if (header == "parameter") return static_cast<int>(Kind::Param);
@@ -564,6 +611,7 @@ int ItemReader::kindOf(std::string_view header) {
     if (header == "send") return static_cast<int>(Kind::Send);
     if (header == "if") return static_cast<int>(Kind::Condition);
     if (header == "cue") return static_cast<int>(Kind::Cue);
+    if (header == "do") return static_cast<int>(Kind::Action);
     NodeKind node = NodeKind::Clip;
     return parseName(kNodes, header, node) ? static_cast<int>(Kind::Node) : -1;
 }
@@ -613,6 +661,7 @@ ItemReader::ItemReader(EventDef& event, const std::vector<EventLine>& lines, con
     merge(Kind::Send, event.sends, own.sends);
     merge(Kind::Condition, event.conditions, own.conditions);
     merge(Kind::Cue, event.cues, own.cues);
+    merge(Kind::Action, event.actions, own.actions);
     m_ids.clear(); // now of all
 }
 
@@ -637,7 +686,7 @@ bool ItemReader::read(const EventLine& l) {
 void ItemReader::declare(EventDef& own, Kind kind, const EventLine& l) {
     const std::string value(l.value);
     const auto bad = [&] { m_note(l.number, true, "bad value for " + std::string(l.key) + ": '" + value + "'"); };
-    const size_t counts[kKinds] = {own.params.size(), own.modulators.size(), own.curves.size(), own.nodes.size(), own.markers.size(), own.effects.size(), own.sends.size(), own.conditions.size(), own.cues.size()};
+    const size_t counts[kKinds] = {own.params.size(), own.modulators.size(), own.curves.size(), own.nodes.size(), own.markers.size(), own.effects.size(), own.sends.size(), own.conditions.size(), own.cues.size(), own.actions.size()};
     const size_t k = static_cast<size_t>(kind);
     if (counts[k] >= kMaxItems) {
         if (!std::exchange(m_full[k], true)) m_note(l.number, true, "more than " + std::to_string(kMaxItems) + " " + kPlurals[k] + " in one event, the rest is skipped");
@@ -678,6 +727,12 @@ void ItemReader::declare(EventDef& own, Kind kind, const EventLine& l) {
         c.key = words[1];
         if (words.size() == 3) c.language = words[2];
         own.cues.push_back(std::move(c));
+        return;
+    }
+    if (kind == Kind::Action) {
+        ActionDef a;
+        if (!parseAction(value, a)) return bad();
+        own.actions.push_back(std::move(a));
         return;
     }
     const size_t space = value.find_first_of(" \t");
@@ -734,6 +789,7 @@ void ItemReader::declare(EventDef& own, Kind kind, const EventLine& l) {
     case Kind::Curve:
     case Kind::Condition:
     case Kind::Cue:
+    case Kind::Action:
     case Kind::Send: return;
     }
 }
@@ -761,6 +817,7 @@ void ItemReader::set(const EventLine& l, size_t dot) {
     case Kind::Send:
     case Kind::Condition:
     case Kind::Cue:
+    case Kind::Action:
     case Kind::Marker: break; // no keys
     }
     if (r < 0) m_note(l.number, false, "unknown key '" + std::string(l.key) + "' ignored");
@@ -769,7 +826,7 @@ void ItemReader::set(const EventLine& l, size_t dot) {
 
 bool hasItems(const EventDef& e) {
     return !e.params.empty() || !e.modulators.empty() || !e.curves.empty() || !e.nodes.empty() || !e.markers.empty() || !e.effects.empty() || !e.sends.empty() ||
-           !e.conditions.empty() || !e.cues.empty();
+           !e.conditions.empty() || !e.cues.empty() || !e.actions.empty();
 }
 
 void writeItems(std::string& out, const EventDef& e, const EventDef* base) {
@@ -791,6 +848,7 @@ void writeItems(std::string& out, const EventDef& e, const EventDef* base) {
         if (!e.conditions.empty()) out += '\n';
     }
     writeKind(out, kPlurals[8], e.cues, base ? &base->cues : nullptr);
+    writeKind(out, kPlurals[9], e.actions, base ? &base->actions : nullptr);
 }
 
 // ---------------------------------------------------------------- One edit for several events
@@ -995,6 +1053,7 @@ void applyItems(const EventDef& before, const EventDef* beforeBase, const EventD
     };
     whole(&EventDef::conditions, true, "conditions");
     whole(&EventDef::cues, sameList(target.cues, before.cues), "later subtitles");
+    whole(&EventDef::actions, sameList(target.actions, before.actions), "actions");
     const auto params = change(&EventDef::params);
     const auto modulators = change(&EventDef::modulators);
     const auto nodes = change(&EventDef::nodes);

@@ -381,6 +381,7 @@ private:
     bool drawMarkerSection(std::vector<MarkerDef>& markers, const std::vector<MarkerDef>* base, bool mixed, const std::string& owner,
                            const std::function<std::string(const std::string&)>& freeName);
     void drawEventMarkers(EventDef& e);
+    void drawEventActions(EventDef& e); // Actions.cpp: what it does beside sounding ("do" lines)
     void drawMusicMarkers(size_t index); // of m_file.music
     struct MarkerRows { // as the list shows them
         std::string owner; // "event/ui.click"

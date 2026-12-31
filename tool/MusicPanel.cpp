@@ -1027,6 +1027,7 @@ void App::drawTrackFields(size_t index, bool playlist) {
                   error, trf("game code: playMusic(\"%s\")", d.name.c_str()).c_str())) {
         const std::string now = std::exchange(d.name, was);
         renameTrack(m_file.music, was, now);
+        renameActionTargets(m_file, ActionKind::Music, was, now);
         if (m_playlistShown == was) m_playlistShown = now;
         m_music = {}; // the runtime knows it by its old name
         m_musicTry = {};

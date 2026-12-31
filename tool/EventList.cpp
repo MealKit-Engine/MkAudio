@@ -146,6 +146,7 @@ void App::selectAllEvents() {
 void App::eventRenamed(const std::string& from, const std::string& to) {
     m_versions.renamed(from, to);
     followRename(from, to);
+    if (from != to) renameActionTargets(m_file, ActionKind::Play, from, to); // "do" lines that start or stop it
 }
 
 void App::followRename(const std::string& from, const std::string& to) {

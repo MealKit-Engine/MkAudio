@@ -140,6 +140,27 @@ struct ConditionDef {
     Compare op = Compare::Equal;
     std::string value; // a number, or a state of the parameter
 };
+// What an event does beside sounding ("do" lines): a designer's way to change the mix, the music or other sounds without game code
+enum class ActionWhen : uint8_t { Start, End }; // when the sound begins, or is over. One that never started (limit, cooldown) does neither
+// Appended only
+enum class ActionKind : uint8_t {
+    Play,     // another event, where this one is and with its parameters
+    Stop,     // every sound of an event
+    Snapshot, // on or off
+    Set,      // a global parameter: a number, or a state of the parameter
+    Music,    // a track, "none" stops it
+};
+struct ActionDef {
+    ActionWhen when = ActionWhen::Start;
+    ActionKind kind = ActionKind::Play;
+    std::string target; // event, snapshot, parameter or track
+    std::string value;  // Snapshot: "on" or "off". Set: the number or state
+    float after = 0.0f; // seconds later. A start action that still waits is dropped when the sound is stopped or cut, not when it is over
+    float fade = 0.0f;  // Stop, and "none" of Music: seconds (0 = as the sound says, 1 s for music)
+    bool with = false;  // Play: the sound stays with this one, follows its position and stops when it is over
+    bool operator==(const ActionDef&) const = default;
+};
+
 // A later subtitle of a long line: from this second of the clip on
 struct Cue {
     float seconds = 0.0f;

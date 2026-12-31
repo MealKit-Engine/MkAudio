@@ -175,6 +175,9 @@ bool setBase(const EventFile& file, EventDef& event, std::string_view base, std:
 // tracks don't. `lost` gets what target has no place for, e.g. a setting of a part it doesn't have
 void applyChange(const EventFile& file, const EventDef& before, const EventDef& after, EventDef& target, std::vector<std::string>* lost = nullptr);
 
+// The "do" lines of events and presets follow a new name. `kind` Play: of an event (also in "stop" lines)
+void renameActionTargets(EventFile& file, ActionKind kind, std::string_view from, std::string_view to);
+
 // Every clip of an event: the plain list, clip parts and the lists of groups
 void forEachClip(EventDef& event, const std::function<void(ClipRef&)>& visit);
 void forEachClip(const EventDef& event, const std::function<void(const ClipRef&)>& visit);

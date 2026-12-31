@@ -234,6 +234,23 @@ set master night.on true
 
 A project without these lines gets no node, buffer or extra work from them. A version before 0.12 warns about the lines and plays without.
 
+### Actions: what an event does beside sounding
+
+`do WHEN VERB ...` lines of an event or preset, so a designer can change other sounds, the mix or the music without game code:
+
+```text
+event boss_roar
+clips sounds/roar.wav
+do start snapshot fear on
+do start stop birds fade 1
+do start play rumble with            # follows this sound and stops with it
+do start music boss after 0.5
+do end snapshot fear off
+do end set weather storm
+```
+
+WHEN is `start` or `end`. The verbs are `play EVENT` (where this sound is, with its parameters; `with` keeps it to this sound), `stop EVENT` (of its own name: the others), `snapshot NAME on|off`, `set PARAMETER VALUE` (global) and `music TRACK|none`. Each takes `after SECONDS`, and `stop` and `music none` a `fade SECONDS`. A `start` action that still waits is dropped when the sound is stopped or cut, but not when it is over by itself. A sound that never started does nothing, and `stopAll` starts nothing. In the tool this is the **Actions** section of the Event panel, and Problems reports names that aren't there and events that start each other for ever.
+
 ### API
 
 `mkaudio::loadEventFile` reads it (keys left out keep their defaults) and `saveEventFile` writes it back the same way.
