@@ -1401,3 +1401,23 @@ fade %s = 페이드 %s
 Stays with it = 함께 유지
 It follows this sound's position and stops when this sound is over. = 이 소리의 위치를 따라가고, 이 소리가 끝나면 함께 멈춰요.
 Add action = 액션 추가
+
+# More effects
+Noise gate = 노이즈 게이트
+Phaser = 페이저
+Bit crusher = 비트 크러셔
+Cuts or lifts around one pitch, with a resonance to sweep = 한 음높이 주변을 깎거나 올려요. 공명을 주고 움직일 수 있어요
+Silent while it is quieter than the threshold: cuts hiss and tails = 기준보다 작은 동안은 조용해져요. 잡음과 잔향 꼬리를 잘라요
+Notches that wander through the sound: a swirl = 움직이는 홈이 소리를 훑어요. 소용돌이치는 느낌이에요
+Fewer bits and a lower sample rate: old consoles, broken radios = 비트와 샘플 레이트를 낮춰요. 옛 게임기, 고장 난 라디오 소리예요
+Type = 종류
+Resonance = 공명
+Turns down by = 줄이는 양
+Hold = 유지
+Bits = 비트
+Sample rate = 샘플 레이트
+Only of a peak: how much it lifts or cuts = 피크에서만 써요. 얼마나 올리거나 깎는지예요
+How long it stays open after the sound gets quiet = 소리가 작아진 뒤 열려 있는 시간이에요
+Band-pass = 밴드패스
+Notch = 노치
+Peak = 피크

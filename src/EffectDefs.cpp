@@ -9,7 +9,7 @@
 namespace mkaudio {
 namespace {
 
-const char* const kNames[] = {"eq", "compressor", "echo", "reverb", "limiter", "distortion", "chorus", "flanger", "pitch", "tremolo", "radio", "convolution", "stereo"};
+const char* const kNames[] = {"eq", "compressor", "echo", "reverb", "limiter", "distortion", "chorus", "flanger", "pitch", "tremolo", "radio", "convolution", "stereo", "filter", "gate", "phaser", "crusher"};
 static_assert(std::size(kNames) == kEffectKinds);
 
 // The one table of effect values: the file, checkEvents, the mixer, the tool, snapshots and curves go by it. The order is that of EffectDef::values
@@ -40,6 +40,30 @@ constexpr EffectKey kReverb[] = {
     {"width", 0.0f, 1.0f, 1.0f, false, ""},
     {"wet", 0.0f, 1.0f, 0.3f, false, ""},
     {"dry", 0.0f, 1.0f, 1.0f, false, ""},
+};
+constexpr EffectKey kFilter[] = {
+    {"type", 0.0f, 4.0f, 0.0f, false, "", "lowpass highpass bandpass notch peak"},
+    {"cutoff", 20.0f, 20000.0f, 1000.0f, true, "Hz"},
+    {"q", 0.1f, 20.0f, 0.71f, true, ""},
+    {"gain", -24.0f, 24.0f, 0.0f, false, "dB"}, // of a peak
+};
+constexpr EffectKey kGate[] = {
+    {"threshold", -80.0f, 0.0f, -40.0f, false, "dB"},
+    {"range", -80.0f, 0.0f, -80.0f, false, "dB"},
+    {"attack", 0.0f, 0.5f, 0.002f, true, "s"},
+    {"hold", 0.0f, 2.0f, 0.05f, true, "s"},
+    {"release", 0.0f, 5.0f, 0.15f, true, "s"},
+};
+constexpr EffectKey kPhaser[] = {
+    {"rate", 0.01f, 20.0f, 0.4f, true, "Hz"},
+    {"depth", 0.0f, 1.0f, 0.8f, false, ""},
+    {"feedback", -0.95f, 0.95f, 0.4f, false, ""},
+    {"mix", 0.0f, 1.0f, 0.5f, false, ""},
+};
+constexpr EffectKey kCrusher[] = {
+    {"bits", 1.0f, 16.0f, 8.0f, false, ""},
+    {"sampleRate", 100.0f, 48000.0f, 11025.0f, true, "Hz"},
+    {"mix", 0.0f, 1.0f, 1.0f, false, ""},
 };
 constexpr EffectKey kLimiter[] = {{"ceiling", -60.0f, 0.0f, -1.0f, false, "dB"}};
 constexpr EffectKey kDistortion[] = {
@@ -126,6 +150,10 @@ std::span<const EffectKey> effectKeys(EffectKind kind) {
     case EffectKind::Radio: return kRadio;
     case EffectKind::Convolution: return kConvolution;
     case EffectKind::Stereo: return kStereo;
+    case EffectKind::Filter: return kFilter;
+    case EffectKind::Gate: return kGate;
+    case EffectKind::Phaser: return kPhaser;
+    case EffectKind::Crusher: return kCrusher;
     }
     return {};
 }
@@ -164,6 +192,12 @@ const BusKey* busKeyNamed(std::string_view name) {
     return nullptr;
 }
 
+std::string choiceName(const EffectKey& key, float value) {
+    const std::vector<std::string> names = splitWords(key.choices);
+    const long n = std::lround(clampTo(key, value));
+    return names[std::min(static_cast<size_t>(std::max(n, 0l)), names.size() - 1)];
+}
+
 float clampTo(const EffectKey& key, float value) { return value == value ? std::clamp(value, key.min, key.max) : key.initial; }
 
 int setEffectValue(EffectDef& e, std::string_view key, const std::string& value) {
@@ -178,7 +212,17 @@ int setEffectValue(EffectDef& e, std::string_view key, const std::string& value)
         return 1;
     }
     const uint32_t i = effectKeyNamed(e.kind, key);
-    return i == kNoKey ? -1 : parseFinite(value, e.values[i]);
+    if (i == kNoKey) return -1;
+    if (const char* choices = effectKeys(e.kind)[i].choices) { // by its name
+        const std::vector<std::string> names = splitWords(choices);
+        for (size_t n = 0; n < names.size(); ++n)
+            if (names[n] == value) {
+                e.values[i] = static_cast<float>(n);
+                return 1;
+            }
+        return 0;
+    }
+    return parseFinite(value, e.values[i]);
 }
 
 void writeEffectValues(std::string& out, const EffectDef& e, const EffectDef& base) {
@@ -190,7 +234,11 @@ void writeEffectValues(std::string& out, const EffectDef& e, const EffectDef& ba
         if (name == "on") value = e.on ? "true" : "false";
         else if (name == "sidechain") value = e.sidechain;
         else if (name == "ir") value = e.ir.name;
-        else value = exactNumber(e.values[effectKeyNamed(e.kind, name)]);
+        else {
+            const uint32_t i = effectKeyNamed(e.kind, name);
+            const char* const choices = effectKeys(e.kind)[i].choices;
+            value = choices ? choiceName(effectKeys(e.kind)[i], e.values[i]) : exactNumber(e.values[i]);
+        }
         if (!value.empty()) out += ' ' + value;
         out += '\n';
     });

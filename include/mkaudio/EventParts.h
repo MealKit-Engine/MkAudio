@@ -226,14 +226,20 @@ enum class EffectKind : uint8_t {
     Radio,
     Convolution, // the sound of a room or a thing, from a recording of it (EffectDef::ir)
     Stereo,
+    Filter, // one band with a resonance: low-pass, high-pass, band-pass, notch or peak
+    Gate,   // quiet under the threshold
+    Phaser,
+    Crusher, // fewer bits and a lower sample rate
 };
-inline constexpr uint32_t kEffectKinds = 13;
+inline constexpr uint32_t kEffectKinds = 17;
 // A value of an effect: "<id>.<name>" in the file. Values outside of min..max play as the nearest one
 struct EffectKey {
     const char* name;
     float min, max, initial;
     bool log;         // even in ratios: a slider, and a snapshot on its way. min may still be 0 (off)
     const char* unit; // "dB", "Hz", "s", "ms", ":1", "semitones" or ""
+    // Names of the values 0, 1, 2 ... with spaces between, for a key that is a choice. The file has the name
+    const char* choices = nullptr;
 };
 std::span<const EffectKey> effectKeys(EffectKind kind);
 inline constexpr uint32_t kEffectValues = 8; // the most keys a kind has

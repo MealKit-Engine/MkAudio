@@ -22,7 +22,7 @@ The runtime (`mkaudio::Mixer`, built on [miniaudio](https://github.com/mackron/m
 - random volume and pitch, parameter curves for volume, pitch and low-pass
 - 3D position with three falloff shapes and Doppler, buses with volume and peak meters
 - bus effects: high-pass and 3-band EQ, compressor (also driven by another bus: a sidechain), echo, reverb, limiter
-- 13 kinds of effects in any order on buses and on single events (distortion, chorus, flanger, pitch, tremolo, radio, convolution with a recording of a room, ...), and sends to other buses
+- 17 kinds of effects in any order on buses and on single events (distortion, chorus, flanger, pitch, tremolo, radio, convolution with a recording of a room, ...), and sends to other buses
 - HDR: a loud sound pushes the quiet ones down instead of clipping
 - instance limits with stealing (oldest, quietest, none), cooldowns, same-frame grouping
 - voice management: a cap on mixed voices, inaudible loops become virtual and resume in place
@@ -221,6 +221,10 @@ set master night.on true
 | `radio` | `low` 300 Hz (20 to 5000), `high` 3400 Hz (200 to 20000), `drive` 12 dB (0 to 60), `noise` 0.02, `mix` 1 (0 to 1) |
 | `convolution` | `ir FILE`, `wet` 0.3, `dry` 1 (0 to 1), `gain` 0 dB (±24). Recordings are brought to one loudness, only 10 s of them count, and the wet sound comes 512 frames (about 11 ms) later |
 | `stereo` | `width` 1 (0 = mono, to 2), `cross` 0 (0 to 1: each ear hears some of the other side, for headphones) |
+| `filter` | `type` lowpass (`highpass`, `bandpass`, `notch`, `peak`), `cutoff` 1000 Hz (20 to 20000), `q` 0.71 (0.1 to 20), `gain` 0 dB (±24, of a peak) |
+| `gate` | `threshold` -40 dB (-80 to 0), `range` -80 dB (how far down it turns), `attack` 0.002 s (0 to 0.5), `hold` 0.05 s (0 to 2), `release` 0.15 s (0 to 5) |
+| `phaser` | `rate` 0.4 Hz (0.01 to 20), `depth` 0.8 (0 to 1), `feedback` 0.4 (±0.95), `mix` 0.5 (0 to 1) |
+| `crusher` | `bits` 8 (1 to 16), `sampleRate` 11025 Hz (100 to 48000), `mix` 1 (0 to 1) |
 
 `mkaudio::effectKeys(kind)` and `busKeys()` are these tables in code. A value outside its range plays as the nearest one.
 

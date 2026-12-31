@@ -105,6 +105,10 @@ void testNeutral() {
         {effect(EffectKind::Radio, {{"mix", 0.0f}}), 0},
         {effect(EffectKind::Convolution, {{"wet", 0.0f}}), 0},
         {effect(EffectKind::Stereo), 0},
+        {effect(EffectKind::Filter, {{"type", 4.0f}}), 0}, // a peak of 0 dB
+        {effect(EffectKind::Gate, {{"range", 0.0f}}), 0},
+        {effect(EffectKind::Phaser, {{"mix", 0.0f}}), 0},
+        {effect(EffectKind::Crusher, {{"mix", 0.0f}}), 0},
     };
     const auto impulse = impulseOf({0.5f, 0.25f});
     for (const Neutral& n : all)
@@ -149,6 +153,48 @@ void testTremolo() {
     int dips = 0; // it goes down through the middle five times a second
     for (size_t i = 2; i < out.size(); i += 2) dips += out[i - 2] >= 0.325f && out[i] < 0.325f;
     CHECK(dips == 5);
+}
+
+void testFilter() {
+    const auto level = [](float type, double hz) { return loudest(through(effect(EffectKind::Filter, {{"type", type}, {"cutoff", 1000.0f}}), sine(hz, 0.4)), 14400, 19200); };
+    CHECK(level(0.0f, 100.0) > 0.28f && level(0.0f, 10000.0) < 0.02f); // low-pass
+    CHECK(level(1.0f, 10000.0) > 0.28f && level(1.0f, 100.0) < 0.02f); // high-pass
+    CHECK(level(2.0f, 1000.0) > 0.28f && level(2.0f, 100.0) < 0.05f);  // band-pass
+    CHECK(level(3.0f, 1000.0) < 0.02f && level(3.0f, 100.0) > 0.28f);  // notch
+    const float lifted = loudest(through(effect(EffectKind::Filter, {{"type", 4.0f}, {"gain", 6.0f}}), sine(1000.0, 0.4)), 14400, 19200);
+    CHECK(closeTo(lifted, 0.3 * std::pow(10.0, 6.0 / 20.0), 0.01));
+}
+
+void testGate() {
+    const EffectDef e = effect(EffectKind::Gate, {{"threshold", -20.0f}, {"attack", 0.0f}, {"hold", 0.0f}, {"release", 0.0f}});
+    CHECK(loudest(through(e, sine(500.0, 0.2, 0.02f)), 4800, 9600) < 1e-5f); // under it: silent
+    CHECK(loudest(through(e, sine(500.0, 0.2, 0.5f)), 4800, 9600) > 0.49f);  // over it: as it was
+}
+
+void testCrusher() {
+    const std::vector<float> out = through(effect(EffectKind::Crusher, {{"bits", 2.0f}, {"sampleRate", 4800.0f}}), sine(300.0, 0.1, 0.9f));
+    size_t changes = 0;
+    bool steps = true;
+    for (size_t i = 2; i < out.size(); i += 2) {
+        changes += out[i] != out[i - 2];
+        steps = steps && std::fabs(out[i] * 2.0f - std::round(out[i] * 2.0f)) < 1e-6f; // 2 bits: halves
+    }
+    CHECK(steps && changes > 20 && changes < 480); // at most a new value every 10th frame
+}
+
+void testPhaser() {
+    const std::vector<float> in = noise(48000, 0.3f), out = through(effect(EffectKind::Phaser), in);
+    CHECK(apart(in, out) > 0.1f && loudest(out, 0, 48000) < 1.5f);
+}
+
+// A choice is written by its name
+void testChoices() {
+    EventFile f;
+    std::vector<ParseMessage> messages;
+    CHECK(parseEvents("@format audio-events 3\n\nmixbus sfx\neffect f filter\nf.type notch\nf.cutoff 440\n", f, &messages) && messages.empty());
+    CHECK(f.buses.size() == 1 && f.buses[0].effects.size() == 1 && f.buses[0].effects[0].values[0] == 3.0f);
+    CHECK(writeEvents(f).find("f.type notch\n") != std::string::npos);
+    CHECK(parseEvents("@format audio-events 3\n\nmixbus sfx\neffect f filter\nf.type round\n", f, &messages) && messages.size() == 1);
 }
 
 void testRadio() {
@@ -406,6 +452,11 @@ void effectTests() {
     testDistortion();
     testTremolo();
     testRadio();
+    testFilter();
+    testGate();
+    testCrusher();
+    testPhaser();
+    testChoices();
     testPitch();
     testChorus();
     testStereo();
