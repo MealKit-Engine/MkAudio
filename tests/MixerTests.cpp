@@ -7,6 +7,7 @@
 #include "mkaudio/Golden.h"
 #include "mkaudio/Mixer.h"
 
+#include <fstream>
 #include <chrono>
 #include <filesystem>
 #include <cmath>
@@ -45,6 +46,22 @@ void testEventFile() {
 
     CHECK(!mkaudio::parseEvents("@format table 1\nrow x\n", back)); // a file of another kind
     CHECK(mkaudio::saveEventFile("mkaudio_test.events", f) && mkaudio::loadEventFile("mkaudio_test.events", back) && back.events.size() == 2);
+    std::remove("mkaudio_test.events");
+
+    // Saving over a file keeps its comments, also one above a line that is no longer written
+    {
+        std::ofstream out("mkaudio_test.events", std::ios::binary);
+        out << "@format audio-events 2\n\n# the hit\nevent hit\n# loud on purpose\nvolume 1\nbus ambience\n\n# goes with it\nevent gone\n# the end\n";
+    }
+    mkaudio::EventFile commented;
+    CHECK(mkaudio::loadEventFile("mkaudio_test.events", commented) && commented.events.size() == 2);
+    commented.events.pop_back();
+    CHECK(mkaudio::saveEventFile("mkaudio_test.events", commented));
+    std::ifstream in("mkaudio_test.events", std::ios::binary);
+    const std::string kept((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CHECK(kept.find("# the hit\nevent hit\n# loud on purpose\nbus ambience\n") != std::string::npos);
+    CHECK(kept.find("goes with it") == std::string::npos);
+    in.close();
     std::remove("mkaudio_test.events");
     mkaudio::resolveClips(back, [](const std::string& name) { return name == "a.wav" ? std::string("/x/a.wav") : std::string(); });
     CHECK(back.events[0].clips[0].file == "/x/a.wav" && back.events[0].clips[1].file.empty());
