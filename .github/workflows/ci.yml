@@ -49,6 +49,14 @@ jobs:
         run: cmake --build build
       - name: Test (no audio device)
         run: ctest --test-dir build --output-on-failure
+      # A window that no longer looks like tests/window: what it drew, and the differences in red
+      - name: Window pictures of a failed test
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: window-pictures-${{ runner.os }}
+          path: build/**/golden/*.png
+          if-no-files-found: ignore
 
   # The parts a program can add: directions for headphones (Steam Audio) and Ogg Opus clips. Their sources are in the engine's repository.
   # Prints how much Steam Audio adds to a program (tests/HeadphonesProbe.cpp)
