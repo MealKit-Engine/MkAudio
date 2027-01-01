@@ -70,6 +70,29 @@ void testNameUses() {
     fs::remove_all(root);
 }
 
+// Where the check looks for the names the code plays
+void testCodeFolders() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "mkaudio_code_test";
+    fs::remove_all(root);
+    const auto put = [&](const char* file, const char* text) {
+        fs::create_directories((root / file).parent_path());
+        std::ofstream(root / file, std::ios::binary) << text;
+    };
+    put("CMakeLists.txt", "");
+    put("source/app/Game.cpp", "ctx.audio.stinger(\"stinger\");\n"); // a project made from a template
+    put("modules/audio/src/Audio.cpp", "play(\"step\");\n");
+    put("modules/audio/tests/AudioTests.cpp", "engine.say2D(\"middle\");\n");
+    EventFile file;
+    file.events = events({"stinger", "step"});
+    CheckOptions options;
+    codeOptions(root, codeFolders(root), file, options);
+    const PlayedCheck played = checkPlayed(file, options.played);
+    CHECK(played.unknown.empty());
+    CHECK(played.never.empty());
+    fs::remove_all(root);
+}
+
 // Events to the clipboard and into another project, with what they need and their clip files
 void testClipboard() {
     namespace fs = std::filesystem;
@@ -1041,5 +1064,6 @@ void toolStateTests() {
     testDataNames();
     testSynths();
     testNameUses();
+    testCodeFolders();
     testClipboard();
 }
