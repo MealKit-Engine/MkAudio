@@ -44,12 +44,21 @@ const char* shapeText(CurveShape shape) {
 
 bool curveEditor(const char* id, std::vector<CurvePoint>& points, const CurveView& view) {
     const float dpi = form::dpi(), pad = 8.0f * dpi;
-    const ImVec2 size(std::max(ImGui::GetContentRegionAvail().x, pad * 3.0f), std::floor(80.0f * dpi));
-    const ImVec2 p0 = ImGui::GetCursorScreenPos(), p1(p0.x + size.x, p0.y + size.y);
     float xMin = view.xMin, xMax = view.xMax, yMin = view.yMin, yMax = view.yMax;
     ImGui::PushID(id);
-    // While a point is dragged the graph keeps its scale, else a point pulled over the edge would run away
     ImGuiStorage& store = *ImGui::GetStateStorage();
+    // The name of what goes up, and the button for a larger graph
+    const ImGuiID tallKey = ImGui::GetID("tall");
+    bool tall = store.GetBool(tallKey);
+    {
+        const char* label = tall ? tr("Smaller") : tr("Larger");
+        const float button = ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+        const float start = ImGui::GetCursorPosX(), width = ImGui::GetContentRegionAvail().x;
+        ImGui::TextDisabled("%s", view.yName.c_str());
+        ImGui::SameLine(start + std::max(width - button, 0.0f));
+        if (ImGui::SmallButton(label)) store.SetBool(tallKey, tall = !tall);
+    }
+    // While a point is dragged the graph keeps its scale, else a point pulled over the edge would run away
     const ImGuiID keys[] = {ImGui::GetID("x0"), ImGui::GetID("x1"), ImGui::GetID("y0"), ImGui::GetID("y1")}, dragging = ImGui::GetID("drag");
     if (store.GetBool(dragging)) {
         xMin = store.GetFloat(keys[0]), xMax = store.GetFloat(keys[1]), yMin = store.GetFloat(keys[2]), yMax = store.GetFloat(keys[3]);
@@ -62,10 +71,29 @@ bool curveEditor(const char* id, std::vector<CurvePoint>& points, const CurveVie
         if (!(yMax > yMin)) yMax = yMin + 1.0f;
         store.SetFloat(keys[0], xMin), store.SetFloat(keys[1], xMax), store.SetFloat(keys[2], yMin), store.SetFloat(keys[3], yMax);
     }
-    const auto xOf = [&](float x) { return p0.x + pad + (std::clamp(x, xMin, xMax) - xMin) / (xMax - xMin) * (size.x - 2 * pad); };
-    const auto xAt = [&](float px) { return xMin + std::clamp((px - p0.x - pad) / (size.x - 2 * pad), 0.0f, 1.0f) * (xMax - xMin); };
     const bool log = view.logFrom > 0.0f;
     const float octaves = log ? std::log(std::max(yMax, view.logFrom * 2.0f) / view.logFrom) : 1.0f;
+    const auto yText = [&](float y) {
+        if (view.offAtZero && y <= 0.0f) return std::string(tr("off"));
+        char text[48];
+        std::snprintf(text, sizeof(text), view.yFormat, static_cast<double>(y));
+        return std::string(text);
+    };
+    // The numbers up the side (bottom, middle, top) and along the bottom
+    const float yTicks[] = {yMin, log ? view.logFrom * std::exp(octaves * 0.5f) : (yMin + yMax) * 0.5f, yMax};
+    const float small = ImGui::GetFontSize() * 0.85f;
+    const auto smallSize = [&](const std::string& t) { return ImGui::GetFont()->CalcTextSizeA(small, FLT_MAX, 0.0f, t.c_str()); };
+    float side = 0.0f;
+    for (const float y : yTicks) side = std::max(side, smallSize(yText(y)).x);
+    side += 6.0f * dpi;
+    const float under = small + 4.0f * dpi;
+    const ImVec2 outer = ImGui::GetCursorScreenPos();
+    const float full = std::max(ImGui::GetContentRegionAvail().x, side + pad * 3.0f), high = std::floor((tall ? 240.0f : 96.0f) * dpi);
+    const ImVec2 size(full - side, high);
+    const ImVec2 p0(outer.x + side, outer.y), p1(p0.x + size.x, p0.y + size.y);
+    ImGui::SetCursorScreenPos(p0);
+    const auto xOf = [&](float x) { return p0.x + pad + (std::clamp(x, xMin, xMax) - xMin) / (xMax - xMin) * (size.x - 2 * pad); };
+    const auto xAt = [&](float px) { return xMin + std::clamp((px - p0.x - pad) / (size.x - 2 * pad), 0.0f, 1.0f) * (xMax - xMin); };
     const auto yOf = [&](float y) {
         const float t = log ? (y <= view.logFrom ? 0.0f : std::log(y / view.logFrom) / octaves) : (y - yMin) / (yMax - yMin);
         return p1.y - pad - std::clamp(t, 0.0f, 1.0f) * (size.y - 2 * pad);
@@ -76,11 +104,7 @@ bool curveEditor(const char* id, std::vector<CurvePoint>& points, const CurveVie
         const float y = view.logFrom * std::exp(t * octaves);
         return t <= 0.0f ? yMin : std::min(rounded(y, y), yMax);
     };
-    const auto valueText = [&](const CurvePoint& p) {
-        char y[48];
-        std::snprintf(y, sizeof(y), view.yFormat, static_cast<double>(p.y));
-        return number(p.x) + ": " + (view.offAtZero && p.y <= 0.0f ? tr("off") : y);
-    };
+    const auto valueText = [&](const CurvePoint& p) { return (view.xName.empty() ? std::string() : view.xName + " ") + number(p.x) + ": " + yText(p.y); };
 
     bool changed = false;
     int menuFor = -1;
@@ -96,7 +120,25 @@ bool curveEditor(const char* id, std::vector<CurvePoint>& points, const CurveVie
         draw->AddLine(ImVec2(x, p0.y + pad), ImVec2(x, p1.y - pad), grid);
     }
     if (yMin <= 0.0f && yMax >= 0.0f && !log) draw->AddLine(ImVec2(p0.x + pad, yOf(0.0f)), ImVec2(p1.x - pad, yOf(0.0f)), grid);
-    if (!std::isnan(view.at)) draw->AddLine(ImVec2(xOf(view.at), p0.y + 2), ImVec2(xOf(view.at), p1.y - 2), ImGui::GetColorU32(ImGuiCol_TextDisabled));
+    const ImU32 faint = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+    const auto label = [&](ImVec2 at, const std::string& text, ImU32 tint) { draw->AddText(ImGui::GetFont(), small, at, tint, text.c_str()); };
+    for (const float y : yTicks) {
+        const std::string text = yText(y);
+        const float at = std::clamp(yOf(y), p0.y + pad, p1.y - pad);
+        draw->AddLine(ImVec2(p0.x + pad, at), ImVec2(p1.x - pad, at), grid);
+        label(ImVec2(p0.x - 4.0f * dpi - smallSize(text).x, std::clamp(at - small * 0.5f, p0.y, p1.y - small)), text, faint);
+    }
+    {
+        const std::string left = number(xMin), middle = number((xMin + xMax) * 0.5f), right = number(xMax);
+        const float y = p1.y + 2.0f * dpi;
+        label(ImVec2(p0.x + pad, y), left, faint);
+        label(ImVec2(p0.x + size.x * 0.5f - smallSize(middle).x * 0.5f, y), middle, faint);
+        const float rightAt = p1.x - pad - smallSize(right).x;
+        label(ImVec2(rightAt, y), right, faint);
+        const float room = rightAt - (p0.x + size.x * 0.5f + smallSize(middle).x);
+        if (!view.xName.empty() && smallSize(view.xName).x + 12.0f * dpi < room) label(ImVec2(rightAt - smallSize(view.xName).x - 8.0f * dpi, y), view.xName, faint);
+    }
+    if (!std::isnan(view.at)) draw->AddLine(ImVec2(xOf(view.at), p0.y + 2), ImVec2(xOf(view.at), p1.y - 2), faint);
     // Drawn from the runtime's own curveValue, so every shape is what is heard
     const ImU32 color = ImGui::GetColorU32(mkkit::accent());
     const float width = size.x - 2 * pad, step = 2.0f * dpi;
@@ -113,6 +155,16 @@ bool curveEditor(const char* id, std::vector<CurvePoint>& points, const CurveVie
         if (px >= width) break;
     }
     draw->PathStroke(color, 0, 2.0f * dpi);
+    // What the preview hears at its position
+    if (!std::isnan(view.at) && !points.empty()) {
+        const float value = curveValue(points, view.at);
+        const ImVec2 dot(xOf(view.at), yOf(value));
+        draw->AddCircleFilled(dot, 3.0f * dpi, ImGui::GetColorU32(ImGuiCol_Text));
+        const std::string text = number(rounded(view.at, xMax - xMin)) + ": " + yText(rounded(value, log ? value : yMax - yMin));
+        const ImVec2 extent = smallSize(text);
+        const float x = dot.x + 6.0f * dpi + extent.x < p1.x ? dot.x + 6.0f * dpi : dot.x - 6.0f * dpi - extent.x;
+        label(ImVec2(x, std::clamp(dot.y - small - 4.0f * dpi, p0.y + 2.0f * dpi, p1.y - small - 2.0f * dpi)), text, ImGui::GetColorU32(ImGuiCol_Text));
+    }
 
     const float hit = 7.0f * dpi;
     bool onPoint = false, anyActive = false;
@@ -148,8 +200,8 @@ bool curveEditor(const char* id, std::vector<CurvePoint>& points, const CurveVie
         if (active || over) ImGui::SetTooltip("%s", valueText(p).c_str());
     }
     store.SetBool(dragging, anyActive);
-    ImGui::SetCursorScreenPos(p0);
-    ImGui::Dummy(size);
+    ImGui::SetCursorScreenPos(outer);
+    ImGui::Dummy(ImVec2(full, high + under));
 
     if (hovered && !onPoint) {
         CurvePoint add{rounded(xAt(mouse.x), xMax - xMin), yAt(mouse.y), CurveShape::Linear};

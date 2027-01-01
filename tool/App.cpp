@@ -1,4 +1,5 @@
 #include "App.h"
+#include "EffectEditor.h"
 #include "AppShared.h"
 #include "Strings.h"
 #include "SynthEdit.h"
@@ -160,6 +161,7 @@ void App::shutdown() {
     m_cpuShown = false;
     updateProfiling();
     flushSwitches();
+    m_clipThumbs.reset();
     m_mixer.shutdown();
     discard(m_encodedFile); // now that nothing has them open
     discard(m_synthFile);
@@ -233,6 +235,7 @@ bool App::openProject(const std::string& dir) {
         if (m_waveJob.valid()) m_waveJob.wait();
         if (m_fineJob.valid()) m_fineJob.wait();
         stopCallbacks();
+        m_clipThumbs.reset();
         m_mixer.shutdown();
         startAudio(dir);
         m_headphones = false;
@@ -661,6 +664,7 @@ void App::frame(double dt) {
     drawAssetRename();
     drawUnsavedDialog();
     drawDropDialog();
+    drawUses();
     if (!m_project.empty()) drawImportDialog(), drawVoicePrograms(), drawSynthDialog();
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const float gap = 12.0f * ImGui::GetStyle().FontScaleDpi;
@@ -707,8 +711,8 @@ void App::layoutDocks(unsigned dockspace) {
     // Pick and hear on the left, edit in the middle, watch the mix below it
     ImGuiID left = 0, center = 0, leftBottom = 0, bottom = 0;
     ImGui::DockBuilderSplitNode(dockspace, ImGuiDir_Left, 0.25f, &left, &center);
-    ImGui::DockBuilderSplitNode(left, ImGuiDir_Down, 0.42f, &leftBottom, &left);
-    ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.32f, &bottom, &center);
+    ImGui::DockBuilderSplitNode(left, ImGuiDir_Down, 0.39f, &leftBottom, &left);
+    ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.28f, &bottom, &center);
     ImGui::DockBuilderDockWindow("###Events", left);
     ImGui::DockBuilderDockWindow("###Assets", left);
     ImGui::DockBuilderDockWindow("###History", left);
@@ -759,6 +763,10 @@ void App::buildCommands(const std::string& userDir) {
          .section = trn("Edit"), .flags = mkkit::kRepeat},
         {.name = trn("New event"), .chord = kNew, .enabled = project, .run = [this] { newEvent(); }, .section = trn("Edit")},
         {.name = trn("Duplicate event"), .chord = kDuplicate, .enabled = eventShown, .run = [this] { duplicateEvent(); }, .section = trn("Edit")},
+        {.name = trn("Copy events"), .chord = ImGuiMod_Ctrl | ImGuiKey_C, .enabled = eventShown, .run = [this] { copyPicked(); }, .section = trn("Edit"),
+         .keysApply = [this] { return m_eventsFocused; }},
+        {.name = trn("Paste events"), .chord = ImGuiMod_Ctrl | ImGuiKey_V, .enabled = project, .run = [this] { pasteCopied(); }, .section = trn("Edit"),
+         .keysApply = [this] { return m_eventsFocused; }},
         {.name = trn("Delete event"), .chord = kDelete, .enabled = eventShown, .run = [this] { deleteEvent(); }, .section = trn("Edit"),
          .keysApply = [this] { return m_eventsFocused; }},
         {.name = trn("Select all events"), .chord = ImGuiMod_Ctrl | ImGuiKey_A, .enabled = project, .run = [this] { selectAllEvents(); }, .section = trn("Edit"),
@@ -854,6 +862,32 @@ void App::drawAssets() {
     if (!open) return;
     m_shell.dock.firstBeside("Events");
     m_assets.project = m_project;
+    if (!m_clipThumbs) {
+        m_clipThumbs.emplace();
+        // A clip's picture is its waveform
+        m_clipThumbs->decode = [this](const std::string& file, mkkit::Pixels& out) {
+            std::vector<float> peaks;
+            double seconds = 0.0;
+            constexpr int kBars = 48, kWidth = kBars * 4, kHeight = 128;
+            if (!m_mixer.peaks(file, kBars, peaks, seconds) || peaks.size() < kBars) return false;
+            out.width = kWidth, out.height = kHeight;
+            out.rgba.assign(static_cast<size_t>(kWidth) * kHeight * 4, 0);
+            for (int bar = 0; bar < kBars; ++bar) {
+                const int half = std::max(1, static_cast<int>(peaks[static_cast<size_t>(bar)] * (kHeight / 2 - 2)));
+                for (int y = kHeight / 2 - half; y < kHeight / 2 + half; ++y)
+                    for (int x = bar * 4; x < bar * 4 + 3; ++x) {
+                        unsigned char* p = &out.rgba[(static_cast<size_t>(y) * kWidth + static_cast<size_t>(x)) * 4];
+                        p[0] = p[1] = p[2] = 140, p[3] = 255;
+                    }
+            }
+            return true;
+        };
+        m_assets.thumbnail = [this](const std::string& file, ImVec2& size) { return m_clipThumbs ? m_clipThumbs->get(file, &size) : ImTextureRef(); };
+        m_assets.note = [this](const mkkit::AssetFile& f) {
+            const Wave* w = waveOf(assetsDir() + "/" + f.path);
+            return w && w->seconds > 0.0 ? mkkit::format("%.2f s", w->seconds) : std::string();
+        };
+    }
     if (ImGui::Begin(panelTitle(nullptr, "Assets").c_str(), open, ImGuiWindowFlags_NoFocusOnAppearing)) {
         if (const auto r = m_assets.draw(); r.opened && m_audio) playClip(assetsDir() + "/" + r.opened->path, 0.0);
     }
@@ -866,13 +900,41 @@ void App::drawAssets() {
     m_dropFrames = 2;
 }
 
-void App::newEvent() {
+void App::newEvent(NewKind kind) {
     EventDef e;
     int n = 1;
     do e.name = "event" + std::to_string(n++);
     while (std::any_of(m_file.events.begin(), m_file.events.end(), [&](const EventDef& o) { return o.name == e.name; }));
+    switch (kind) {
+    case NewKind::OneShot: break;
+    case NewKind::RandomShot:
+        e.volumeRandom = 0.1f, e.pitchRandom = 0.08f;
+        break;
+    case NewKind::Loop:
+        e.loop = true, e.fadeIn = 1.0f, e.fadeOut = 1.0f, e.maxInstances = 1;
+        if (knownBus(m_file, "ambience")) e.bus = "ambience";
+        break;
+    case NewKind::Footstep:
+        e.volumeRandom = 0.15f, e.pitchRandom = 0.1f, e.maxInstances = 4, e.cooldown = 0.05f, e.minDistance = 1.0f, e.maxDistance = 20.0f;
+        break;
+    }
     m_file.events.push_back(e);
     selectEvent(static_cast<int>(m_file.events.size()) - 1);
+    m_filter[0] = 0; // a search would hide it
+    m_revealEvent = m_focusName = true;
+    m_renaming = -1;
+    m_shell.dock.show("Event");
+}
+
+void App::drawNewEventMenu() {
+    const auto item = [this](const char* name, const char* about, NewKind kind) {
+        if (ImGui::MenuItem(name)) m_after = [this, kind] { newEvent(kind); };
+        ImGui::SetItemTooltip("%s", about);
+    };
+    item(tr("One-shot"), tr("Plays once, as a click or a hit"), NewKind::OneShot);
+    item(tr("Random one-shot"), tr("A little different each time: add a few clips"), NewKind::RandomShot);
+    item(tr("Loop or ambience"), tr("Goes round until the game stops it, with fades"), NewKind::Loop);
+    item(tr("Footstep"), tr("Varies in volume and pitch, not too many at once"), NewKind::Footstep);
 }
 
 void App::duplicateEvent() {
@@ -890,6 +952,36 @@ void App::duplicateEvent() {
     select(copies.back());
     copies.pop_back();
     m_also = std::move(copies);
+}
+
+void App::copyPicked() {
+    std::vector<std::string> names;
+    for (const int i : pickedEvents()) names.push_back(m_file.events[static_cast<size_t>(i)].name);
+    if (names.empty()) return;
+    ImGui::SetClipboardText(copyEvents(m_file, names, m_project).c_str());
+    notify(trf("Copied %d event(s): paste them here or into another project", static_cast<int>(names.size())));
+}
+
+void App::pasteCopied() {
+    const char* text = ImGui::GetClipboardText();
+    Pasted pasted;
+    if (!text || !pasteEvents(m_file, text, pathOf(assetsDir()), pasted)) {
+        notify(tr("The clipboard has no copied events"), true);
+        return;
+    }
+    scanClips();
+    m_filter[0] = 0;
+    select(pasted.events.back());
+    m_also.assign(pasted.events.begin(), pasted.events.end() - 1);
+    m_revealEvent = true;
+    notify(trf("Pasted %d event(s), %d clip file(s) copied", static_cast<int>(pasted.events.size()), pasted.clipsCopied));
+    const auto list = [](const std::vector<std::string>& names) {
+        std::string out;
+        for (size_t i = 0; i < names.size() && i < 4; ++i) out += (i ? ", " : "") + names[i];
+        return names.size() > 4 ? out + ", ..." : out;
+    };
+    if (!pasted.missing.empty()) m_notices.warn(trf("Clip files not found, so not copied: %s", list(pasted.missing).c_str()));
+    if (!pasted.different.empty()) m_notices.warn(trf("This project has other files of these names, which are kept: %s", list(pasted.different).c_str()));
 }
 
 void App::deleteEvent() {
@@ -919,6 +1011,8 @@ void App::drawMenu() {
         ImGui::Separator();
         c.menuItem("New event");
         c.menuItem("Duplicate event");
+        c.menuItem("Copy events");
+        c.menuItem("Paste events");
         c.menuItem("Delete event");
         c.menuItem("Select all events");
         ImGui::Separator();
@@ -1036,83 +1130,111 @@ void App::drawEventEditor() {
         return;
     }
 
-    // Every row below is "name | control" (mkkit/Form.h). A wide panel puts the settings of the sound beside its clips
+    // Every row below is "name | control" (mkkit/Form.h). The name and the play buttons stay at the top; under them a wide panel puts the settings
+    // of the sound beside its clips, and each side scrolls on its own
     const float d = form::dpi();
-    const bool wide = ImGui::GetContentRegionAvail().x >= 720.0f * d;
-    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(wide ? 12.0f * d : 0.0f, 0.0f));
-    const bool table = ImGui::BeginTable("##columns", wide ? 2 : 1, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX);
-    ImGui::PopStyleVar();
-    if (table) {
-        const auto draw = [&](EventDef& e) {
-            ImGui::TableNextColumn();
+    const auto messages = [this] {
+        if (m_messages.empty()) return;
+        form::section(tr("While reading sounds.events"));
+        for (const ParseMessage& m : m_messages) ImGui::TextDisabled(tr("line %u: %s%s"), m.line, m.error ? tr("error: ") : "", m.text.c_str());
+    };
+    const auto draw = [&](EventDef& e) {
+        drawEventHeader(e);
+        const float gap = 24.0f * d, width = ImGui::GetContentRegionAvail().x;
+        if (width >= 720.0f * d) {
+            ImGui::BeginChild("##sound", ImVec2(std::floor((width - gap) * 0.5f), 0.0f));
             drawEventSound(e);
-            if (wide) ImGui::TableNextColumn();
+            messages();
+            ImGui::EndChild();
+            ImGui::SameLine(0.0f, gap);
+            ImGui::BeginChild("##rules");
             drawEventRules(e);
-        };
-        if (presetShown()) {
-            editPreset(draw);
-        } else if (!m_also.empty()) {
-            m_base = baseOf(m_file.events[static_cast<size_t>(m_selected)], false);
-            editMany(draw);
-        } else if (showsA()) { // to look at; the edits are in B
-            EventDef a = m_compare->a;
-            a.name = m_compare->event;
-            m_base = baseOf(a, false);
-            draw(a);
+            ImGui::EndChild();
         } else {
-            EventDef& e = m_file.events[static_cast<size_t>(m_selected)];
-            m_base = baseOf(e, false);
-            draw(e);
+            ImGui::BeginChild("##both");
+            drawEventSound(e);
+            drawEventRules(e);
+            messages();
+            ImGui::EndChild();
         }
-        ImGui::EndTable();
+    };
+    if (presetShown()) {
+        editPreset(draw);
+    } else if (!m_also.empty()) {
+        m_base = baseOf(m_file.events[static_cast<size_t>(m_selected)], false);
+        editMany(draw);
+    } else if (showsA()) { // to look at; the edits are in B
+        EventDef a = m_compare->a;
+        a.name = m_compare->event;
+        m_base = baseOf(a, false);
+        draw(a);
+    } else {
+        EventDef& e = m_file.events[static_cast<size_t>(m_selected)];
+        m_base = baseOf(e, false);
+        draw(e);
     }
     m_base = nullptr;
     if (const auto after = std::exchange(m_after, nullptr)) after();
-
-    if (!m_messages.empty()) {
-        form::section(tr("While reading sounds.events"));
-        for (const ParseMessage& m : m_messages) ImGui::TextDisabled(tr("line %u: %s%s"), m.line, m.error ? tr("error: ") : "", m.text.c_str());
-    }
     ImGui::End();
 }
 
-// What it plays: name, clips, volume and pitch, bus
-void App::drawEventSound(EventDef& e) {
+// Play and stop, the name, and the versions: above what scrolls
+void App::drawEventHeader(EventDef& e) {
     const bool preset = presetShown(); // e is a copy then (editPreset)
     if (const int shown = preset ? -2 - m_presetSelected : m_selected; m_renaming != shown) {
         std::snprintf(m_rename, sizeof(m_rename), "%s", e.name.c_str());
         m_renaming = shown;
     }
     const bool many = !m_others.empty();
-    const float nameWidth = form::label(tr("Name"), preset ? tr("Events made from it follow a new name") : trf("game code: play(\"%s\")", e.name.c_str()).c_str());
+    ImGui::BeginDisabled(!m_audio || !eventSelected());
+    if (iconButton(kIconPlay, tr("Play from the start"))) playEvent(0.0);
+    ImGui::SameLine();
+    if (iconButton(kIconStop, tr("Stop"))) stopAll();
+    ImGui::EndDisabled();
+    ImGui::SameLine();
     if (many) {
         std::string names = e.name;
         for (const EventDef* o : m_others) names += "\n" + o->name;
         ImGui::AlignTextToFramePadding();
         form::fitText(trf("%d events: changes go to all", static_cast<int>(m_others.size()) + 1).c_str(), ImGui::GetContentRegionAvail().x);
         ImGui::SetItemTooltip("%s", names.c_str());
-    }
-    if (!preset && !many) ImGui::SetNextItemWidth(nameWidth - (ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x) * 2.0f);
-    ImGui::BeginDisabled(!preset && showsA());
-    if (many) {
-    } else if (ImGui::InputText("##name", m_rename, sizeof(m_rename), ImGuiInputTextFlags_EnterReturnsTrue) || ImGui::IsItemDeactivatedAfterEdit()) {
-        const std::string name = m_rename;
-        const std::vector<EventDef>& all = preset ? m_file.presets : m_file.events;
-        const bool taken = name != e.name && std::any_of(all.begin(), all.end(), [&](const EventDef& o) { return o.name == name; });
-        if (validName(name) && !taken) {
-            if (!preset) eventRenamed(e.name, name);
-            e.name = name;
-        } else {
-            notify(taken ? trf("Name already used: %s", name.c_str()) : std::string(tr("Names use letters, digits, _ - . only")), true);
-            std::snprintf(m_rename, sizeof(m_rename), "%s", e.name.c_str());
+    } else {
+        const float buttons = preset ? 0.0f : (ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x) * 2.0f;
+        ImGui::SetNextItemWidth(std::min(360.0f * form::dpi(), ImGui::GetContentRegionAvail().x - buttons));
+        ImGui::BeginDisabled(!preset && showsA());
+        if (!preset && std::exchange(m_focusName, false)) ImGui::SetKeyboardFocusHere();
+        if (ImGui::InputText("##name", m_rename, sizeof(m_rename), ImGuiInputTextFlags_EnterReturnsTrue) || ImGui::IsItemDeactivatedAfterEdit()) {
+            const std::string name = m_rename;
+            const std::vector<EventDef>& all = preset ? m_file.presets : m_file.events;
+            const bool taken = name != e.name && std::any_of(all.begin(), all.end(), [&](const EventDef& o) { return o.name == name; });
+            if (validName(name) && !taken) {
+                if (preset) {
+                    e.name = name;
+                } else if (name != e.name) {
+                    if (askRename(UseKind::Event, e.name, name)) {
+                        eventRenamed(e.name, name);
+                        e.name = name;
+                    } // else the dialog renames it
+                }
+            } else {
+                notify(taken ? trf("Name already used: %s", name.c_str()) : std::string(tr("Names use letters, digits, _ - . only")), true);
+                std::snprintf(m_rename, sizeof(m_rename), "%s", e.name.c_str());
+            }
         }
+        ImGui::EndDisabled();
+        ImGui::SetItemTooltip("%s", preset ? tr("Events made from it follow a new name") : trf("game code: play(\"%s\")", e.name.c_str()).c_str());
     }
-
-    ImGui::EndDisabled();
     if (!preset && !many) {
         drawVersionButtons(e);
         drawCompareBar();
     }
+    ImGui::Separator();
+}
+
+// What it plays: clips, volume and pitch, bus
+void App::drawEventSound(EventDef& e) {
+    const bool preset = presetShown();
+    const bool many = !m_others.empty();
     ImGui::BeginDisabled(!preset && showsA());
 
     drawPresetRow(e, preset);
@@ -1134,10 +1256,16 @@ void App::drawEventSound(EventDef& e) {
         float *value = &(e.*field), *random = &(e.*randomField);
         const float randomWidth = std::min(110.0f * form::dpi(), width * 0.38f);
         ImGui::SetNextItemWidth(width - randomWidth - ImGui::GetStyle().ItemSpacing.x);
-        form::slider(id, value, lo, hi, "%.2f", flags);
+        if (field == &EventDef::volume) volumeSlider(id, *value, hi);
+        else form::slider(id, value, lo, hi, "%.2f", flags);
         ImGui::SameLine();
         ImGui::SetNextItemWidth(randomWidth);
-        ImGui::DragFloat(randomId, random, 0.005f, 0.0f, 0.5f, "\xC2\xB1 %.2f"); // U+00B1 plus-minus
+        if (field == &EventDef::volume) { // a share of the volume
+            float percent = *random * 100.0f;
+            if (ImGui::DragFloat(randomId, &percent, 0.5f, 0.0f, 50.0f, "\xC2\xB1 %.0f%%")) *random = percent / 100.0f;
+        } else {
+            ImGui::DragFloat(randomId, random, 0.005f, 0.0f, 0.5f, "\xC2\xB1 %.2f"); // U+00B1 plus-minus
+        }
         ImGui::SetItemTooltip("%s", tr("+/- random"));
     };
     valueAndRandom(tr("Volume"), "##volume", &EventDef::volume, 0.0f, 2.0f, 0, "##v", &EventDef::volumeRandom);
@@ -1303,7 +1431,23 @@ std::string App::clipList() {
             ImGui::TextDisabled("%s", tr("More: type a part of the name"));
             break;
         }
-        if (ImGui::Selectable(f.c_str())) picked = f;
+        // Hear it, pick it, and how long it is
+        ImGui::PushID(f.c_str());
+        ImGui::BeginDisabled(!m_audio);
+        if (iconButton(kIconPlay, tr("Hear it"), true)) playClip(resolveClip(f), 0.0);
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        const float length = ImGui::CalcTextSize("000.00 s").x;
+        const float room = ImGui::GetContentRegionAvail().x - length - ImGui::GetStyle().ItemSpacing.x;
+        if (ImGui::Selectable(f.c_str(), false, 0, ImVec2(std::max(room, ImGui::CalcTextSize(f.c_str()).x), 0.0f))) picked = f;
+        if (ImGui::IsItemVisible()) {
+            const Wave* w = wave(f);
+            if (w && w->seconds > 0.0) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("%.2f s", w->seconds);
+            }
+        }
+        ImGui::PopID();
     }
     if (m_clipFiles.empty()) ImGui::TextDisabled("%s", tr("No .wav or .ogg files under assets/"));
     return picked;

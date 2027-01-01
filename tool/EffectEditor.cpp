@@ -265,6 +265,21 @@ bool gainSlider(const char* id, float& gain) {
     return true;
 }
 
+bool volumeSlider(const char* id, float& gain, float most, const char* prefix) {
+    float db = std::max(toDb(gain), kFaderLow);
+    const std::string format = (prefix ? std::string(prefix) + " " : std::string()) + (db <= kFaderLow ? std::string(tr("off")) : std::string("%+.1f dB"));
+    if (form::slider(id, &db, kFaderLow, std::min(toDb(most), kFaderHigh), format.c_str())) {
+        gain = faderGain(db);
+        if (doubleClicked()) gain = 1.0f;
+        return true;
+    }
+    if (!doubleClicked() || gain == 1.0f) return false;
+    gain = 1.0f;
+    return true;
+}
+
+std::string volumeText(float gain) { return toDb(gain) <= kFaderLow ? std::string(tr("off")) : mkkit::format("%+.1f dB", static_cast<double>(toDb(gain))); }
+
 bool effectMenu(EffectKind& picked) {
     bool any = false;
     const auto group = [&](const char* title, std::initializer_list<EffectKind> kinds) {

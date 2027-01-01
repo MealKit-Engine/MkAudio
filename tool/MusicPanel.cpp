@@ -1,6 +1,7 @@
 // The Music panel of App (App.h): the list of tracks and playlists, then one column for the selected one: transport, timeline (MusicTimeline.cpp),
 // sections with their jumps, stems, transitions, what happens under stingers. Edits without drawing are in MusicEdit.h.
 #include "App.h"
+#include "EffectEditor.h"
 #include "AppShared.h"
 #include "CurveEditor.h"
 #include "Markers.h"
@@ -141,9 +142,13 @@ void App::drawMusic() {
                                                              .state = {},
                                                              .picture = {},
                                                              .selected = i == m_musicSelected});
-            ImGui::PopID();
             if (row.clicked) m_musicSelected = i;
+            if (ImGui::BeginPopupContextItem("##trackMenu")) {
+                if (ImGui::MenuItem(tr("Where it is used..."))) showUses(UseKind::Music, track.name);
+                ImGui::EndPopup();
+            }
             if (row.opened) playMusic(std::string(track.name), 0.0);
+            ImGui::PopID();
         }
         ImGui::EndChild();
         ImGui::SameLine();
@@ -165,9 +170,9 @@ void App::drawMusic() {
         drawStems(d, onDeck);
         drawMusicParams(d);
         drawEnters(d);
-        if (form::foldSection(tr("Under stingers"), d.stingerDuck < 1.0f ? trf("volume %.2f", static_cast<double>(d.stingerDuck)).c_str() : tr("off"))) {
+        if (form::foldSection(tr("Under stingers"), d.stingerDuck < 1.0f ? volumeText(d.stingerDuck).c_str() : tr("off"))) {
             form::label(tr("Volume"), tr("Of this track while a stinger plays. 1: nothing changes"));
-            form::slider("##stingerDuck", &d.stingerDuck, 0.0f, 1.0f, "%.2f");
+            volumeSlider("##stingerDuck", d.stingerDuck, 1.0f);
             ImGui::BeginDisabled(d.stingerDuck >= 1.0f);
             form::label(tr("Down in"));
             ImGui::DragFloat("##stingerAttack", &d.stingerAttack, 0.005f, 0.0f, 10.0f, "%.3f s", ImGuiSliderFlags_AlwaysClamp);
@@ -594,7 +599,7 @@ void App::drawStem(MusicDef& d, StemDef& s) {
     form::label(tr("File"));
     if (const std::string file = clipCombo("##file", s.clip.name.c_str()); !file.empty()) s.clip = {file, {}};
     form::label(tr("Volume"));
-    form::slider("##volume", &s.volume, 0.0f, 2.0f, "%.2f");
+    volumeSlider("##volume", s.volume);
     if (!d.groups.empty()) {
         form::label(tr("Group"));
         stemGroupCombo(d, s.in, {});
@@ -640,6 +645,8 @@ void App::drawStem(MusicDef& d, StemDef& s) {
             const auto given = m_musicParams.find(param->name);
             view.at = given != m_musicParams.end() ? given->second : param->hasInitial ? param->initial : param->min;
         }
+        view.xName = c.from;
+        view.yName = tr("Volume");
         curveEditor("curve", c.points, view);
         ImGui::PopID();
     }
@@ -1026,19 +1033,17 @@ void App::drawTrackFields(size_t index, bool playlist) {
                   [&](const std::string& n) { return std::any_of(m_file.music.begin(), m_file.music.end(), [&](const MusicDef& o) { return &o != &d && o.name == n; }); },
                   error, trf("game code: playMusic(\"%s\")", d.name.c_str()).c_str())) {
         const std::string now = std::exchange(d.name, was);
-        renameTrack(m_file.music, was, now);
-        renameActionTargets(m_file, ActionKind::Music, was, now);
-        if (m_playlistShown == was) m_playlistShown = now;
-        m_music = {}; // the runtime knows it by its old name
-        m_musicTry = {};
+        if (askRename(UseKind::Music, was, now)) renameMusic(was, now);
     }
+    form::label("");
+    if (ImGui::SmallButton(tr("Where it is used..."))) showUses(UseKind::Music, d.name);
     if (!error.empty()) notify(error, true);
     if (playlist) {
         ImGui::EndTable();
         return;
     }
     form::label(tr("Volume"));
-    form::slider("##musicvolume", &d.volume, 0.0f, 2.0f, "%.2f");
+    volumeSlider("##musicvolume", d.volume);
     form::label(tr("Bus"));
     busCombo("##musicbus", d.bus, m_file, false);
     form::label(tr("Loop"));
@@ -1081,6 +1086,22 @@ void App::drawTrackFields(size_t index, bool playlist) {
     }
     drawMusicMarkers(index);
     ImGui::EndTable();
+}
+
+void App::renameMusic(const std::string& from, const std::string& to) {
+    if (std::any_of(m_file.music.begin(), m_file.music.end(), [&](const MusicDef& o) { return o.name == to; })) return;
+    for (MusicDef& d : m_file.music) {
+        if (d.name != from) continue;
+        d.name = from; // renameTrack looks for it
+        renameTrack(m_file.music, from, to);
+        d.name = to;
+        renameActionTargets(m_file, ActionKind::Music, from, to);
+        if (m_playlistShown == from) m_playlistShown = to;
+        m_music = {}; // the runtime knows it by its old name
+        m_musicTry = {};
+        m_musicRenaming = -1;
+        return;
+    }
 }
 
 } // namespace mkaudio::tool

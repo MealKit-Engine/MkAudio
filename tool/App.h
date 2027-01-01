@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Clipboard.h"
 #include "Dialogue.h"
 #include "GameSession.h"
 #include "LiveDrops.h"
@@ -8,6 +9,7 @@
 #include "Shipping.h"
 #include "Soundboard.h"
 #include "ToolState.h"
+#include "Uses.h"
 #include "VoiceProgram.h"
 #include "WaveEditor.h"
 
@@ -25,6 +27,7 @@
 #include <mkkit/Projects.h>
 #include <mkkit/Shell.h>
 #include <mkkit/Status.h>
+#include <mkkit/Thumbnails.h>
 #include <mkkit/Strings.h>
 #include <mkkit/Recovery.h>
 #include <mkkit/UndoStack.h>
@@ -126,8 +129,13 @@ private:
     void requestProject(const std::string& dir); // asks about unsaved work first
     bool dirty() const;
     bool broken(const EventDef& e) const; // no clips, or a clip file is missing: the game plays nothing
-    void newEvent();
+    enum class NewKind : uint8_t { OneShot, RandomShot, Loop, Footstep };
+    void newEvent(NewKind kind = NewKind::OneShot);
+    void drawNewEventMenu(); // what a new event starts as
+    bool m_revealEvent = false, m_focusName = false; // scroll the list to the selected one, type its name
     void duplicateEvent();
+    void copyPicked(); // to the clipboard (Clipboard.h)
+    void pasteCopied();
     void deleteEvent();
     bool eventSelected() const;
     mkkit::Shell m_shell;
@@ -231,6 +239,7 @@ private:
     void drawStart();
     void drawEventList();
     void drawEventEditor();
+    void drawEventHeader(EventDef& e);
     void drawEventSound(EventDef& e);
     void drawEventRules(EventDef& e);
     // Presets (EventPresets.cpp). The Event panel shows the selected preset, or else the selected event
@@ -297,6 +306,21 @@ private:
     void updateDrops();
     void takeDrop(const Drop& drop);
     void drawDropDialog();
+    // Names that the project uses (Rename.cpp)
+    struct UsesWindow {
+        UseKind kind{};
+        std::string from, to; // to empty: only the list
+        std::vector<NameUse> found;
+        std::vector<std::string> inFile; // in sounds.events
+        bool opening = false;
+    };
+    std::optional<UsesWindow> m_uses;
+    std::vector<std::string> fileUses(UseKind kind, const std::string& name) const;
+    bool askRename(UseKind kind, const std::string& from, const std::string& to); // true: nothing else names it, rename now
+    void showUses(UseKind kind, const std::string& name);
+    void renameInFile(UseKind kind, const std::string& from, const std::string& to);
+    void renameMusic(const std::string& from, const std::string& to);
+    void drawUses();
     void drawAssetRename();
     void assetsRenamed(); // reads the project again
     void undoAssetRename();
@@ -987,6 +1011,8 @@ private:
     std::function<void(const std::string&)> m_dialogThen;
     void drawAssets(); // the project's sound files: to hear, and to drag into an event, the music, a recording or another tool
     mkkit::AssetPicker m_assets;
+    // Waveforms of the Assets panel, read on a thread of their own. Made in drawAssets, gone before the mixer is
+    std::optional<mkkit::Thumbnails> m_clipThumbs;
     std::vector<std::string> m_audioLog; // the mixer's warnings, shown next frame
     std::mutex m_pendingMutex;
 };

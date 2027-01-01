@@ -9,7 +9,9 @@
 #include "../tool/Shipping.h"
 #include "../tool/Space.h"
 #include "../tool/SynthEdit.h"
+#include "../tool/Clipboard.h"
 #include "../tool/ToolState.h"
+#include "../tool/Uses.h"
 #include "../tool/UserStore.h"
 #include "../tool/VoiceProgram.h"
 
@@ -36,6 +38,65 @@ std::vector<EventDef> events(const std::vector<std::string>& names) {
     std::vector<EventDef> out(names.size());
     for (size_t i = 0; i < names.size(); ++i) out[i].name = names[i];
     return out;
+}
+
+// Where the project names a sound, and renaming it there: data files are changed, game code is only listed
+void testNameUses() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "mkaudio_uses_test";
+    fs::remove_all(root);
+    fs::create_directories(root / "assets" / "scenes");
+    fs::create_directories(root / "app");
+    const auto put = [&](const char* file, const char* text) { std::ofstream(root / file, std::ios::binary) << text; };
+    const auto get = [&](const char* file) {
+        std::string out;
+        uses::read(root / file, out);
+        return out;
+    };
+    put("assets/game.feedback", "on hit\n  sound hit\n  sound hit_big\n  effect hit\n# sound hit\n");
+    put("assets/ui.ui", "sound press hit\n");
+    put("assets/scenes/a.scene", "field door.sound hit\nfield door.name hit\nopenSound hit\n");
+    put("app/Game.cpp", "// play(\"hit\")\nctx.audio.play(\"hit\", pos);\n");
+    const std::string project = root.string();
+    const std::vector<NameUse> found = findNameUses(project, UseKind::Event, "hit");
+    CHECK(found.size() == 5);
+    CHECK(std::count_if(found.begin(), found.end(), [](const NameUse& u) { return u.data; }) == 4);
+    CHECK(findNameUses(project, UseKind::Snapshot, "hit").size() == 1); // code only
+    CHECK(renameNameUses(project, found, "hit", "thud").empty());
+    CHECK(get("assets/game.feedback") == "on hit\n  sound thud\n  sound hit_big\n  effect hit\n# sound hit\n");
+    CHECK(get("assets/ui.ui") == "sound press thud\n");
+    CHECK(get("assets/scenes/a.scene") == "field door.sound thud\nfield door.name hit\nopenSound thud\n");
+    CHECK(get("app/Game.cpp").find("\"hit\", pos") != std::string::npos);
+    fs::remove_all(root);
+}
+
+// Events to the clipboard and into another project, with what they need and their clip files
+void testClipboard() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "mkaudio_clipboard_test";
+    fs::remove_all(root);
+    fs::create_directories(root / "a" / "assets" / "sounds");
+    fs::create_directories(root / "b" / "assets" / "sounds");
+    std::ofstream(root / "a" / "assets" / "sounds" / "hit.wav", std::ios::binary) << "abc";
+    std::ofstream(root / "a" / "assets" / "sounds" / "own.wav", std::ios::binary) << "mine";
+    std::ofstream(root / "b" / "assets" / "sounds" / "own.wav", std::ios::binary) << "theirs";
+    EventFile a;
+    CHECK(parseEvents("@format audio-events 2\nmixbus weapons\nparent sfx\nevent hit\nclips sounds/hit.wav sounds/own.wav sounds/gone.wav\nbus weapons\nevent both\nclips event:hit\nevent other\nclips sounds/hit.wav\n", a));
+    const std::string text = copyEvents(a, {"both"}, (root / "a").string());
+    EventFile b;
+    CHECK(parseEvents("@format audio-events 2\nevent hit\n", b));
+    Pasted result;
+    CHECK(!pasteEvents(b, "some text", root / "b" / "assets", result));
+    CHECK(pasteEvents(b, text, root / "b" / "assets", result));
+    CHECK(result.events == (std::vector<std::string>{"hit_2", "both"}));
+    CHECK(b.events.size() == 3);
+    CHECK(b.events.back().clips.front().name == "event:hit_2");
+    CHECK(b.buses.size() == 1 && b.buses.front().name == "weapons");
+    CHECK(result.clipsCopied == 1);
+    CHECK(fs::exists(root / "b" / "assets" / "sounds" / "hit.wav"));
+    CHECK(result.different == std::vector<std::string>{"sounds/own.wav"});
+    CHECK(result.missing == std::vector<std::string>{"sounds/gone.wav"});
+    fs::remove_all(root);
 }
 
 void testSelection() {
@@ -979,4 +1040,6 @@ void toolStateTests() {
     testShipping();
     testDataNames();
     testSynths();
+    testNameUses();
+    testClipboard();
 }

@@ -1,6 +1,7 @@
 // The Timeline panel of App (App.h): tracks with their clips and groups at times, markers, the length and the loop of an event. The tree of the same
 // parts is in EventStructure.cpp and shares the selection. All lanes are one item, so a drag goes on while the part under it changes.
 #include "App.h"
+#include "EffectEditor.h"
 #include "AppShared.h"
 #include "CurveEditor.h" // rounded
 #include "Strings.h"
@@ -718,7 +719,7 @@ void App::drawLaneHead(EventDef& e, const Lane& lane, float width, float height)
     ImGui::SetCursorScreenPos(ImVec2(min.x + 5.0f * d, ImGui::GetItemRectMax().y + d));
     ImGui::SetNextItemWidth(std::max(width - 9.0f * d, 1.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4.0f * d, 1.0f * d));
-    form::slider("##volume", &n.volume, 0.0f, 2.0f, "%.2f");
+    volumeSlider("##volume", n.volume);
     ImGui::PopStyleVar();
     ImGui::SetItemTooltip("%s", tr("Volume"));
 }
