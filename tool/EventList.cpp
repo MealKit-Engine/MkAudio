@@ -534,6 +534,7 @@ void App::drawEventRow(int index) {
                                                      },
                                                      .selected = eventPicked(index) && !presetShown(),
                                                      .tooltip = tags.empty() ? nullptr : tags.c_str()});
+    if (index == m_selected && std::exchange(m_revealEvent, false)) ImGui::SetScrollHereY(0.5f);
     if (row.clicked && !row.opened) clickEvent(index, ImGui::GetIO().KeyCtrl, ImGui::GetIO().KeyShift);
     if (row.opened) {
         selectEvent(index);
@@ -652,7 +653,11 @@ void App::drawEventList() {
     mkkit::searchField("##filter", trf("Search (%s)", m_shell.commands.shortcutOf("Search").c_str()).c_str(), m_filter, sizeof(m_filter),
                        {.shown = shown, .total = total, .focus = std::exchange(m_focusFilter, false)});
     ImGui::SetItemTooltip("%s", tr("Part of a name, or tag:combat for a tag"));
-    if (iconButton(kIconAdd, tr("New event"))) newEvent();
+    if (iconButton(kIconAdd, tr("New event"))) ImGui::OpenPopup("##newEvent");
+    if (ImGui::BeginPopup("##newEvent")) {
+        drawNewEventMenu();
+        ImGui::EndPopup();
+    }
     ImGui::SameLine();
     if (iconButton(kIconFolderAdd, tr("New folder"))) askFolder(false, {});
     ImGui::SameLine();
@@ -673,7 +678,11 @@ void App::drawEventList() {
         drawPresetList();
         if (m_file.events.empty())
             mkkit::emptyState(tr("No events yet."), [this] {
-                if (mkkit::actionButton(kIconAdd, tr("New event"), {.primary = true, .iconFont = iconFont})) m_after = [this] { newEvent(); };
+                if (mkkit::actionButton(kIconAdd, tr("New event"), {.primary = true, .iconFont = iconFont})) ImGui::OpenPopup("##newEventEmpty");
+                if (ImGui::BeginPopup("##newEventEmpty")) {
+                    drawNewEventMenu();
+                    ImGui::EndPopup();
+                }
             });
         else if (shown == 0)
             mkkit::noMatches();

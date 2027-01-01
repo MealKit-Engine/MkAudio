@@ -895,13 +895,41 @@ void App::drawAssets() {
     m_dropFrames = 2;
 }
 
-void App::newEvent() {
+void App::newEvent(NewKind kind) {
     EventDef e;
     int n = 1;
     do e.name = "event" + std::to_string(n++);
     while (std::any_of(m_file.events.begin(), m_file.events.end(), [&](const EventDef& o) { return o.name == e.name; }));
+    switch (kind) {
+    case NewKind::OneShot: break;
+    case NewKind::RandomShot:
+        e.volumeRandom = 0.1f, e.pitchRandom = 0.08f;
+        break;
+    case NewKind::Loop:
+        e.loop = true, e.fadeIn = 1.0f, e.fadeOut = 1.0f, e.maxInstances = 1;
+        if (knownBus(m_file, "ambience")) e.bus = "ambience";
+        break;
+    case NewKind::Footstep:
+        e.volumeRandom = 0.15f, e.pitchRandom = 0.1f, e.maxInstances = 4, e.cooldown = 0.05f, e.minDistance = 1.0f, e.maxDistance = 20.0f;
+        break;
+    }
     m_file.events.push_back(e);
     selectEvent(static_cast<int>(m_file.events.size()) - 1);
+    m_filter[0] = 0; // a search would hide it
+    m_revealEvent = m_focusName = true;
+    m_renaming = -1;
+    m_shell.dock.show("Event");
+}
+
+void App::drawNewEventMenu() {
+    const auto item = [this](const char* name, const char* about, NewKind kind) {
+        if (ImGui::MenuItem(name)) m_after = [this, kind] { newEvent(kind); };
+        ImGui::SetItemTooltip("%s", about);
+    };
+    item(tr("One-shot"), tr("Plays once, as a click or a hit"), NewKind::OneShot);
+    item(tr("Random one-shot"), tr("A little different each time: add a few clips"), NewKind::RandomShot);
+    item(tr("Loop or ambience"), tr("Goes round until the game stops it, with fades"), NewKind::Loop);
+    item(tr("Footstep"), tr("Varies in volume and pitch, not too many at once"), NewKind::Footstep);
 }
 
 void App::duplicateEvent() {
@@ -1137,6 +1165,7 @@ void App::drawEventHeader(EventDef& e) {
         const float buttons = preset ? 0.0f : (ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x) * 2.0f;
         ImGui::SetNextItemWidth(std::min(360.0f * form::dpi(), ImGui::GetContentRegionAvail().x - buttons));
         ImGui::BeginDisabled(!preset && showsA());
+        if (!preset && std::exchange(m_focusName, false)) ImGui::SetKeyboardFocusHere();
         if (ImGui::InputText("##name", m_rename, sizeof(m_rename), ImGuiInputTextFlags_EnterReturnsTrue) || ImGui::IsItemDeactivatedAfterEdit()) {
             const std::string name = m_rename;
             const std::vector<EventDef>& all = preset ? m_file.presets : m_file.events;

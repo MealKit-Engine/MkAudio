@@ -128,7 +128,10 @@ private:
     void requestProject(const std::string& dir); // asks about unsaved work first
     bool dirty() const;
     bool broken(const EventDef& e) const; // no clips, or a clip file is missing: the game plays nothing
-    void newEvent();
+    enum class NewKind : uint8_t { OneShot, RandomShot, Loop, Footstep };
+    void newEvent(NewKind kind = NewKind::OneShot);
+    void drawNewEventMenu(); // what a new event starts as
+    bool m_revealEvent = false, m_focusName = false; // scroll the list to the selected one, type its name
     void duplicateEvent();
     void deleteEvent();
     bool eventSelected() const;
