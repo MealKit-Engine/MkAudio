@@ -347,6 +347,8 @@ void Mixer::Impl::setBuses(const std::vector<BusDef>& given) {
     route(parents, order);
     setsWritten = false; // Bus::now begins anew
     findTargets();
+    drive(0.0f);
+    for (const auto& b : buses) applyBusVolume(*b);
     writeSets();
     freeImpulses();
 }
@@ -424,6 +426,7 @@ void Mixer::Impl::writeSends(Bus& b) {
 void Mixer::Impl::updateMix(double dt) {
     const float fdt = static_cast<float>(dt);
     for (SnapshotState& s : snapshots) {
+        if (s.driven) continue; // drive() has it
         const float step = s.def.fade > 0.0f ? fdt / s.def.fade : 1.0f;
         s.weight = std::clamp(s.weight + (s.on ? step : -step), 0.0f, 1.0f);
         s.amount += std::clamp(s.intensity - s.amount, -step, step);
@@ -438,6 +441,7 @@ void Mixer::Impl::updateMix(double dt) {
                 left *= 1.0f - o.strength();
         return left;
     };
+    drive(fdt);
     writeSets();
     // What sounds this frame (a voice or a track marks its bus and the parents)
     for (auto& b : buses) b->busy = false;
@@ -475,6 +479,7 @@ void Mixer::Impl::updateMix(double dt) {
             }
         }
         b.snapshot = volume;
+        if (b.drivenLowpass > 0.0f) lowpass = lowpass > 0.0f ? std::min(lowpass, b.drivenLowpass) : b.drivenLowpass;
         b.lowpass = lowpass >= kOpenCutoff * 0.99f ? 0.0f : lowpass;
         b.fx.cutoff.store(b.lowpass, std::memory_order_relaxed);
         bool ducked = false;

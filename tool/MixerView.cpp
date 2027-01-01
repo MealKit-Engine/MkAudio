@@ -501,6 +501,7 @@ void App::removeSend(const std::string& bus, const std::string& to) {
     m_busOp = [this, bus, to] {
         if (BusDef* b = busIn(m_file, bus)) std::erase_if(b->sends, [&](const SendDef& s) { return s.bus == to; });
         for (SnapshotDef& s : m_file.snapshots) std::erase_if(s.sets, [&](const SnapshotSet& x) { return x.bus == bus && x.what == "send." + to; });
+        if (BusDef* b = busIn(m_file, bus)) std::erase_if(b->curves, [&](const CurveDef& c) { return c.target == "send." + to; });
     };
 }
 

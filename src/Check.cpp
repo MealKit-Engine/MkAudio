@@ -283,6 +283,33 @@ std::vector<Problem> checkEvents(const EventFile& file, const CheckOptions& opti
         }
     }
 
+    // Curves of a bus or a snapshot: from one of its parameters, to something that is there
+    const auto values = [&](const char* kind, const std::string& name, const std::vector<ParamDef>& params, const std::vector<CurveDef>& curves,
+                            const std::function<bool(const CurveDef&)>& there) {
+        for (const ParamDef& p : params) {
+            const auto inside = [&](float v) { return v >= p.min && v <= p.max; };
+            if (!(p.max > p.min) || (p.hasInitial && !inside(p.initial)) || std::any_of(p.states.begin(), p.states.end(), [&](const ParamState& s) { return !inside(s.value); }))
+                add(Issue::ParamRange, false, kind, name, p.name);
+        }
+        for (const CurveDef& c : curves) {
+            const std::string what = c.from + ' ' + c.target;
+            if (std::none_of(params.begin(), params.end(), [&](const ParamDef& p) { return p.name == c.from; })) add(Issue::UnknownSource, true, kind, name, what);
+            if (!there(c)) add(Issue::UnknownTarget, true, kind, name, what);
+            if (!std::is_sorted(c.points.begin(), c.points.end(), [](const CurvePoint& a, const CurvePoint& b) { return a.x < b.x; })) add(Issue::CurveOrder, false, kind, name, what);
+        }
+    };
+    for (const BusDef& b : file.buses)
+        values("mixbus", b.name, b.params, b.curves, [&](const CurveDef& c) {
+            const EffectKey* key = nullptr;
+            return c.target == "volume" || c.target == "lowpass" || busKeyNamed(c.target) || named(b.effects, b.sends, c.target, key);
+        });
+    for (const SnapshotDef& s : file.snapshots) {
+        values("snapshot", s.name, s.params, s.curves, [&](const CurveDef& c) { return c.target == "intensity" && !s.output; });
+        for (const CurveDef& c : s.curves)
+            if (c.target == "intensity" && std::any_of(c.points.begin(), c.points.end(), [](const CurvePoint& p) { return !(p.y >= 0.0f && p.y <= 1.0f); }))
+                add(Issue::EffectRange, false, "snapshot", s.name, c.from + " intensity");
+    }
+
     for (const MusicDef& m : file.music) {
         std::vector<ClipRef> stems = m.stems;
         for (const StemDef& s : m.stemItems) stems.push_back(s.clip);

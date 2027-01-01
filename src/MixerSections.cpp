@@ -11,9 +11,9 @@ constexpr float kLate = 0.01f;     // seconds a sound has to be ready before its
 } // namespace
 
 // ---------------------------------------------------------------- Values
-float Mixer::Impl::musicValue(const MusicDef& d, const std::string& param) const {
-    const auto def = std::find_if(d.params.begin(), d.params.end(), [&](const ParamDef& p) { return p.name == param; });
-    const bool declared = def != d.params.end();
+float Mixer::Impl::gameValue(const std::vector<ParamDef>& params, const std::string& param) const {
+    const auto def = std::find_if(params.begin(), params.end(), [&](const ParamDef& p) { return p.name == param; });
+    const bool declared = def != params.end();
     float value = declared ? startValue(*def) : 0.0f;
     for (const GivenParam& g : globals) {
         if (g.name != param) continue;

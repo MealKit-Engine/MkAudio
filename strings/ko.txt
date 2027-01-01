@@ -1493,3 +1493,16 @@ Make a sound event with New event, or drop .wav, .ogg, .mp3 or .flac files on th
 Import files from your computer... = 내 컴퓨터에서 파일 가져오기...
 Sound files = 사운드 파일
 Only .wav, .ogg, .mp3 and .flac files can be added = .wav, .ogg, .mp3, .flac 파일만 넣을 수 있어요
+A game value moves its intensity (below, under Game values): it is on by itself. = 게임 값이 세기를 움직여요 (아래 게임 값에 있어요): 알아서 켜져요.
+What the game calls it: setGlobalParam, or a reaction of the Feedback table with this global parameter. = 게임에서 부르는 이름이에요: setGlobalParam, 또는 이 전역 파라미터를 적은 Feedback 표의 반응.
+What it is until the game says something. = 게임이 알려 주기 전까지의 값이에요.
+How far it moves a second toward what the game says. 0: at once. = 게임이 알려 준 값 쪽으로 1초에 움직이는 양이에요. 0: 바로.
+Only to listen here, the game sets its own. = 여기서 들어 볼 때만 써요. 게임은 자기 값을 써요.
+Game values = 게임 값
+Bus %s = 버스 %s
+Snapshot %s = 스냅샷 %s
+Move by a game value... = 게임 값으로 움직이기...
+A value of the game moves the volume, an effect or a send of a bus, or how much of a snapshot is heard: no code of the game's for the sound. = 게임의 값이 버스의 볼륨, 효과, 센드나 스냅샷이 들리는 정도를 움직여요: 소리를 위한 게임 코드는 필요 없어요.
+A bus = 버스
+A snapshot = 스냅샷
+Speed = 속도

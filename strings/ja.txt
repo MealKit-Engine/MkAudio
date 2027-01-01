@@ -1478,3 +1478,15 @@ Make a sound event with New event, or drop .wav, .ogg, .mp3 or .flac files on th
 Import files from your computer... = コンピューターからファイルをインポート...
 Sound files = サウンドファイル
 Only .wav, .ogg, .mp3 and .flac files can be added = 追加できるのは.wav、.ogg、.mp3、.flacファイルのみです
+A game value moves its intensity (below, under Game values): it is on by itself. = ゲームの値が強さを動かします(下の「ゲームの値」): 自動でオンになります。
+What the game calls it: setGlobalParam, or a reaction of the Feedback table with this global parameter. = ゲームでの呼び名です: setGlobalParam、またはこのグローバルパラメーターを持つ Feedback 表の反応。
+What it is until the game says something. = ゲームが何か伝えるまでの値です。
+How far it moves a second toward what the game says. 0: at once. = ゲームの値に向かって1秒に動く量です。0: すぐ。
+Only to listen here, the game sets its own. = ここで聞くためだけです。ゲームは自分の値を使います。
+Game values = ゲームの値
+Bus %s = バス %s
+Snapshot %s = スナップショット %s
+Move by a game value... = ゲームの値で動かす...
+A value of the game moves the volume, an effect or a send of a bus, or how much of a snapshot is heard: no code of the game's for the sound. = ゲームの値がバスの音量、エフェクト、センド、またはスナップショットの聞こえる量を動かします: 音のためのゲームコードは要りません。
+A bus = バス
+A snapshot = スナップショット

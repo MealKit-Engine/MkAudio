@@ -363,12 +363,16 @@ void Mixer::Impl::giveState(Voice* v, std::string_view name, std::string_view st
     };
     if (v) look(events[v->event].def);
     else for (const EventInfo& e : events) look(e.def);
-    for (const MusicDef& track : music)
-        for (const ParamDef& p : track.params) {
+    const auto lookIn = [&](const std::vector<ParamDef>& params) {
+        for (const ParamDef& p : params) {
             if (v || p.name != name) continue;
             declared = true;
             known = known || stateValue(p, state, value);
         }
+    };
+    for (const MusicDef& track : music) lookIn(track.params);
+    for (const auto& b : buses) lookIn(b->def.params);
+    for (const SnapshotState& s : snapshots) lookIn(s.def.params);
     if (declared && !known) {
         tell((v ? "event " + v->eventName + ": " : std::string()) + "parameter " + std::string(name) + " has no state " + std::string(state));
         const std::vector<GivenParam>& params = v ? v->params : globals;
@@ -1199,7 +1203,7 @@ void Mixer::buses(std::vector<BusInfo>& out) const {
         out.push_back({b.name, b.volume, b.fx.peak.load(std::memory_order_relaxed), b.mix, i ? m->buses[b.parent]->name : std::string(), b.duck,
                        b.snapshot, b.lowpass, b.reverb, b.fx.limiterOn.load(std::memory_order_relaxed),
                        b.fx.limiterGain.load(std::memory_order_relaxed), b.fx.compressorOn.load(std::memory_order_relaxed),
-                       b.fx.compressorGain.load(std::memory_order_relaxed), {}, {}});
+                       b.fx.compressorGain.load(std::memory_order_relaxed), {}, {}, b.driven});
         for (size_t s = 0; s < b.sendOut.size(); ++s)
             if (b.sendOut[s]) out.back().sends.push_back({b.def.sends[s].bus, b.sendAmount[s]});
         for (const EffectDef& e : b.def.effects) {

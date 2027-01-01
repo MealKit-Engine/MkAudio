@@ -1,6 +1,7 @@
 // The Mix panel of App (App.h): snapshots with the values they set, output presets (snapshots only the player's settings turn on), reverb to try.
 #include "App.h"
 #include "AppShared.h"
+#include "CurveEditor.h"
 #include "EffectEditor.h"
 #include "Strings.h"
 
@@ -46,6 +47,67 @@ bool whatItems(SnapshotDef& s, const BusDef& bus, const std::string& now, std::s
     for (const BusKey& k : busKeys())
         if (bus.echoTime > 0.0f || std::string_view(k.key.name).rfind("echo", 0) != 0) item(k.key.name); // a snapshot can't turn the echo on
     return any;
+}
+
+// What a curve of a bus can move; of a snapshot there is only its intensity
+std::vector<std::string> valueTargets(const BusDef* bus) {
+    if (!bus) return {"intensity"};
+    std::vector<std::string> out{"volume", "lowpass"};
+    for (const SendDef& d : bus->sends) out.push_back("send." + d.bus);
+    for (const EffectDef& d : bus->effects) {
+        out.push_back(d.id + ".on");
+        for (const EffectKey& k : effectKeys(d.kind)) out.push_back(d.id + "." + k.name);
+    }
+    for (const BusKey& k : busKeys())
+        if (bus->echoTime > 0.0f || std::string_view(k.key.name).rfind("echo", 0) != 0) out.push_back(k.key.name);
+    return out;
+}
+
+std::string valueText(const BusDef* bus, const std::string& target) {
+    if (target == "intensity") return tr("Intensity");
+    if (target == "volume") return tr("volume");
+    if (target == "lowpass") return tr("low-pass");
+    return bus ? whatText(*bus, target) : target;
+}
+
+// The graph of a curve to `target`, and `now`: what a new one lies at
+CurveView valueView(const BusDef* bus, const std::string& target, const ParamDef& p, float at, float& now) {
+    CurveView v{.xMin = p.min, .xMax = p.max > p.min ? p.max : p.min + 1.0f, .at = at};
+    now = 1.0f;
+    v.yMax = target == "volume" || target.starts_with("send.") ? 1.5f : 1.0f;
+    if (target.starts_with("send.")) v.yFormat = "x %.2f";
+    if (!bus || target == "volume" || target.starts_with("send.")) return v;
+    if (target == "lowpass") {
+        v.yMax = now = 20000.0f;
+        v.logFrom = 20.0f;
+        v.offAtZero = true;
+        v.yFormat = "%.0f Hz";
+        return v;
+    }
+    BusDef copy = *bus;
+    const SetTarget t = setTarget(copy, target);
+    if (!t.known()) return v;
+    now = t.now();
+    if (t.on) return v;
+    v.yMin = v.yLeast = t.key.min;
+    v.yMax = t.key.max;
+    if (t.key.log) v.logFrom = std::max(t.key.min, std::string_view(t.key.unit) == "Hz" && t.key.min <= 0.0f ? 20.0f : t.key.max * 1e-3f);
+    v.offAtZero = t.key.min <= 0.0f && std::string_view(t.key.unit) == "Hz";
+    v.yFormat = unitFormat(t.key);
+    return v;
+}
+
+// A curve that changes nothing yet; of a snapshot: from none of it to all
+CurveDef newCurve(const BusDef* bus, const ParamDef& p, const std::string& target) {
+    float now = 1.0f;
+    const CurveView v = valueView(bus, target, p, NAN, now);
+    return {p.name, target, {{v.xMin, bus ? now : 0.0f, CurveShape::Linear}, {v.xMax, now, CurveShape::Linear}}};
+}
+
+std::string freeValueName(const std::vector<ParamDef>& params) {
+    std::string name = "value";
+    for (int n = 2; std::any_of(params.begin(), params.end(), [&](const ParamDef& p) { return p.name == name; }); ++n) name = "value" + std::to_string(n);
+    return name;
 }
 
 } // namespace
@@ -152,7 +214,11 @@ void App::drawSnapshot(size_t index, const SnapshotInfo* now) {
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(room - width, 0.0f));
         if (m_audio) {
             bool on = s.output ? m_output == s.name : m_mixer.snapshot(s.name);
-            if (checkbox(word, &on)) {
+            const bool moved = !s.output && std::any_of(s.curves.begin(), s.curves.end(), [](const CurveDef& c) { return c.target == "intensity"; });
+            ImGui::BeginDisabled(moved); // the game value has it
+            const bool clicked = checkbox(word, &on);
+            ImGui::EndDisabled();
+            if (clicked) {
                 if (s.output) m_output = on ? s.name : std::string();
                 else m_mixer.setSnapshot(s.name, on);
                 if (!on && m_recording == s.name) m_recording.clear(); // unheard edits would surprise
@@ -167,6 +233,11 @@ void App::drawSnapshot(size_t index, const SnapshotInfo* now) {
             m_busOp = [this, name = s.name] { dropSnapshot(m_file, name); };
     }
     if (!open) return;
+    if (std::any_of(s.curves.begin(), s.curves.end(), [](const CurveDef& c) { return c.target == "intensity"; }) && !s.output) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextDisabled("%s", tr("A game value moves its intensity (below, under Game values): it is on by itself."));
+        ImGui::PopTextWrapPos();
+    }
     std::string error;
     const std::string was = s.name;
     if (nameField((std::string(tr("Name")) + "##snap").c_str(), s.name, m_snapRename, sizeof(m_snapRename), m_snapRenaming, static_cast<int>(index),
@@ -246,6 +317,148 @@ void App::drawSnapshot(size_t index, const SnapshotInfo* now) {
     ImGui::TreePop();
 }
 
+void App::drawValuesOf(std::vector<ParamDef>& params, std::vector<CurveDef>& curves, const BusDef* bus) {
+    int removeParam = -1, removeCurve = -1;
+    for (size_t i = 0; i < params.size(); ++i) {
+        ParamDef& p = params[i];
+        ImGui::PushID(static_cast<int>(i));
+        form::label(tr("Name"), tr("What the game calls it: setGlobalParam, or a reaction of the Feedback table with this global parameter."));
+        std::string name = p.name, error;
+        if (idField(name, [&](const std::string& n) { return std::none_of(params.begin(), params.end(), [&](const ParamDef& o) { return o.name == n; }); }, error)) {
+            for (CurveDef& c : curves)
+                if (c.from == p.name) c.from = name;
+            p.name = name;
+        }
+        if (!error.empty()) notify(error, true);
+        ImGui::SameLine();
+        if (iconButton(kIconRemove, tr("Remove"))) removeParam = static_cast<int>(i);
+        form::label(tr("Range"));
+        ImGui::DragFloatRange2("##range", &p.min, &p.max, 0.05f);
+        const float lo = std::min(p.min, p.max), hi = std::max(p.min, p.max);
+        form::label(tr("Default"), tr("What it is until the game says something."));
+        float initial = p.hasInitial ? p.initial : lo;
+        if (ImGui::DragFloat("##default", &initial, (hi - lo) * 0.005f + 0.001f, lo, hi, "%.2f")) p.initial = initial, p.hasInitial = true;
+        form::label(tr("Speed"), tr("How far it moves a second toward what the game says. 0: at once."));
+        ImGui::DragFloat("##speed", &p.speed, 0.05f, 0.0f, 1000.0f, p.speed > 0.0f ? "%.2f" : tr("at once"));
+        if (m_audio) {
+            form::label(tr("Try it"), tr("Only to listen here, the game sets its own."));
+            const auto at = m_gameValues.find(p.name);
+            float value = at != m_gameValues.end() ? at->second : initial;
+            if (form::slider("##try", &value, lo, hi, "%.2f")) {
+                m_gameValues[p.name] = value;
+                m_mixer.setGlobalParam(p.name, value);
+            }
+        }
+        ImGui::PopID();
+    }
+    const std::vector<std::string> targets = valueTargets(bus);
+    for (size_t i = 0; i < curves.size(); ++i) {
+        CurveDef& c = curves[i];
+        ImGui::PushID(static_cast<int>(1000 + i));
+        const auto taken = [&](const std::string& from, const std::string& target) {
+            for (size_t k = 0; k < curves.size(); ++k)
+                if (k != i && curves[k].from == from && curves[k].target == target) return true;
+            return false;
+        };
+        const auto p = std::find_if(params.begin(), params.end(), [&](const ParamDef& d) { return d.name == c.from; });
+        const float room = std::min(ImGui::GetContentRegionAvail().x, 560.0f * form::dpi()) - ImGui::GetFrameHeight() - ImGui::GetStyle().ItemSpacing.x * 2.0f;
+        ImGui::SetNextItemWidth(room * 0.4f);
+        if (ImGui::BeginCombo("##from", c.from.c_str())) {
+            for (const ParamDef& d : params)
+                if (ImGui::Selectable(d.name.c_str(), d.name == c.from, taken(d.name, c.target) ? ImGuiSelectableFlags_Disabled : 0)) c.from = d.name;
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(room * 0.6f);
+        const bool known = std::find(targets.begin(), targets.end(), c.target) != targets.end();
+        if (ImGui::BeginCombo("##target", known ? valueText(bus, c.target).c_str() : trf("%s (missing)", c.target.c_str()).c_str(), ImGuiComboFlags_HeightLarge)) {
+            for (const std::string& t : targets)
+                if (ImGui::Selectable((valueText(bus, t) + "##" + t).c_str(), t == c.target, taken(c.from, t) ? ImGuiSelectableFlags_Disabled : 0) && t != c.target && p != params.end())
+                    c = newCurve(bus, *p, t);
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        if (iconButton(kIconRemove, tr("Remove"))) removeCurve = static_cast<int>(i);
+        if (p != params.end()) {
+            float now = 1.0f;
+            const auto tried = m_gameValues.find(p->name);
+            const CurveView view = valueView(bus, c.target, *p, tried != m_gameValues.end() ? tried->second : p->hasInitial ? p->initial : p->min, now);
+            curveEditor("curve", c.points, view);
+        }
+        ImGui::PopID();
+    }
+    if (removeCurve >= 0) curves.erase(curves.begin() + removeCurve);
+    if (removeParam >= 0) {
+        const std::string gone = params[static_cast<size_t>(removeParam)].name;
+        std::erase_if(curves, [&](const CurveDef& c) { return c.from == gone; });
+        params.erase(params.begin() + removeParam);
+    }
+    if (ImGui::Button(tr("Add parameter"))) {
+        ParamDef p;
+        p.name = freeValueName(params);
+        params.push_back(std::move(p));
+    }
+    // The first parameter and target that have no curve yet
+    const ParamDef* from = nullptr;
+    std::string target;
+    for (const ParamDef& p : params)
+        for (const std::string& t : targets)
+            if (!from && std::none_of(curves.begin(), curves.end(), [&](const CurveDef& c) { return c.from == p.name && c.target == t; })) from = &p, target = t;
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!from);
+    if (ImGui::Button(tr("Add curve")) && from) curves.push_back(newCurve(bus, *from, target));
+    ImGui::EndDisabled();
+}
+
+// Buses and snapshots that game values move, without code of the game
+void App::drawValues() {
+    form::section(tr("Game values"));
+    const auto moved = [](const auto& d) { return !d.params.empty() || !d.curves.empty(); };
+    for (size_t i = 0; i < m_file.buses.size(); ++i) {
+        BusDef& b = m_file.buses[i];
+        if (!moved(b)) continue;
+        ImGui::PushID(static_cast<int>(i));
+        if (ImGui::TreeNodeEx("##bus", ImGuiTreeNodeFlags_DefaultOpen, "%s", trf("Bus %s", b.name.c_str()).c_str())) {
+            drawValuesOf(b.params, b.curves, &b);
+            ImGui::TreePop();
+        }
+        ImGui::PopID();
+    }
+    for (size_t i = 0; i < m_file.snapshots.size(); ++i) {
+        SnapshotDef& s = m_file.snapshots[i];
+        if (!moved(s) || s.output) continue;
+        ImGui::PushID(static_cast<int>(10000 + i));
+        if (ImGui::TreeNodeEx("##snapshot", ImGuiTreeNodeFlags_DefaultOpen, "%s", trf("Snapshot %s", s.name.c_str()).c_str())) {
+            drawValuesOf(s.params, s.curves, nullptr);
+            ImGui::TreePop();
+        }
+        ImGui::PopID();
+    }
+    if (ImGui::Button(tr("Move by a game value..."))) ImGui::OpenPopup("addGameValue");
+    ImGui::SetItemTooltip("%s", tr("A value of the game moves the volume, an effect or a send of a bus, or how much of a snapshot is heard: no code of the game's for the sound."));
+    if (!ImGui::BeginPopup("addGameValue")) return;
+    const auto first = [](std::vector<ParamDef>& params, std::vector<CurveDef>& curves, const BusDef* bus, const std::string& target) {
+        ParamDef p;
+        p.name = freeValueName(params);
+        params.push_back(p);
+        curves.push_back(newCurve(bus, p, target));
+    };
+    if (ImGui::BeginMenu(tr("A bus"))) {
+        for (const std::string& n : busNames(m_file))
+            if (const BusDef* b = busIn(std::as_const(m_file), n); ImGui::MenuItem(n.c_str(), nullptr, false, !b || !moved(*b))) {
+                BusDef& made = makeBus(m_file, n);
+                first(made.params, made.curves, &made, "volume");
+            }
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu(tr("A snapshot"), std::any_of(m_file.snapshots.begin(), m_file.snapshots.end(), [](const SnapshotDef& s) { return !s.output; }))) {
+        for (SnapshotDef& s : m_file.snapshots)
+            if (!s.output && ImGui::MenuItem(s.name.c_str(), nullptr, false, !moved(s))) first(s.params, s.curves, nullptr, "intensity");
+        ImGui::EndMenu();
+    }
+    ImGui::EndPopup();
+}
+
 // Presets of the player's settings: headphones, TV, night
 void App::drawOutput() {
     form::section(tr("Output"));
@@ -315,6 +528,7 @@ void App::drawMix() {
 
     drawOutput();
     list(true);
+    drawValues();
 
     if (m_audio) {
         form::section(tr("Reverb preview"));

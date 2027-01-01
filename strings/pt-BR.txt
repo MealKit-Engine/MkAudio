@@ -1478,3 +1478,15 @@ Make a sound event with New event, or drop .wav, .ogg, .mp3 or .flac files on th
 Import files from your computer... = Importar arquivos do computador...
 Sound files = Arquivos de som
 Only .wav, .ogg, .mp3 and .flac files can be added = Só arquivos .wav, .ogg, .mp3 e .flac podem ser adicionados
+A game value moves its intensity (below, under Game values): it is on by itself. = Um valor do jogo move a intensidade dele (abaixo, em Valores do jogo): ele liga sozinho.
+What the game calls it: setGlobalParam, or a reaction of the Feedback table with this global parameter. = Como o jogo o chama: setGlobalParam, ou uma reação da tabela Feedback com este parâmetro global.
+What it is until the game says something. = O valor até o jogo dizer algo.
+How far it moves a second toward what the game says. 0: at once. = Quanto anda por segundo em direção ao que o jogo diz. 0: na hora.
+Only to listen here, the game sets its own. = Só para ouvir aqui; o jogo define os seus.
+Game values = Valores do jogo
+Bus %s = Bus %s
+Snapshot %s = Snapshot %s
+Move by a game value... = Mover por um valor do jogo...
+A value of the game moves the volume, an effect or a send of a bus, or how much of a snapshot is heard: no code of the game's for the sound. = Um valor do jogo move o volume, um efeito ou um send de um bus, ou quanto se ouve um snapshot: sem código do jogo para o som.
+A bus = Um bus
+A snapshot = Um snapshot
