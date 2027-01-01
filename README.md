@@ -1,6 +1,6 @@
 # MkAudio
 
-Sound event runtime for games, part of the [MealKit](https://github.com/MealKit-Engine/MealKit) tool family. Free, MIT.
+Sound event runtime for games, part of the [MealKit Engine](https://github.com/MealKit-Engine/MealKit) tool family. Free, MIT.
 
 > **Beta (v0.x).** MealKit is under active development: APIs and file formats may change between versions, and projects are moved forward with the upgrade tool. Feedback and bug reports are welcome.
 
