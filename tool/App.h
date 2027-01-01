@@ -105,6 +105,8 @@ private:
     std::string panelTitle(const char* glyph, const char* name) const;
     // Project/file
     bool openProject(const std::string& dir);
+    void drawStartHereDialog(); // "this folder has no sounds yet"
+    std::string m_startHere;    // an opened folder without assets, being asked about
     void startAudio(const std::string& projectDir);
     bool m_ears = false; // the headphones have their measured data
     std::string assetsDir() const;
@@ -305,6 +307,9 @@ private:
     DropPlace dropPlace(bool exactly = false) const; // exactly: None beside the panels that take files
     void updateDrops();
     void takeDrop(const Drop& drop);
+    void importClips(const std::vector<std::string>& files); // picked in the system's file dialog
+    mkkit::FileDialog m_importDialog;
+    bool m_offerImport = false; // the clip list being drawn can bring in files
     void drawDropDialog();
     // Names that the project uses (Rename.cpp)
     struct UsesWindow {

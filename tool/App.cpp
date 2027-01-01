@@ -213,7 +213,8 @@ bool App::openProject(const std::string& dir) {
     const std::filesystem::path root = pathOf(dir);
     std::error_code ec;
     if (!std::filesystem::is_directory(root / "assets", ec)) {
-        notify(trf("Not a MealKit project (no assets folder): %s", dir.c_str()), true);
+        if (std::filesystem::is_directory(root, ec)) m_startHere = dir; // a new folder: ask before writing in it
+        else notify(trf("Not a MealKit project (no assets folder): %s", dir.c_str()), true);
         return false;
     }
     m_mixer.stopAll();
@@ -581,6 +582,8 @@ void App::frame(double dt) {
     m_time += dt;
     if (std::string answer; m_dialog.take(answer) && m_dialogThen) std::exchange(m_dialogThen, nullptr)(answer);
     if (const std::string why = m_dialog.takeProblem(); !why.empty()) notify(trf("Cannot open the file dialog: %s", why.c_str()), true);
+    if (std::vector<std::string> files; m_importDialog.take(files)) importClips(files);
+    if (const std::string why = m_importDialog.takeProblem(); !why.empty()) notify(trf("Cannot open the file dialog: %s", why.c_str()), true);
     {
         std::lock_guard<std::mutex> lock(m_pendingMutex);
         for (const std::string& text : m_audioLog) notify(trf("Audio: %s", text.c_str()), true);
@@ -660,6 +663,7 @@ void App::frame(double dt) {
         snapshot();
         updateLivePreview();
     }
+    drawStartHereDialog();
     drawTextsDialog();
     drawAssetRename();
     drawUnsavedDialog();
@@ -1122,6 +1126,7 @@ void App::drawEventEditor() {
     if (!eventSelected() && !presetShown()) {
         if (m_messages.empty()) {
             if (!m_file.events.empty()) mkkit::emptyState(tr("Select or add an event."));
+            else mkkit::emptyState(tr("Make a sound event with New event, or drop .wav or .ogg files on the window."));
         } else {
             form::section(tr("While reading sounds.events"));
             for (const ParseMessage& m : m_messages) ImGui::TextDisabled(tr("line %u: %s%s"), m.line, m.error ? tr("error: ") : "", m.text.c_str());
@@ -1450,6 +1455,11 @@ std::string App::clipList() {
         ImGui::PopID();
     }
     if (m_clipFiles.empty()) ImGui::TextDisabled("%s", tr("No .wav or .ogg files under assets/"));
+    // from outside the project: the only other way in was dropping them on the window, which nothing said
+    if (m_offerImport) {
+        ImGui::Separator();
+        if (ImGui::Selectable(tr("Import files from your computer..."))) m_importDialog.openFiles(window, {{tr("Sound files"), "wav;ogg"}}, true);
+    }
     return picked;
 }
 
@@ -1933,6 +1943,30 @@ void App::keepUnsaved() {
         showAgain(shown);
         if (m_selected < 0 && !m_file.events.empty()) m_selected = 0;
     } // snapshot() makes it one undo step
+}
+
+// A folder without assets (a new one, or not a MealKit project): offer to start sounds in it instead of only refusing
+void App::drawStartHereDialog() {
+    const std::string id = std::string(tr("Start sounds here?")) + "###starthere";
+    if (!m_startHere.empty() && !ImGui::IsPopupOpen(id.c_str())) ImGui::OpenPopup(id.c_str());
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (!ImGui::BeginPopupModal(id.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    ImGui::Text(tr("This folder has no sounds yet: %s"), m_startHere.c_str());
+    ImGui::TextUnformatted(tr("MkAudio keeps sounds in the assets folder. Make that folder to start."));
+    if (mkkit::actionButton(kIconAdd, tr("Start sounds here"), {.primary = true, .iconFont = iconFont})) {
+        const std::string dir = std::exchange(m_startHere, {});
+        std::error_code ec;
+        std::filesystem::create_directories(pathOf(dir) / "assets", ec);
+        if (ec) notify(trf("Cannot write %s", "assets"), true);
+        else requestProject(dir);
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(tr("Cancel")) || mkkit::cancelPressed()) {
+        m_startHere.clear();
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
 }
 
 void App::drawUnsavedDialog() {

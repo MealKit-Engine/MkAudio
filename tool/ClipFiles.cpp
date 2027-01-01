@@ -283,6 +283,23 @@ void App::updateDrops() {
     else takeDrop(drop);
 }
 
+// "Import files..." in the clip picker: the same as dropping them on the event
+void App::importClips(const std::vector<std::string>& files) {
+    if (!eventSelected()) return;
+    Drop drop;
+    drop.place = DropPlace::Event;
+    for (const std::string& file : files) {
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(pathOf(file), ec) || !isClipFile(pathOf(file))) continue;
+        drop.files.push_back(file);
+        const auto size = std::filesystem::file_size(pathOf(file), ec);
+        if (!ec) drop.bytes += size;
+    }
+    if (drop.files.empty()) m_notices.warn(tr("Only .wav and .ogg files can be added"));
+    else if (drop.files.size() > kAskFiles || drop.bytes > kAskBytes) m_dropAsked = std::move(drop);
+    else takeDrop(drop);
+}
+
 void App::drawDropDialog() {
     if (!m_dropAsked) return;
     const std::string title = std::string(tr("Add many files?")) + "###dropAsk";
