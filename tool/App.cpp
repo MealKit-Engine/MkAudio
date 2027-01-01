@@ -1,4 +1,5 @@
 #include "App.h"
+#include "EffectEditor.h"
 #include "AppShared.h"
 #include "Strings.h"
 #include "SynthEdit.h"
@@ -1255,10 +1256,16 @@ void App::drawEventSound(EventDef& e) {
         float *value = &(e.*field), *random = &(e.*randomField);
         const float randomWidth = std::min(110.0f * form::dpi(), width * 0.38f);
         ImGui::SetNextItemWidth(width - randomWidth - ImGui::GetStyle().ItemSpacing.x);
-        form::slider(id, value, lo, hi, "%.2f", flags);
+        if (field == &EventDef::volume) volumeSlider(id, *value, hi);
+        else form::slider(id, value, lo, hi, "%.2f", flags);
         ImGui::SameLine();
         ImGui::SetNextItemWidth(randomWidth);
-        ImGui::DragFloat(randomId, random, 0.005f, 0.0f, 0.5f, "\xC2\xB1 %.2f"); // U+00B1 plus-minus
+        if (field == &EventDef::volume) { // a share of the volume
+            float percent = *random * 100.0f;
+            if (ImGui::DragFloat(randomId, &percent, 0.5f, 0.0f, 50.0f, "\xC2\xB1 %.0f%%")) *random = percent / 100.0f;
+        } else {
+            ImGui::DragFloat(randomId, random, 0.005f, 0.0f, 0.5f, "\xC2\xB1 %.2f"); // U+00B1 plus-minus
+        }
         ImGui::SetItemTooltip("%s", tr("+/- random"));
     };
     valueAndRandom(tr("Volume"), "##volume", &EventDef::volume, 0.0f, 2.0f, 0, "##v", &EventDef::volumeRandom);

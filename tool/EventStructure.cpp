@@ -1,6 +1,7 @@
 // What an event plays in App (App.h): the Clips section of the event editor, a tree of clips, groups and tracks that can be dragged.
 // The changes themselves are in Structure.h. They run once the tree is drawn (m_partOp), since they move what is being drawn.
 #include "App.h"
+#include "EffectEditor.h"
 #include "AppShared.h"
 #include "Strings.h"
 #include "Structure.h"
@@ -365,7 +366,7 @@ void App::drawPart(EventDef& e, const std::string& key, int depth) {
         if (n->kind == NodeKind::Track) add(tr("track"));
         if (usesAt(e, *n) && n->at > 0.0f) add(trf("from %.2f s", static_cast<double>(n->at)));
         if (n->chance != 1.0f && n->kind != NodeKind::Track) add(mkkit::format("%.0f%%", static_cast<double>(n->chance) * 100.0));
-        if (n->volume != 1.0f) add(mkkit::format("x %.2f", static_cast<double>(n->volume)));
+        if (n->volume != 1.0f) add(volumeText(n->volume));
         if (n->loop) add(tr("loops"));
     }
     size_t others = plainCount(e, holder); // to choose from

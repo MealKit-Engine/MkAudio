@@ -170,7 +170,7 @@ void App::drawFixedEffects(BusDef& b) {
     if (b.duckBy == b.name) b.duckBy.clear();
     if (!b.duckBy.empty()) {
         form::label(tr("Down to"));
-        form::slider("##duckVolume", &b.duckVolume, 0.0f, 1.0f, "%.2f");
+        volumeSlider("##duckVolume", b.duckVolume, 1.0f);
         form::label(tr("Attack"));
         ImGui::DragFloat("##attack", &b.duckAttack, 0.005f, 0.0f, 5.0f, "%.2f s");
         form::label(tr("Release"));
@@ -754,7 +754,7 @@ void App::drawBusTable(const std::vector<BusInfo>& live) {
         }
         ImGui::TableNextColumn();
         ImGui::SetNextItemWidth(-FLT_MIN);
-        form::slider("##mix", &b.volume, 0.0f, 1.5f, "%.2f");
+        volumeSlider("##mix", b.volume, 1.5f);
         ImGui::TableNextColumn();
         char overlay[16];
         std::snprintf(overlay, sizeof(overlay), "%.2f", static_cast<double>(now.peak));

@@ -203,7 +203,7 @@ void App::drawSnapshot(size_t index, const SnapshotInfo* now) {
         if (column > 0.0f) ImGui::SameLine();
         const float rest = std::min(ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() - style.ItemSpacing.x * 2.0f, form::kValueWidth * 1.3f * d);
         ImGui::SetNextItemWidth(rest * 0.5f);
-        form::slider("##volume", &sb.volume, 0.0f, 1.5f, tr("volume %.2f"));
+        volumeSlider("##volume", sb.volume, 1.5f, tr("volume"));
         ImGui::SameLine();
         ImGui::SetNextItemWidth(rest * 0.5f);
         form::slider("##lowpass", &sb.lowpass, 0.0f, 20000.0f, sb.lowpass > 0.0f ? tr("low-pass %.0f Hz") : tr("low-pass off"), ImGuiSliderFlags_Logarithmic);

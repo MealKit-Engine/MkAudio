@@ -20,6 +20,9 @@ std::string keyFormat(const EffectKey& key, float value); // for a slider: "%.0f
 bool keySlider(const char* id, const EffectKey& key, float& value);
 // An amount in dB from silent to +12, a double-click makes it 0 dB
 bool gainSlider(const char* id, float& gain);
+// A volume in dB up to `most` (a factor: 2 is +6 dB). The file keeps the factor. A double-click makes it 0 dB. prefix: said before the number
+bool volumeSlider(const char* id, float& gain, float most = 2.0f, const char* prefix = nullptr);
+std::string volumeText(float gain); // "-2.5 dB", "off"
 
 // The kinds in their groups, inside a popup or menu. True when one was picked
 bool effectMenu(EffectKind& picked);

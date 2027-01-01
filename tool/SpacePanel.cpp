@@ -1,6 +1,7 @@
 // Space in App (App.h): the Space section of the Event panel (distance, size, cone, curves by distance, walls), what the preview does with them, the
 // Materials panel, and where sounds are in the Profiler. Edits without drawing are in Space.h.
 #include "App.h"
+#include "EffectEditor.h"
 #include "AppShared.h"
 #include "CurveEditor.h"
 #include "Space.h"
@@ -144,7 +145,7 @@ void App::drawSpace(EventDef& e) {
     const float width = setting(e, tr("Behind a wall"), tr("Fully blocked. A wall of a material (Materials panel) uses its values instead."), &EventDef::occlusionVolume, &EventDef::occlusionLowpass);
     const float half = (width - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
     ImGui::SetNextItemWidth(half);
-    form::slider("##occlusionVolume", &e.occlusionVolume, 0.0f, 1.0f, "%.2f");
+    volumeSlider("##occlusionVolume", e.occlusionVolume, 1.0f);
     ImGui::SetItemTooltip("%s", tr("Behind a wall: volume"));
     ImGui::SameLine();
     ImGui::SetNextItemWidth(half);
@@ -248,7 +249,7 @@ void App::drawCone(EventDef& e) {
     angle(tr("Inner angle"), tr("All of it is heard in here"), "##coneInner", false);
     angle(tr("Outer angle"), tr("From here on it sounds as below"), "##coneOuter", true);
     setting(e, tr("Volume outside"), nullptr, &EventDef::coneVolume);
-    form::slider("##coneVolume", &e.coneVolume, 0.0f, 1.0f, "%.2f");
+    volumeSlider("##coneVolume", e.coneVolume, 1.0f);
     setting(e, tr("Low-pass outside"), nullptr, &EventDef::coneLowpass);
     lowpassSlider("##coneLowpass", &e.coneLowpass);
 }
@@ -375,7 +376,7 @@ void App::drawMaterials() {
             if (!error.empty()) notify(error, true);
             ImGui::TableNextColumn();
             ImGui::SetNextItemWidth(130.0f * d);
-            form::slider("##volume", &m.volume, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            volumeSlider("##volume", m.volume, 1.0f);
             ImGui::SetItemTooltip("%s", tr("Of what is heard behind one wall. Two walls multiply."));
             ImGui::TableNextColumn();
             ImGui::SetNextItemWidth(130.0f * d);

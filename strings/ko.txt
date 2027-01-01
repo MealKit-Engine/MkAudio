@@ -77,7 +77,6 @@ Behind a wall: low-pass = 벽 뒤: 로우패스
 low-pass = 로우패스
 %s (missing) = %s (없음)
 e.g. speed = 예: speed
-volume %.2f = 볼륨 %.2f
 low-pass %.0f Hz = 로우패스 %.0f Hz
 low-pass off = 로우패스 끔
 %.0f Hz = %.0f Hz

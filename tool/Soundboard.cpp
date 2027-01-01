@@ -1,6 +1,7 @@
 #include "Soundboard.h"
 
 #include "App.h"
+#include "EffectEditor.h"
 #include "AppShared.h"
 #include "Strings.h"
 #include "UserStore.h"
@@ -266,7 +267,7 @@ void App::drawSoundboard() {
             if (missing) ImGui::PopStyleColor();
             ImGui::TableNextColumn();
             ImGui::SetNextItemWidth(-FLT_MIN);
-            form::slider("##volume", &r.volume, 0.0f, 2.0f, "%.2f");
+            volumeSlider("##volume", r.volume);
             ImGui::TableNextColumn();
             if (ImGui::Button(r.placed ? "3D" : "2D", ImVec2(square * 1.4f, 0.0f))) r.placed = !r.placed;
             ImGui::SetItemTooltip("%s", r.placed ? tr("Stands in the world. Click: at the listener") : tr("At the listener. Click: place it in the world"));
