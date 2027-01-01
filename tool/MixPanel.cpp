@@ -137,6 +137,10 @@ void App::drawSnapshot(size_t index, const SnapshotInfo* now) {
     const ImGuiStyle& style = ImGui::GetStyle();
     const float d = form::dpi();
     const bool open = ImGui::TreeNodeEx("##snap", m_file.snapshots.size() <= 4 ? ImGuiTreeNodeFlags_DefaultOpen : 0, "%s", s.name.c_str());
+    if (ImGui::BeginPopupContextItem("##snapMenu")) {
+        if (ImGui::MenuItem(tr("Where it is used..."))) showUses(UseKind::Snapshot, s.name);
+        ImGui::EndPopup();
+    }
     ImGui::SameLine();
     {   // On or off, how far its fade is, and delete at the right end
         const float bar = 80.0f * d, square = ImGui::GetFrameHeight();
@@ -169,8 +173,13 @@ void App::drawSnapshot(size_t index, const SnapshotInfo* now) {
                   [&](const std::string& n) {
                       return std::any_of(m_file.snapshots.begin(), m_file.snapshots.end(), [&](const SnapshotDef& o) { return &o != &s && o.name == n; });
                   },
-                  error))
-        renameSnapshot(was, s.name);
+                  error)) {
+        const std::string name = std::exchange(s.name, was);
+        if (askRename(UseKind::Snapshot, was, name)) {
+            s.name = name;
+            renameSnapshot(was, name);
+        }
+    }
     if (!error.empty()) notify(error, true);
     form::label(tr("Fade"));
     ImGui::DragFloat("##fade", &s.fade, 0.01f, 0.0f, 10.0f, "%.2f s");

@@ -661,6 +661,7 @@ void App::frame(double dt) {
     drawAssetRename();
     drawUnsavedDialog();
     drawDropDialog();
+    drawUses();
     if (!m_project.empty()) drawImportDialog(), drawVoicePrograms(), drawSynthDialog();
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const float gap = 12.0f * ImGui::GetStyle().FontScaleDpi;
@@ -1113,8 +1114,14 @@ void App::drawEventHeader(EventDef& e) {
             const std::vector<EventDef>& all = preset ? m_file.presets : m_file.events;
             const bool taken = name != e.name && std::any_of(all.begin(), all.end(), [&](const EventDef& o) { return o.name == name; });
             if (validName(name) && !taken) {
-                if (!preset) eventRenamed(e.name, name);
-                e.name = name;
+                if (preset) {
+                    e.name = name;
+                } else if (name != e.name) {
+                    if (askRename(UseKind::Event, e.name, name)) {
+                        eventRenamed(e.name, name);
+                        e.name = name;
+                    } // else the dialog renames it
+                }
             } else {
                 notify(taken ? trf("Name already used: %s", name.c_str()) : std::string(tr("Names use letters, digits, _ - . only")), true);
                 std::snprintf(m_rename, sizeof(m_rename), "%s", e.name.c_str());

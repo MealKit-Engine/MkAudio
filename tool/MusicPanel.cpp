@@ -141,9 +141,13 @@ void App::drawMusic() {
                                                              .state = {},
                                                              .picture = {},
                                                              .selected = i == m_musicSelected});
-            ImGui::PopID();
             if (row.clicked) m_musicSelected = i;
+            if (ImGui::BeginPopupContextItem("##trackMenu")) {
+                if (ImGui::MenuItem(tr("Where it is used..."))) showUses(UseKind::Music, track.name);
+                ImGui::EndPopup();
+            }
             if (row.opened) playMusic(std::string(track.name), 0.0);
+            ImGui::PopID();
         }
         ImGui::EndChild();
         ImGui::SameLine();
@@ -1028,12 +1032,10 @@ void App::drawTrackFields(size_t index, bool playlist) {
                   [&](const std::string& n) { return std::any_of(m_file.music.begin(), m_file.music.end(), [&](const MusicDef& o) { return &o != &d && o.name == n; }); },
                   error, trf("game code: playMusic(\"%s\")", d.name.c_str()).c_str())) {
         const std::string now = std::exchange(d.name, was);
-        renameTrack(m_file.music, was, now);
-        renameActionTargets(m_file, ActionKind::Music, was, now);
-        if (m_playlistShown == was) m_playlistShown = now;
-        m_music = {}; // the runtime knows it by its old name
-        m_musicTry = {};
+        if (askRename(UseKind::Music, was, now)) renameMusic(was, now);
     }
+    form::label("");
+    if (ImGui::SmallButton(tr("Where it is used..."))) showUses(UseKind::Music, d.name);
     if (!error.empty()) notify(error, true);
     if (playlist) {
         ImGui::EndTable();
@@ -1083,6 +1085,22 @@ void App::drawTrackFields(size_t index, bool playlist) {
     }
     drawMusicMarkers(index);
     ImGui::EndTable();
+}
+
+void App::renameMusic(const std::string& from, const std::string& to) {
+    if (std::any_of(m_file.music.begin(), m_file.music.end(), [&](const MusicDef& o) { return o.name == to; })) return;
+    for (MusicDef& d : m_file.music) {
+        if (d.name != from) continue;
+        d.name = from; // renameTrack looks for it
+        renameTrack(m_file.music, from, to);
+        d.name = to;
+        renameActionTargets(m_file, ActionKind::Music, from, to);
+        if (m_playlistShown == from) m_playlistShown = to;
+        m_music = {}; // the runtime knows it by its old name
+        m_musicTry = {};
+        m_musicRenaming = -1;
+        return;
+    }
 }
 
 } // namespace mkaudio::tool

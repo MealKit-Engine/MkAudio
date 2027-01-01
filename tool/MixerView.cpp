@@ -534,6 +534,7 @@ void App::drawStrip(const Strip& strip, BusDef& b, const BusInfo& now, ImVec2 si
         }
         drawVcaPick(b);
         ImGui::Separator();
+        if (ImGui::MenuItem(tr("Where it is used..."))) showUses(UseKind::Bus, b.name);
         const bool there = busIn(m_file, b.name) != nullptr;
         if (ImGui::MenuItem(iconFont ? (std::string(kIconRemove) + "  " + tr("Remove bus")).c_str() : tr("Remove bus"), nullptr, false, there)) m_busOp = [this, name = b.name] { removeBus(name); };
         ImGui::SetItemTooltip("%s", tr("A standard bus stays, without its settings"));

@@ -8,6 +8,7 @@
 #include "Shipping.h"
 #include "Soundboard.h"
 #include "ToolState.h"
+#include "Uses.h"
 #include "VoiceProgram.h"
 #include "WaveEditor.h"
 
@@ -298,6 +299,21 @@ private:
     void updateDrops();
     void takeDrop(const Drop& drop);
     void drawDropDialog();
+    // Names that the project uses (Rename.cpp)
+    struct UsesWindow {
+        UseKind kind{};
+        std::string from, to; // to empty: only the list
+        std::vector<NameUse> found;
+        std::vector<std::string> inFile; // in sounds.events
+        bool opening = false;
+    };
+    std::optional<UsesWindow> m_uses;
+    std::vector<std::string> fileUses(UseKind kind, const std::string& name) const;
+    bool askRename(UseKind kind, const std::string& from, const std::string& to); // true: nothing else names it, rename now
+    void showUses(UseKind kind, const std::string& name);
+    void renameInFile(UseKind kind, const std::string& from, const std::string& to);
+    void renameMusic(const std::string& from, const std::string& to);
+    void drawUses();
     void drawAssetRename();
     void assetsRenamed(); // reads the project again
     void undoAssetRename();

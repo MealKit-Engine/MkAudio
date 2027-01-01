@@ -408,6 +408,7 @@ void App::drawEventMenu() {
         c.menuItem("Play from the start", false, kIconPlay);
         c.menuItem("Play in game", false, kIconLaunch);
         c.menuItem("Export Event to WAV...");
+        if (ImGui::MenuItem(tr("Where it is used..."))) showUses(UseKind::Event, m_file.events[static_cast<size_t>(m_selected)].name);
     }
     if (ImGui::MenuItem(tr("Mute"), nullptr, all([&](const EventDef& e) { return has(m_audition.muteEvents, e.name); }))) auditionPicked(false);
     ImGui::SetItemTooltip("%s", tr("Only here while listening, it isn't saved"));

@@ -10,6 +10,7 @@
 #include "../tool/Space.h"
 #include "../tool/SynthEdit.h"
 #include "../tool/ToolState.h"
+#include "../tool/Uses.h"
 #include "../tool/UserStore.h"
 #include "../tool/VoiceProgram.h"
 
@@ -36,6 +37,36 @@ std::vector<EventDef> events(const std::vector<std::string>& names) {
     std::vector<EventDef> out(names.size());
     for (size_t i = 0; i < names.size(); ++i) out[i].name = names[i];
     return out;
+}
+
+// Where the project names a sound, and renaming it there: data files are changed, game code is only listed
+void testNameUses() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "mkaudio_uses_test";
+    fs::remove_all(root);
+    fs::create_directories(root / "assets" / "scenes");
+    fs::create_directories(root / "app");
+    const auto put = [&](const char* file, const char* text) { std::ofstream(root / file, std::ios::binary) << text; };
+    const auto get = [&](const char* file) {
+        std::string out;
+        uses::read(root / file, out);
+        return out;
+    };
+    put("assets/game.feedback", "on hit\n  sound hit\n  sound hit_big\n  effect hit\n# sound hit\n");
+    put("assets/ui.ui", "sound press hit\n");
+    put("assets/scenes/a.scene", "field door.sound hit\nfield door.name hit\nopenSound hit\n");
+    put("app/Game.cpp", "// play(\"hit\")\nctx.audio.play(\"hit\", pos);\n");
+    const std::string project = root.string();
+    const std::vector<NameUse> found = findNameUses(project, UseKind::Event, "hit");
+    CHECK(found.size() == 5);
+    CHECK(std::count_if(found.begin(), found.end(), [](const NameUse& u) { return u.data; }) == 4);
+    CHECK(findNameUses(project, UseKind::Snapshot, "hit").size() == 1); // code only
+    CHECK(renameNameUses(project, found, "hit", "thud").empty());
+    CHECK(get("assets/game.feedback") == "on hit\n  sound thud\n  sound hit_big\n  effect hit\n# sound hit\n");
+    CHECK(get("assets/ui.ui") == "sound press thud\n");
+    CHECK(get("assets/scenes/a.scene") == "field door.sound thud\nfield door.name hit\nopenSound thud\n");
+    CHECK(get("app/Game.cpp").find("\"hit\", pos") != std::string::npos);
+    fs::remove_all(root);
 }
 
 void testSelection() {
@@ -979,4 +1010,5 @@ void toolStateTests() {
     testShipping();
     testDataNames();
     testSynths();
+    testNameUses();
 }
