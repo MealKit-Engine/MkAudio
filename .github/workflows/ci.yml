@@ -1,15 +1,19 @@
-name: CI # macOS is in macos.yml
+# Windows and Linux; macOS is in macos.yml, on main only. A pull request's run stops when it is merged or closed: main's run tests the same code.
+# The compiler cache (sccache) is one GitHub cache per job, saved by main only: pull requests read it.
+# Precompiled headers are off for it: SDL's files couldn't be cached with them.
+name: CI
 
 on:
   push:
     branches: [main] # a pull request's commits run once, through pull_request
     paths-ignore: ["**.md", "docs/**"] # the same list in ci.yml and macos.yml
   pull_request:
+    types: [opened, synchronize, reopened, closed] # closed: takes the place of the run that is still going, and every job is skipped
     paths-ignore: ["**.md", "docs/**"]
   workflow_dispatch:
 
-concurrency: # a newer commit stops the run of the one before
-  group: ci-${{ github.ref }}
+concurrency: # a newer commit stops the run of the one before. The pull request's number: once merged, github.ref is main
+  group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -25,6 +29,7 @@ jobs:
             cc: clang
             cxx: clang++
     name: ${{ matrix.name }}
+    if: github.event.action != 'closed'
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -40,13 +45,36 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev             libwayland-dev libdecor-0-dev libxkbcommon-dev wayland-protocols libegl1-mesa-dev libgl1-mesa-dev libdbus-1-dev libudev-dev
+      - name: Compiler cache (sccache)
+        uses: mozilla-actions/sccache-action@v0.0.11
+      - name: Compiler cache settings
+        shell: bash
+        run: |
+          echo 'SCCACHE_DIR=${{ runner.temp }}/sccache' >> "$GITHUB_ENV"
+          echo 'SCCACHE_CACHE_SIZE=500M' >> "$GITHUB_ENV"
+          echo 'CMAKE_C_COMPILER_LAUNCHER=sccache' >> "$GITHUB_ENV"
+          echo 'CMAKE_CXX_COMPILER_LAUNCHER=sccache' >> "$GITHUB_ENV"
+      - name: Newest compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: sccache-${{ matrix.name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: sccache-${{ matrix.name }}-
       - name: Configure
         shell: bash
         run: |
           if [ -n "${{ matrix.cc }}" ]; then export CC=${{ matrix.cc }} CXX=${{ matrix.cxx }}; fi
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
       - name: Build (runtime, tests, MkAudio tool)
         run: cmake --build build
+      - name: Compiler cache statistics
+        run: sccache --show-stats
+      - name: Save the compiler cache
+        if: github.event_name != 'pull_request'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: sccache-${{ matrix.name }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Test (no audio device)
         run: ctest --test-dir build --output-on-failure
       # A window that no longer looks like tests/window: what it drew, and the differences in red
@@ -83,6 +111,7 @@ jobs:
               -DCMAKE_C_FLAGS="-pthread -fwasm-exceptions" -DCMAKE_CXX_FLAGS="-pthread -fwasm-exceptions"
               -DCMAKE_EXE_LINKER_FLAGS="-pthread -sPTHREAD_POOL_SIZE=8 -sPROXY_TO_PTHREAD -sALLOW_MEMORY_GROWTH -sSTACK_SIZE=2MB -sNODERAWFS -sEXIT_RUNTIME"
     name: Opus and Steam Audio, ${{ matrix.name }}
+    if: github.event.action != 'closed'
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -113,14 +142,41 @@ jobs:
           "$RUNNER_TEMP/emsdk/emsdk" activate ${{ matrix.emsdk }}
           echo "EMSDK=$RUNNER_TEMP/emsdk" >> $GITHUB_ENV
           echo "EM_CONFIG=$RUNNER_TEMP/emsdk/.emscripten" >> $GITHUB_ENV
+      - name: Compiler cache (sccache)
+        if: ${{ !matrix.emsdk }}
+        uses: mozilla-actions/sccache-action@v0.0.11
+      - name: Compiler cache settings
+        if: ${{ !matrix.emsdk }}
+        shell: bash
+        run: |
+          echo 'SCCACHE_DIR=${{ runner.temp }}/sccache' >> "$GITHUB_ENV"
+          echo 'SCCACHE_CACHE_SIZE=500M' >> "$GITHUB_ENV"
+          echo 'CMAKE_C_COMPILER_LAUNCHER=sccache' >> "$GITHUB_ENV"
+          echo 'CMAKE_CXX_COMPILER_LAUNCHER=sccache' >> "$GITHUB_ENV"
+      - name: Newest compiler cache
+        if: ${{ !matrix.emsdk }}
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: sccache-optional-${{ matrix.name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: sccache-optional-${{ matrix.name }}-
       - name: Configure
         shell: bash
         run: |
           here=$(pwd -W 2>/dev/null || pwd) # D:/... on Windows
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMKAUDIO_BUILD_TOOL=OFF \
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON -DMKAUDIO_BUILD_TOOL=OFF \
             -DMKAUDIO_STEAMAUDIO_DIR="$here/mealkit/third_party/steamaudio" -DMKAUDIO_OPUS_DIR="$here/mealkit/third_party/opus" ${{ matrix.configure }}
       - name: Build
         run: cmake --build build
+      - name: Compiler cache statistics
+        if: ${{ !matrix.emsdk }}
+        run: sccache --show-stats
+      - name: Save the compiler cache
+        if: github.event_name != 'pull_request' && !matrix.emsdk
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: sccache-optional-${{ matrix.name }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Size with and without Steam Audio
         shell: bash
         run: |
