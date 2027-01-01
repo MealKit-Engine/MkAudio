@@ -26,6 +26,7 @@
 #include <mkkit/Projects.h>
 #include <mkkit/Shell.h>
 #include <mkkit/Status.h>
+#include <mkkit/Thumbnails.h>
 #include <mkkit/Strings.h>
 #include <mkkit/Recovery.h>
 #include <mkkit/UndoStack.h>
@@ -1004,6 +1005,8 @@ private:
     std::function<void(const std::string&)> m_dialogThen;
     void drawAssets(); // the project's sound files: to hear, and to drag into an event, the music, a recording or another tool
     mkkit::AssetPicker m_assets;
+    // Waveforms of the Assets panel, read on a thread of their own. Made in drawAssets, gone before the mixer is
+    std::optional<mkkit::Thumbnails> m_clipThumbs;
     std::vector<std::string> m_audioLog; // the mixer's warnings, shown next frame
     std::mutex m_pendingMutex;
 };

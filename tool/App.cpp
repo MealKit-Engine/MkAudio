@@ -160,6 +160,7 @@ void App::shutdown() {
     m_cpuShown = false;
     updateProfiling();
     flushSwitches();
+    m_clipThumbs.reset();
     m_mixer.shutdown();
     discard(m_encodedFile); // now that nothing has them open
     discard(m_synthFile);
@@ -233,6 +234,7 @@ bool App::openProject(const std::string& dir) {
         if (m_waveJob.valid()) m_waveJob.wait();
         if (m_fineJob.valid()) m_fineJob.wait();
         stopCallbacks();
+        m_clipThumbs.reset();
         m_mixer.shutdown();
         startAudio(dir);
         m_headphones = false;
@@ -855,6 +857,32 @@ void App::drawAssets() {
     if (!open) return;
     m_shell.dock.firstBeside("Events");
     m_assets.project = m_project;
+    if (!m_clipThumbs) {
+        m_clipThumbs.emplace();
+        // A clip's picture is its waveform
+        m_clipThumbs->decode = [this](const std::string& file, mkkit::Pixels& out) {
+            std::vector<float> peaks;
+            double seconds = 0.0;
+            constexpr int kBars = 48, kWidth = kBars * 4, kHeight = 128;
+            if (!m_mixer.peaks(file, kBars, peaks, seconds) || peaks.size() < kBars) return false;
+            out.width = kWidth, out.height = kHeight;
+            out.rgba.assign(static_cast<size_t>(kWidth) * kHeight * 4, 0);
+            for (int bar = 0; bar < kBars; ++bar) {
+                const int half = std::max(1, static_cast<int>(peaks[static_cast<size_t>(bar)] * (kHeight / 2 - 2)));
+                for (int y = kHeight / 2 - half; y < kHeight / 2 + half; ++y)
+                    for (int x = bar * 4; x < bar * 4 + 3; ++x) {
+                        unsigned char* p = &out.rgba[(static_cast<size_t>(y) * kWidth + static_cast<size_t>(x)) * 4];
+                        p[0] = p[1] = p[2] = 140, p[3] = 255;
+                    }
+            }
+            return true;
+        };
+        m_assets.thumbnail = [this](const std::string& file, ImVec2& size) { return m_clipThumbs ? m_clipThumbs->get(file, &size) : ImTextureRef(); };
+        m_assets.note = [this](const mkkit::AssetFile& f) {
+            const Wave* w = waveOf(assetsDir() + "/" + f.path);
+            return w && w->seconds > 0.0 ? mkkit::format("%.2f s", w->seconds) : std::string();
+        };
+    }
     if (ImGui::Begin(panelTitle(nullptr, "Assets").c_str(), open, ImGuiWindowFlags_NoFocusOnAppearing)) {
         if (const auto r = m_assets.draw(); r.opened && m_audio) playClip(assetsDir() + "/" + r.opened->path, 0.0);
     }
@@ -1331,7 +1359,23 @@ std::string App::clipList() {
             ImGui::TextDisabled("%s", tr("More: type a part of the name"));
             break;
         }
-        if (ImGui::Selectable(f.c_str())) picked = f;
+        // Hear it, pick it, and how long it is
+        ImGui::PushID(f.c_str());
+        ImGui::BeginDisabled(!m_audio);
+        if (iconButton(kIconPlay, tr("Hear it"), true)) playClip(resolveClip(f), 0.0);
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        const float length = ImGui::CalcTextSize("000.00 s").x;
+        const float room = ImGui::GetContentRegionAvail().x - length - ImGui::GetStyle().ItemSpacing.x;
+        if (ImGui::Selectable(f.c_str(), false, 0, ImVec2(std::max(room, ImGui::CalcTextSize(f.c_str()).x), 0.0f))) picked = f;
+        if (ImGui::IsItemVisible()) {
+            const Wave* w = wave(f);
+            if (w && w->seconds > 0.0) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("%.2f s", w->seconds);
+            }
+        }
+        ImGui::PopID();
     }
     if (m_clipFiles.empty()) ImGui::TextDisabled("%s", tr("No .wav or .ogg files under assets/"));
     return picked;
