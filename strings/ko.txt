@@ -1454,3 +1454,6 @@ Add event = 이벤트 추가
 Another event where a clip would be: one of several events at random, or one at its time on the timeline = 클립 자리에 다른 이벤트를 넣어요: 여러 이벤트 중 하나를 랜덤으로, 또는 타임라인의 정한 시각에 하나를
 Event: %s = 이벤트: %s
 Event: %s (missing) = 이벤트: %s (없음)
+Larger = 크게 보기
+Smaller = 작게 보기
+Low-pass curve (off) = 로우패스 곡선 (끔)

@@ -640,6 +640,8 @@ void App::drawStem(MusicDef& d, StemDef& s) {
             const auto given = m_musicParams.find(param->name);
             view.at = given != m_musicParams.end() ? given->second : param->hasInitial ? param->initial : param->min;
         }
+        view.xName = c.from;
+        view.yName = tr("Volume");
         curveEditor("curve", c.points, view);
         ImGui::PopID();
     }

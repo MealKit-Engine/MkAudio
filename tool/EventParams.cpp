@@ -335,7 +335,8 @@ void App::drawShortParam(EventDef& e) {
         const float a = e.*c.atMin, b = e.*c.atMax;
         const std::string title = c.neutral != 0.0f ? c.atMin == &EventDef::volumeAtMin ? trf("Volume curve (%.2f -> %.2f)", static_cast<double>(a), static_cast<double>(b))
                                                                                        : trf("Pitch curve (%.2f -> %.2f)", static_cast<double>(a), static_cast<double>(b))
-                                                    : trf("Low-pass curve (%.0f -> %.0f Hz, 0 = off)", static_cast<double>(a), static_cast<double>(b));
+                                  : a <= 0.0f && b <= 0.0f ? std::string(tr("Low-pass curve (off)"))
+                                                           : trf("Low-pass curve (%.0f -> %.0f Hz, 0 = off)", static_cast<double>(a), static_cast<double>(b));
         {
             const OwnFont font(own(e, c.atMin, c.atMax));
             form::fitText(title.c_str(), ImGui::GetContentRegionAvail().x);
@@ -344,6 +345,8 @@ void App::drawShortParam(EventDef& e) {
         std::vector<CurvePoint> points = shortPoints(e, c);
         CurveView view = viewOf(e, c.target, lo, hi, previewParam(e, impliedParam(e, name)));
         view.endsOnly = true;
+        view.xName = name;
+        view.yName = targetText(e, c.target);
         if (!curveEditor(c.target, points, view)) continue;
         const bool ends = points.size() == (lo == hi ? 1u : 2u) && points.front().shape == CurveShape::Linear;
         if (ends) {
@@ -514,7 +517,10 @@ void App::drawCurveList(EventDef& e) {
         ImGui::SameLine();
         if (iconButton(kIconRemove, tr("Remove"))) removeAt = static_cast<int>(i);
         const float at = param ? previewParam(e, *param) : modulator ? modulatorNow(*modulator) : NAN;
-        curveEditor("curve", c.points, viewOf(e, c.target, param ? param->min : 0.0f, param ? param->max : 1.0f, at));
+        CurveView view = viewOf(e, c.target, param ? param->min : 0.0f, param ? param->max : 1.0f, at);
+        view.xName = c.from;
+        view.yName = targetText(e, c.target);
+        curveEditor("curve", c.points, view);
         ImGui::PopID();
     }
     if (removeAt >= 0) e.curves.erase(e.curves.begin() + removeAt);
