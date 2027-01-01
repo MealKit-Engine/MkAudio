@@ -651,6 +651,11 @@ struct Mixer::Impl {
     std::vector<std::unique_ptr<PcmStream>> streams;
     uint32_t nextStream = 1;
     ma_engine engine;
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    ma_context context; // the engine's, with contextConfig()
+    bool ownContext = false;
+    double retryDevice = 0.0;
+#endif
     ReaderVfs vfs;
     DecoderFiles decoderFiles;
     std::vector<ma_decoding_backend_vtable*> backends; // asked before miniaudio's own

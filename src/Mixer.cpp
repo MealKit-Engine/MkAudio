@@ -575,6 +575,13 @@ bool Mixer::init(const Desc& desc) {
         ma_engine_read_pcm_frames(engine, out, frames, nullptr);
         i.cpu.end(frames, ma_engine_get_sample_rate(engine));
     };
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    if (!desc.noDevice && !m->ownContext) {
+        const ma_context_config contextSettings = contextConfig(false);
+        m->ownContext = ma_context_init(nullptr, 0, &contextSettings, &m->context) == MA_SUCCESS;
+    }
+    if (m->ownContext) config.pContext = &m->context;
+#endif
     ma_result opened = ma_engine_init(&config, &m->engine);
     if (const ma_uint32 has = opened == MA_SUCCESS ? ma_engine_get_channels(&m->engine) : 2; has != 2 && has != 6 && has != 8) { // it took what the device has
         ma_engine_uninit(&m->engine);
@@ -658,6 +665,10 @@ void Mixer::shutdown() {
     m->buses.clear();
     m->events.clear();
     ma_engine_uninit(&m->engine);
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    if (m->ownContext) ma_context_uninit(&m->context);
+    m->ownContext = false;
+#endif
     m->cpu.runs = false; // the audio thread is gone, and may not have seen that it is off
     m->retired.clear();
     m->impulses.clear();
@@ -1021,6 +1032,13 @@ void Mixer::update(double dt) {
     const double begin = now();
     ++m->updates;
     m->time += dt;
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    // A phone call or the background stopped the device (miniaudio's interruption handler). Updates go on only in front, so start it again
+    if (ma_device* const device = ma_engine_get_device(&m->engine); device && (m->retryDevice -= dt) <= 0.0 && !ma_device_is_started(device)) {
+        m->retryDevice = 0.5;
+        ma_engine_start(&m->engine);
+    }
+#endif
     for (Subtitle& s : m->subtitles) s.secondsLeft -= static_cast<float>(dt);
     std::erase_if(m->subtitles, [](const Subtitle& s) { return s.secondsLeft <= 0.0f; });
     m->stats.playsThisFrame = m->stats.culledThisFrame = 0;

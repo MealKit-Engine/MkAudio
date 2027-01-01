@@ -8,7 +8,7 @@
 #   MKAUDIO_OPUS_DIR        source folder of libopus 1.5.2 with a config.h: Ogg Opus clips, target mkaudio_opus (mkaudio/Opus.h)
 #   MKAUDIO_OPUS_TARGET     a target that is built from it already (MealKit has one)
 cmake_minimum_required(VERSION 3.25)
-project(mkaudio VERSION 0.29.0 LANGUAGES C CXX)
+project(mkaudio VERSION 0.29.1 LANGUAGES C CXX)
 
 # Built on its own with clang or GCC: compiles through ccache and links with lld, where they are installed. A host project sets its own.
 # Objects fit any folder this repository is checked out to (a git worktree, another machine), so paths are hashed relative to it and no
@@ -144,6 +144,10 @@ else()
         target_link_libraries(mkaudio PRIVATE m)
     else()
         target_link_libraries(mkaudio PRIVATE "-framework CoreFoundation" "-framework CoreAudio" "-framework AudioToolbox")
+        if(CMAKE_SYSTEM_NAME STREQUAL "iOS") # miniaudio talks to AVAudioSession there, which is Objective-C
+            target_link_libraries(mkaudio PRIVATE "-framework AVFoundation" "-framework Foundation")
+            set_source_files_properties(src/MiniaudioImpl.cpp PROPERTIES COMPILE_OPTIONS "-w;-xobjective-c++")
+        endif()
     endif()
 endif()
 

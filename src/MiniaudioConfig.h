@@ -29,6 +29,25 @@
 #define STB_VORBIS_HEADER_ONLY
 #include "stb_vorbis.c"
 #include "miniaudio.h"
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+
+namespace mkaudio {
+
+// iOS: one audio session for the whole program. miniaudio would make it a recording one (and end it when any context goes), which takes
+// Bluetooth headphones down to call quality: only the microphone does that, and nobody ends the session
+inline ma_context_config contextConfig([[maybe_unused]] bool microphone) {
+    ma_context_config config = ma_context_config_init();
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    if (!microphone) config.coreaudio.sessionCategory = ma_ios_session_category_none; // as the program set it
+    else config.coreaudio.sessionCategoryOptions = ma_ios_session_category_option_allow_bluetooth_a2dp;
+    config.coreaudio.noAudioSessionDeactivate = MA_TRUE;
+#endif
+    return config;
+}
+
+} // namespace mkaudio
 #if defined(_MSC_VER)
 #pragma warning(pop)
 #endif
