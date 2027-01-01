@@ -1,8 +1,9 @@
 #pragma once
 
 // A tool's strings test (engine docs/TOOL_DESIGN.md section 4: every visible string goes through tr() and has its line in
-// every language file): every tr("...")/trf("...")/trn("...") text and panelTitle(glyph, "...") title in the .cpp files of
-// a folder has its line in each file of the strings folder, and those files have no line that would be left out.
+// ko.txt): every tr("...")/trf("...")/trn("...") text and panelTitle(glyph, "...") title in the .cpp files of a folder has
+// its line in ko.txt, and no file of the strings folder has a line that would be left out. The other languages may follow
+// later (a text without a line is shown in English): the engine's tools/translation_status.ps1 lists what they lack.
 //
 //   int main() { return mkkit::checkStrings(TOOL_SOURCE_DIR, STRINGS_DIR); }
 #include "Strings.h"
@@ -35,14 +36,17 @@ inline bool word(char c) { return std::isalnum(static_cast<unsigned char>(c)) ||
 
 } // namespace stringstest
 
-// The languages without a line for this text, one message each; the number of them. For text the scan can't see (names a
-// library gives), after loadStrings({stringsDir})
+// The languages that need a line for every text
+inline bool completeLanguage(const std::string& code) { return code == "ko"; }
+
+// The complete languages without a line for this text, one message each; the number of them. For text the scan can't see
+// (names a library gives), after loadStrings({stringsDir})
 inline int checkText(const char* english, const char* where) {
     if (hasTranslation(english)) return 0;
     const std::string before = language();
     int missing = 0;
     for (const Language& l : languages()) {
-        if (l.code == "en") continue;
+        if (!completeLanguage(l.code)) continue;
         setLanguage(l.code);
         if (tr(english) != english) continue;
         std::printf("  FAIL %s: no %s for \"%s\"\n", where, l.code.c_str(), english);

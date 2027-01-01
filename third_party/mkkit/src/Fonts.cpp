@@ -1,5 +1,9 @@
 #include "mkkit/Fonts.h"
 
+#include "mkkit/Language.h"
+
+#include <mkcontract/User.h>
+
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -61,6 +65,24 @@ void addShared(Candidates files, float size) {
         config.FontDataOwnedByAtlas = false;
         if (ImGui::GetIO().Fonts->AddFontFromMemoryTTF(data.data(), static_cast<int>(data.size()), size, &config)) return;
     }
+}
+
+// Japan, China and Taiwan draw many of the same characters differently, and the first font that has one wins: "ja",
+// "zh-Hans" or "zh-Hant" by the suite language, else by the system's (an English window still shows file names), "" when
+// neither says. The tool may not have loaded its language yet, so the setting is read here too
+std::string hanForms() {
+    std::vector<std::string> wanted = {language(), mkcontract::editorSetting("language")};
+    for (std::string& s : systemLanguages()) wanted.push_back(std::move(s));
+    for (const std::string& w : wanted) {
+        const std::string code = w.substr(0, w.find_first_of("-_"));
+        if (code == "ko") return {};
+        if (code == "ja") return "ja";
+        if (code != "zh") continue;
+        for (const char* mark : {"Hant", "TW", "HK", "MO"})
+            if (w.find(mark) != std::string::npos) return "zh-Hant";
+        return "zh-Hans";
+    }
+    return {};
 }
 
 // Pretendard as the host ships it: beside the icon font (a tool's folder, beside the executable) or in
@@ -129,13 +151,16 @@ const Fonts& loadFonts(const std::string& iconFont, float size) {
     const Candidates koreanStrong = {{"C:\\Windows\\Fonts\\malgunbd.ttf"}};
     const Candidates japanese = {{"C:\\Windows\\Fonts\\YuGothM.ttc"}, {"C:\\Windows\\Fonts\\meiryo.ttc"}, {"C:\\Windows\\Fonts\\msgothic.ttc"}};
     const Candidates chinese = {{"C:\\Windows\\Fonts\\msyh.ttc"}, {"C:\\Windows\\Fonts\\simsun.ttc"}};
+    const Candidates traditional = {{"C:\\Windows\\Fonts\\msjh.ttc"}, {"C:\\Windows\\Fonts\\mingliu.ttc"}};
 #elif defined(__APPLE__)
     const Candidates latin = {{"/System/Library/Fonts/Supplemental/Arial.ttf"}};
     const Candidates korean = {{"/System/Library/Fonts/AppleSDGothicNeo.ttc"}};
     const Candidates latinStrong = {{"/System/Library/Fonts/Supplemental/Arial Bold.ttf"}};
     const Candidates koreanStrong = {{"/System/Library/Fonts/AppleSDGothicNeo.ttc"}};
     const Candidates japanese = {{"/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc"}};
-    const Candidates chinese = {{"/System/Library/Fonts/STHeiti Light.ttc"}, {"/System/Library/Fonts/Supplemental/Songti.ttc"}};
+    // Face 1 of STHeiti is Heiti SC, face 0 Heiti TC
+    const Candidates chinese = {{"/System/Library/Fonts/Hiragino Sans GB.ttc"}, {"/System/Library/Fonts/STHeiti Light.ttc", 1}, {"/System/Library/Fonts/Supplemental/Songti.ttc"}};
+    const Candidates traditional = {{"/System/Library/Fonts/STHeiti Light.ttc"}, {"/System/Library/Fonts/Supplemental/Songti.ttc"}};
 #else
     // Noto Sans CJK is a collection: face 1 is its Korean one
     // Debian/Ubuntu paths first, then Arch (noto-fonts: /usr/share/fonts/noto, noto-fonts-cjk: /usr/share/fonts/noto-cjk,
@@ -168,12 +193,28 @@ const Fonts& loadFonts(const std::string& iconFont, float size) {
                                  {"/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc"},
                                  {"/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf"},
                                  {"/usr/share/fonts/droid/DroidSansFallbackFull.ttf"}};
-    const Candidates chinese = {{"/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf"}, {"/usr/share/fonts/droid/DroidSansFallbackFull.ttf"}};
+    // Face 2 of Noto Sans CJK is the Simplified Chinese one, face 3 the Traditional
+    const Candidates chinese = {{"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 2},
+                                {"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", 2},
+                                {"/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc", 2},
+                                {"/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf"},
+                                {"/usr/share/fonts/droid/DroidSansFallbackFull.ttf"}};
+    const Candidates traditional = {{"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 3},
+                                    {"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", 3},
+                                    {"/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc", 3},
+                                    {"/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf"},
+                                    {"/usr/share/fonts/droid/DroidSansFallbackFull.ttf"}};
 #endif
-    // Behind the Korean font, for names and texts in Japanese and Chinese (project, file and player names)
-    const auto addOtherScripts = [&] {
-        addShared(japanese, size);
-        addShared(chinese, size);
+    // The Korean, Japanese and Chinese fonts behind the Latin one, the language's own first (names of projects, files and players
+    // are in any of them)
+    const std::string han = hanForms();
+    const auto addOtherScripts = [&](Candidates koreanFont) {
+        if (han == "ja") addShared(japanese, size);
+        if (han == "zh-Hans") addShared(chinese, size);
+        if (han == "zh-Hant") addShared(traditional, size);
+        addFirst(koreanFont, size, true);
+        if (han != "ja") addShared(japanese, size);
+        if (han != "zh-Hans" && han != "zh-Hant") addShared(chinese, size);
     };
     g_fonts = {};
     g_fonts.regular = addText(bundled(iconFont, "Pretendard-Regular.ttf"), latin, size);
@@ -182,13 +223,11 @@ const Fonts& loadFonts(const std::string& iconFont, float size) {
         config.SizePixels = size;
         g_fonts.regular = ImGui::GetIO().Fonts->AddFontDefaultVector(&config);
     }
-    addFirst(korean, size, true);
-    addOtherScripts();
+    addOtherScripts(korean);
     g_fonts.icons = addIcons(iconFont, size, g_fonts.regular);
     g_fonts.semibold = addText(bundled(iconFont, "Pretendard-SemiBold.ttf"), latinStrong, size);
     if (g_fonts.semibold) {
-        addFirst(koreanStrong, size, true);
-        addOtherScripts();
+        addOtherScripts(koreanStrong);
         addIcons(iconFont, size, g_fonts.semibold);
     } else {
         g_fonts.semibold = g_fonts.regular;
