@@ -272,7 +272,7 @@ void App::updateDrops() {
             others += (others.empty() ? "" : ", ") + utf8Of(p.filename());
         }
     }
-    if (othersCount) m_notices.warn(trf("Only .wav and .ogg files can be added: left out %s", (others + (othersCount > 4 ? ", ..." : "")).c_str()));
+    if (othersCount) m_notices.warn(trf("Only .wav, .ogg, .mp3 and .flac files can be added: left out %s", (others + (othersCount > 4 ? ", ..." : "")).c_str()));
     if (drop.files.empty()) return;
     if (drop.place == DropPlace::Voices) {
         if (m_voiceCell.empty() || drop.files.size() > 1) m_notices.warn(tr("Drop one file on the cell of its line and language"));
@@ -295,7 +295,7 @@ void App::importClips(const std::vector<std::string>& files) {
         const auto size = std::filesystem::file_size(pathOf(file), ec);
         if (!ec) drop.bytes += size;
     }
-    if (drop.files.empty()) m_notices.warn(tr("Only .wav and .ogg files can be added"));
+    if (drop.files.empty()) m_notices.warn(tr("Only .wav, .ogg, .mp3 and .flac files can be added"));
     else if (drop.files.size() > kAskFiles || drop.bytes > kAskBytes) m_dropAsked = std::move(drop);
     else takeDrop(drop);
 }
@@ -334,7 +334,7 @@ void App::takeDrop(const Drop& drop) {
         names[path] = in.name;
         given.push_back(path);
     }
-    if (failed) notify(trf("%d file(s) could not be copied to assets/sounds", failed), true);
+    if (failed) notify(trf("%d file(s) could not be copied or converted to assets/sounds", failed), true);
     if (given.empty()) return;
     if (copied) scanClips();
     const std::vector<ClipGroup> groups = groupClips(given);
