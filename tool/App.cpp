@@ -744,7 +744,7 @@ void App::buildCommands(const std::string& userDir) {
     m_assets.iconFont = iconFont;
     m_assets.extensions = {".wav", ".ogg"};
     m_assets.menu = [this](const mkkit::AssetFile& f) { m_assetRename.menuItems(m_project, f.path, iconFont); };
-    m_shell.help = {.page = "manual/sound.html", .section = "mkaudio", .panels = {}, .about = "MkAudio " MKAUDIO_VERSION};
+    m_shell.help = {.page = "manual/mkaudio.html", .section = {}, .panels = {}, .about = "MkAudio " MKAUDIO_VERSION};
     m_shell.setup(&tr, userDir, iconFont, {
         {.name = trn("Open Project Folder..."), .chord = kOpen, .run = [this] { openProjectDialog(); }, .section = trn("File")},
         {.name = trn("Save"), .chord = kSave, .enabled = project, .run = [this] { save(); }, .section = trn("File"), .flags = mkkit::kWhileTyping},
