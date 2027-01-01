@@ -79,7 +79,8 @@ inline std::vector<std::filesystem::path> codeFolders(const std::filesystem::pat
     std::vector<std::filesystem::path> out;
     std::error_code ec;
     if (!std::filesystem::exists(project / "CMakeLists.txt", ec)) return out;
-    for (const char* folder : {"app", "src", "sim", "view", "modules"})
+    // source: where a project made from a template keeps its app, sim and view
+    for (const char* folder : {"app", "src", "sim", "view", "source", "modules"})
         if (std::filesystem::is_directory(project / folder, ec)) out.push_back(project / folder);
     return out;
 }
@@ -92,7 +93,9 @@ inline void codeOptions(const std::filesystem::path& project, const std::vector<
             std::error_code is;
             const std::string name = utf8Text(it->path().filename());
             if (it->is_directory(is)) {
-                if (name.starts_with('.') || name == "build" || name == "third_party") it.disable_recursion_pending();
+                // modules/<module>/tests play names of their own, which aren't the project's
+                const bool moduleTests = name == "tests" && it.depth() == 1 && root.filename() == "modules";
+                if (name.starts_with('.') || name == "build" || name == "third_party" || moduleTests) it.disable_recursion_pending();
                 continue;
             }
             std::string kind = utf8Text(it->path().extension());

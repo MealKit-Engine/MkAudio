@@ -6,8 +6,8 @@
 //   MkAudio --loudness --project <folder> [--event <name>] [--max-peak <dB>]   how loud every event and music track is, without a window:
 //     "LOUDNESS <event|music> <name>: loudest <LUFS>, integrated <LUFS>, peak <dBTP>", exit code 1 if one can't be played or peaks over --max-peak
 //   MkAudio --check --project <folder> [--max-memory <MB>] [--strict] [--code <folder>]...   missing clips, undefined buses, settings that do nothing, unused files:
-//     names the code plays that nobody defined, and events nothing plays (--code: where to look, else app, src, sim, view and modules of a project
-//     with a CMakeLists.txt): "CHECK error|warning <event|music|...> <name>: ...", exit code 1 on an error (--strict: also on a warning)
+//     names the code plays that nobody defined, and events nothing plays (--code: where to look, else app, src, sim, view, source and modules of a
+//     project with a CMakeLists.txt, without the tests of the modules): "CHECK error|warning <event|music|...> <name>: ...", exit code 1 on an error (--strict: also on a warning)
 //   MkAudio --write sounds.events --from <text file> --project <folder> [--base <text file>] [--dry-run]   the whole new text of the events file,
 //     checked first; --undo-write sounds.events --project <folder> [--dry-run] takes the last one back (mkcontract/Write.h)
 //   MkAudio --check-files --project <folder>   the same check of what is there, writing nothing
@@ -340,7 +340,64 @@ int runGolden(const std::string& project, bool update, const std::string& only, 
 
 } // namespace
 
+namespace {
+
+// --help. Windows: these are programs without a console, and SDL_Log reaches the one they were started from
+const char* const kHelp = R"HELP(Usage: MkAudio [options]
+
+Window:
+  --project <folder>      open this MealKit project
+  --select <event>        select it
+  --lang <code>           language of this run (en, ko, ...)
+  --theme <name>          dark, light, contrast or system
+  --ui-scale <percent>    size of text and controls;  --text-size <percent>
+  --size <w>x<h>          window size
+  --command <name>        run a command once the window is up (may repeat)
+  --palette <text>        open the command palette with this text
+  --frames <n>            quit after n frames;  --capture <png> saves the last one
+  --click <x>,<y>, --press <key>   with --frames: input for screen checks
+  --version               print the version
+  --help, -h              print this
+
+Without a window, in every tool:
+  --uses <asset> --project <folder>                 where the project names it
+  --rename-asset <asset> --to <new path> --project <folder> [--dry-run] [--anyway]
+  --undo-rename --project <folder> [--dry-run]      takes the last rename back
+
+Without a window (each with --project <folder>):
+  --check [--max-memory <MB>] [--strict] [--code <folder>]... [--header <file>]
+                          missing clips, undefined buses, unused files, names the code plays
+  --golden [--update] [--event <name>] [--music]      golden render tests
+  --loudness [--event <name>] [--max-peak <dB>]
+  --render <out folder> [--event <name>]              events as .wav files
+  --header <file>         the names of events and music as C++ constants
+  --recordings            lines without a voice
+  --import-dialogue <file.csv>
+  --language <code>       which voices --golden, --render and --loudness use
+  --write <sounds.events> --from <text file> --project <folder> [--base <text file>] [--dry-run]
+                          the whole new text of a file, checked first
+  --undo-write <sounds.events> --project <folder> [--dry-run]
+  --check-files --project <folder>    the same check of every file, writing nothing
+  --check-file <sounds.events> --project <folder>
+)HELP";
+
+bool printedHelp(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--help") != 0 && std::strcmp(argv[i], "-h") != 0) continue;
+#ifdef _WIN32
+        SDL_Log("%s", kHelp);
+#else
+        std::fputs(kHelp, stdout);
+#endif
+        return true;
+    }
+    return false;
+}
+
+} // namespace
+
 int main(int argc, char** argv) {
+    if (printedHelp(argc, argv)) return 0;
     if (const int code = mkcontract::runReferences(argc, argv); code >= 0) return code; // --uses, --rename-asset, --undo-rename: no window
     std::string project, onlyEvent, renderTo, header, dialogue;
     std::vector<std::string> code;
