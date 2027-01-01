@@ -231,6 +231,7 @@ private:
     void drawStart();
     void drawEventList();
     void drawEventEditor();
+    void drawEventHeader(EventDef& e);
     void drawEventSound(EventDef& e);
     void drawEventRules(EventDef& e);
     // Presets (EventPresets.cpp). The Event panel shows the selected preset, or else the selected event

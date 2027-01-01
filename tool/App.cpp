@@ -707,8 +707,8 @@ void App::layoutDocks(unsigned dockspace) {
     // Pick and hear on the left, edit in the middle, watch the mix below it
     ImGuiID left = 0, center = 0, leftBottom = 0, bottom = 0;
     ImGui::DockBuilderSplitNode(dockspace, ImGuiDir_Left, 0.25f, &left, &center);
-    ImGui::DockBuilderSplitNode(left, ImGuiDir_Down, 0.42f, &leftBottom, &left);
-    ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.32f, &bottom, &center);
+    ImGui::DockBuilderSplitNode(left, ImGuiDir_Down, 0.39f, &leftBottom, &left);
+    ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.28f, &bottom, &center);
     ImGui::DockBuilderDockWindow("###Events", left);
     ImGui::DockBuilderDockWindow("###Assets", left);
     ImGui::DockBuilderDockWindow("###History", left);
@@ -1036,83 +1036,104 @@ void App::drawEventEditor() {
         return;
     }
 
-    // Every row below is "name | control" (mkkit/Form.h). A wide panel puts the settings of the sound beside its clips
+    // Every row below is "name | control" (mkkit/Form.h). The name and the play buttons stay at the top; under them a wide panel puts the settings
+    // of the sound beside its clips, and each side scrolls on its own
     const float d = form::dpi();
-    const bool wide = ImGui::GetContentRegionAvail().x >= 720.0f * d;
-    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(wide ? 12.0f * d : 0.0f, 0.0f));
-    const bool table = ImGui::BeginTable("##columns", wide ? 2 : 1, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX);
-    ImGui::PopStyleVar();
-    if (table) {
-        const auto draw = [&](EventDef& e) {
-            ImGui::TableNextColumn();
+    const auto messages = [this] {
+        if (m_messages.empty()) return;
+        form::section(tr("While reading sounds.events"));
+        for (const ParseMessage& m : m_messages) ImGui::TextDisabled(tr("line %u: %s%s"), m.line, m.error ? tr("error: ") : "", m.text.c_str());
+    };
+    const auto draw = [&](EventDef& e) {
+        drawEventHeader(e);
+        const float gap = 24.0f * d, width = ImGui::GetContentRegionAvail().x;
+        if (width >= 720.0f * d) {
+            ImGui::BeginChild("##sound", ImVec2(std::floor((width - gap) * 0.5f), 0.0f));
             drawEventSound(e);
-            if (wide) ImGui::TableNextColumn();
+            messages();
+            ImGui::EndChild();
+            ImGui::SameLine(0.0f, gap);
+            ImGui::BeginChild("##rules");
             drawEventRules(e);
-        };
-        if (presetShown()) {
-            editPreset(draw);
-        } else if (!m_also.empty()) {
-            m_base = baseOf(m_file.events[static_cast<size_t>(m_selected)], false);
-            editMany(draw);
-        } else if (showsA()) { // to look at; the edits are in B
-            EventDef a = m_compare->a;
-            a.name = m_compare->event;
-            m_base = baseOf(a, false);
-            draw(a);
+            ImGui::EndChild();
         } else {
-            EventDef& e = m_file.events[static_cast<size_t>(m_selected)];
-            m_base = baseOf(e, false);
-            draw(e);
+            ImGui::BeginChild("##both");
+            drawEventSound(e);
+            drawEventRules(e);
+            messages();
+            ImGui::EndChild();
         }
-        ImGui::EndTable();
+    };
+    if (presetShown()) {
+        editPreset(draw);
+    } else if (!m_also.empty()) {
+        m_base = baseOf(m_file.events[static_cast<size_t>(m_selected)], false);
+        editMany(draw);
+    } else if (showsA()) { // to look at; the edits are in B
+        EventDef a = m_compare->a;
+        a.name = m_compare->event;
+        m_base = baseOf(a, false);
+        draw(a);
+    } else {
+        EventDef& e = m_file.events[static_cast<size_t>(m_selected)];
+        m_base = baseOf(e, false);
+        draw(e);
     }
     m_base = nullptr;
     if (const auto after = std::exchange(m_after, nullptr)) after();
-
-    if (!m_messages.empty()) {
-        form::section(tr("While reading sounds.events"));
-        for (const ParseMessage& m : m_messages) ImGui::TextDisabled(tr("line %u: %s%s"), m.line, m.error ? tr("error: ") : "", m.text.c_str());
-    }
     ImGui::End();
 }
 
-// What it plays: name, clips, volume and pitch, bus
-void App::drawEventSound(EventDef& e) {
+// Play and stop, the name, and the versions: above what scrolls
+void App::drawEventHeader(EventDef& e) {
     const bool preset = presetShown(); // e is a copy then (editPreset)
     if (const int shown = preset ? -2 - m_presetSelected : m_selected; m_renaming != shown) {
         std::snprintf(m_rename, sizeof(m_rename), "%s", e.name.c_str());
         m_renaming = shown;
     }
     const bool many = !m_others.empty();
-    const float nameWidth = form::label(tr("Name"), preset ? tr("Events made from it follow a new name") : trf("game code: play(\"%s\")", e.name.c_str()).c_str());
+    ImGui::BeginDisabled(!m_audio || !eventSelected());
+    if (iconButton(kIconPlay, tr("Play from the start"))) playEvent(0.0);
+    ImGui::SameLine();
+    if (iconButton(kIconStop, tr("Stop"))) stopAll();
+    ImGui::EndDisabled();
+    ImGui::SameLine();
     if (many) {
         std::string names = e.name;
         for (const EventDef* o : m_others) names += "\n" + o->name;
         ImGui::AlignTextToFramePadding();
         form::fitText(trf("%d events: changes go to all", static_cast<int>(m_others.size()) + 1).c_str(), ImGui::GetContentRegionAvail().x);
         ImGui::SetItemTooltip("%s", names.c_str());
-    }
-    if (!preset && !many) ImGui::SetNextItemWidth(nameWidth - (ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x) * 2.0f);
-    ImGui::BeginDisabled(!preset && showsA());
-    if (many) {
-    } else if (ImGui::InputText("##name", m_rename, sizeof(m_rename), ImGuiInputTextFlags_EnterReturnsTrue) || ImGui::IsItemDeactivatedAfterEdit()) {
-        const std::string name = m_rename;
-        const std::vector<EventDef>& all = preset ? m_file.presets : m_file.events;
-        const bool taken = name != e.name && std::any_of(all.begin(), all.end(), [&](const EventDef& o) { return o.name == name; });
-        if (validName(name) && !taken) {
-            if (!preset) eventRenamed(e.name, name);
-            e.name = name;
-        } else {
-            notify(taken ? trf("Name already used: %s", name.c_str()) : std::string(tr("Names use letters, digits, _ - . only")), true);
-            std::snprintf(m_rename, sizeof(m_rename), "%s", e.name.c_str());
+    } else {
+        const float buttons = preset ? 0.0f : (ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x) * 2.0f;
+        ImGui::SetNextItemWidth(std::min(360.0f * form::dpi(), ImGui::GetContentRegionAvail().x - buttons));
+        ImGui::BeginDisabled(!preset && showsA());
+        if (ImGui::InputText("##name", m_rename, sizeof(m_rename), ImGuiInputTextFlags_EnterReturnsTrue) || ImGui::IsItemDeactivatedAfterEdit()) {
+            const std::string name = m_rename;
+            const std::vector<EventDef>& all = preset ? m_file.presets : m_file.events;
+            const bool taken = name != e.name && std::any_of(all.begin(), all.end(), [&](const EventDef& o) { return o.name == name; });
+            if (validName(name) && !taken) {
+                if (!preset) eventRenamed(e.name, name);
+                e.name = name;
+            } else {
+                notify(taken ? trf("Name already used: %s", name.c_str()) : std::string(tr("Names use letters, digits, _ - . only")), true);
+                std::snprintf(m_rename, sizeof(m_rename), "%s", e.name.c_str());
+            }
         }
+        ImGui::EndDisabled();
+        ImGui::SetItemTooltip("%s", preset ? tr("Events made from it follow a new name") : trf("game code: play(\"%s\")", e.name.c_str()).c_str());
     }
-
-    ImGui::EndDisabled();
     if (!preset && !many) {
         drawVersionButtons(e);
         drawCompareBar();
     }
+    ImGui::Separator();
+}
+
+// What it plays: clips, volume and pitch, bus
+void App::drawEventSound(EventDef& e) {
+    const bool preset = presetShown();
+    const bool many = !m_others.empty();
     ImGui::BeginDisabled(!preset && showsA());
 
     drawPresetRow(e, preset);
