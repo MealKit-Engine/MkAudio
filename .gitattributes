@@ -1,2 +1,4 @@
 * text=auto
 *.h linguist-language=C++
+*.mp3 binary
+*.flac binary

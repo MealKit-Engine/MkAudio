@@ -333,7 +333,7 @@ Golden render tests: `MkAudio --golden --project <folder>` renders every event a
 
 **Settings** (Ctrl+,) has the language, theme (dark, light, high contrast), size of everything and of text for the whole suite. **View > Layouts** keeps panel arrangements under a name. **Manual** (Shift+F1) opens the manual at this tool.
 
-**Dropped files**: drop `.wav` and `.ogg` files on the event list to make events (files that differ only in their number, `hit_1.wav` .. `hit_5.wav`, become one), on the Event panel to add clips, on the Music panel to make a track with the files as stems. Files from outside are copied to `assets/sounds/`; the same file isn't copied twice, and another one of the same name gets a number, so nothing is written over. Undo takes the events back, not the copies. When another program renders over a clip, MkAudio and the running game read it again.
+**Dropped files**: drop `.wav`, `.ogg`, `.mp3` and `.flac` files on the event list to make events (files that differ only in their number, `hit_1.wav` .. `hit_5.wav`, become one), on the Event panel to add clips, on the Music panel to make a track with the files as stems. Files from outside are copied to `assets/sounds/`; the same file isn't copied twice, and another one of the same name gets a number, so nothing is written over. An `.mp3` or `.flac` becomes a `.wav` on the way in (16 bit, 24 for a FLAC that has more), since the mixer plays WAV and Ogg; one that is already under `assets/` gets the `.wav` beside it. Undo takes the events back, not the copies. When another program renders over a clip, MkAudio and the running game read it again.
 
 **The waveform** of a selected clip opens large: the wheel zooms to the mouse, the middle button moves along, the lines at its sides trim, the dots at the top fade, and with Loop on the bar at the bottom is the part that repeats. Trim and loop points snap to where the wave crosses zero (hold Alt not to). **Play the seam** starts a second before the loop goes back and keeps playing while you move the points. Markers and a loop an audio editor wrote into a WAV are shown, and **Copy into the event** takes them. The first stem of a music track has the same for its loop and its markers. The audio file is never changed.
 
@@ -411,6 +411,7 @@ The library includes no engine headers, so it can be used outside MealKit. MealK
 | Library | Version | License | Use |
 |---|---|---|---|
 | [miniaudio](https://github.com/mackron/miniaudio) | 0.11.25+1df46ae (CVE-2026-32837 fix) | MIT-0 | devices, node graph, decoding, 3D |
+| [dr_mp3, dr_flac](https://github.com/mackron/dr_libs) | dr_mp3 0.7.5, dr_flac 0.13.5 (dr_libs 48837c8) | public domain / MIT-0 | tool only: MP3 and FLAC imported as WAV |
 | [stb_vorbis](https://github.com/nothings/stb) | v1.22 (stb 2c980bb) | MIT / public domain | Ogg Vorbis streaming; patched for broken files (lines marked `MealKit:`) |
 | [SDL](https://github.com/libsdl-org/SDL) | 3.4.18 | Zlib | tool only: window, input, drawing |
 | [Dear ImGui](https://github.com/ocornut/imgui) | v1.92.9b-docking (b48d1af) | MIT | tool only: user interface |

@@ -1126,7 +1126,7 @@ void App::drawEventEditor() {
     if (!eventSelected() && !presetShown()) {
         if (m_messages.empty()) {
             if (!m_file.events.empty()) mkkit::emptyState(tr("Select or add an event."));
-            else mkkit::emptyState(tr("Make a sound event with New event, or drop .wav or .ogg files on the window."));
+            else mkkit::emptyState(tr("Make a sound event with New event, or drop .wav, .ogg, .mp3 or .flac files on the window."));
         } else {
             form::section(tr("While reading sounds.events"));
             for (const ParseMessage& m : m_messages) ImGui::TextDisabled(tr("line %u: %s%s"), m.line, m.error ? tr("error: ") : "", m.text.c_str());
@@ -1458,7 +1458,7 @@ std::string App::clipList() {
     // from outside the project: the only other way in was dropping them on the window, which nothing said
     if (m_offerImport) {
         ImGui::Separator();
-        if (ImGui::Selectable(tr("Import files from your computer..."))) m_importDialog.openFiles(window, {{tr("Sound files"), "wav;ogg"}}, true);
+        if (ImGui::Selectable(tr("Import files from your computer..."))) m_importDialog.openFiles(window, {{tr("Sound files"), "wav;ogg;mp3;flac"}}, true);
     }
     return picked;
 }

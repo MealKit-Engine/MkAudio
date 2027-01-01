@@ -600,7 +600,7 @@ void App::drawDialogue() {
 
 void App::askFile(FileAsk what) {
     if (m_project.empty()) return;
-    const std::vector<mkkit::FileFilter> tables = {{"CSV", "csv;tsv;txt"}}, sounds = {{"WAV", "wav"}}, sessions = {{"MKAS", "mkas"}};
+    const std::vector<mkkit::FileFilter> tables = {{"CSV", "csv;tsv;txt"}}, sounds = {{tr("Sound files"), "wav;mp3;flac"}}, sessions = {{"MKAS", "mkas"}};
     askForFile([this, what](const std::string& path) { tookFile(what, path); });
     switch (what) {
     case FileAsk::ImportTable: m_dialog.openFiles(window, tables); break;

@@ -1,6 +1,7 @@
 // Recordings in App (App.h): which line has a voice in which language, files dropped on a cell, and placeholder voices from the user's own
 // text-to-speech program (VoiceProgram.h).
 #include "App.h"
+#include "Convert.h"
 #include "AppShared.h"
 #include "Strings.h"
 
@@ -119,7 +120,8 @@ void App::putRecording(const std::string& file, const std::string& from) {
     if (target.empty()) return;
     std::string has = utf8Of(pathOf(from).extension());
     std::transform(has.begin(), has.end(), has.begin(), [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c; });
-    if (has != utf8Of(target.extension())) {
+    const bool convert = needsWav(pathOf(from)) && utf8Of(target.extension()) == ".wav";
+    if (has != utf8Of(target.extension()) && !convert) {
         notify(trf("The line needs a %s file: voices/%s", utf8Of(target.extension()).c_str(), file.c_str()), true);
         return;
     }
@@ -127,12 +129,16 @@ void App::putRecording(const std::string& file, const std::string& from) {
         notify(trf("There is a recording already, delete it first: voices/%s", file.c_str()), true);
         return;
     }
-    ClipInfo info;
-    if (!readClipInfo(from, info) || info.seconds <= 0.0) {
+    std::optional<std::string> bytes;
+    if (convert) {
+        if (std::vector<uint8_t> wav; convertToWav(pathOf(from), wav)) bytes.emplace(wav.begin(), wav.end());
+    } else if (ClipInfo info; readClipInfo(from, info) && info.seconds > 0.0) {
+        bytes = fileText(pathOf(from));
+    }
+    if (!bytes) {
         notify(trf("%s can't be read as a sound", from.c_str()), true);
         return;
     }
-    const std::optional<std::string> bytes = fileText(pathOf(from));
     if (!bytes || !writeWhole(target, *bytes)) {
         notify(trf("Cannot write %s", utf8Of(target).c_str()), true);
         return;
