@@ -35,6 +35,7 @@ The runtime (`mkaudio::Mixer`, built on [miniaudio](https://github.com/mackron/m
 - occlusion: the game reports how blocked each 3D voice is (`emitters()` → its own rays → `setOcclusion()`), the voice gets quieter and muffled
 - reverb (Freeverb) on buses that ask for it, moving smoothly to new values (`setReverb`, e.g. from reverb zones)
 - ducking (a bus goes down while another one sounds) and snapshots (bus volumes, low-pass and effect values, faded in and out by priority and intensity: `setSnapshot("pause", true)`), output presets for headphones, TV or night (`setOutput`)
+- game values that move the mix: a curve from a global parameter turns a bus (volume, low-pass, effect values, sends) or a snapshot's intensity, without code of the game's
 - interactive music: tracks with BPM and time signature switch on the next beat or bar, scheduled to the PCM frame, with a crossfade;
   a loop region, so an intro plays once; stems that come in one by one along a parameter (`setGlobalParam("tension", x)`), stingers on the next beat/bar
 
@@ -207,6 +208,39 @@ set master night.on true
 | `priority N`, `output true`, `set BUS WHAT VALUE` | snapshot | WHAT: `ID.key`, `ID.on`, `send.BUS`, or a number of the bus itself (`eqHigh`, `compThreshold`, `ceiling`, `duckVolume`, ...) |
 | `loudness DB` | event, preset | how loud it is in the world, for HDR (0) |
 | `hdrWindow DB`, `hdrRelease SECONDS` | mixbus | HDR (0 = off, 0.5) |
+
+#### A game value moves a bus or a snapshot
+
+```text
+mixbus sfx
+send hall 1
+parameter health
+health.max 100
+health.default 100
+curve health volume 0:0.4 100:1
+curve health lowpass 0:800:exp 100:20000
+curve health send.hall 0:0.8 100:0
+
+snapshot underwater
+parameter depth
+depth.max 5
+curve depth intensity 0:0 5:1
+volume music 0.4
+```
+
+A `parameter` of a `mixbus` or `snapshot` block is declared as in an event and has the value of the global parameter of that name (`setGlobalParam`, a `do ... set` line
+of an event; in MealKit also a reaction of `assets/game.feedback` with `globalParam`), else its default, else its `min`. `.speed` limits how fast it moves.
+
+| Curve of | Target | The value |
+|---|---|---|
+| a bus | `volume` | times the volume of the file |
+| a bus | `lowpass` | Hz, 0 = off; of this and the snapshots the lowest counts |
+| a bus | `send.BUS` | times the amount of that `send` line |
+| a bus | `ID.key`, `ID.on`, or a number of the bus (`eqHigh`, `compThreshold`, ...) | the value itself; snapshots set from there, and `setEffect` has no say |
+| a snapshot | `intensity` | 0 to 1: how much of it is heard. It is then on by itself (`setSnapshot` has no say), `setSnapshotIntensity` multiplies it, and it moves within the snapshot's `fade` |
+
+An output preset takes no curve. `Mixer::resetMixParams` forgets the values these curves go by (a match is over). A file with such lines is a format 3; an older reader
+plays it without them and warns.
 
 | Kind | Keys: default (range) |
 |---|---|

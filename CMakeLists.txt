@@ -8,7 +8,7 @@
 #   MKAUDIO_OPUS_DIR        source folder of libopus 1.5.2 with a config.h: Ogg Opus clips, target mkaudio_opus (mkaudio/Opus.h)
 #   MKAUDIO_OPUS_TARGET     a target that is built from it already (MealKit has one)
 cmake_minimum_required(VERSION 3.25)
-project(mkaudio VERSION 0.30.1 LANGUAGES C CXX)
+project(mkaudio VERSION 0.31.0 LANGUAGES C CXX)
 
 # Built on its own with clang or GCC: compiles through ccache and links with lld, where they are installed. A host project sets its own.
 # Objects fit any folder this repository is checked out to (a git worktree, another machine), so paths are hashed relative to it and no
@@ -194,7 +194,7 @@ endif()
 
 if(MKAUDIO_BUILD_TESTS)
     enable_testing()
-    add_executable(mkaudio_tests tests/MixerTests.cpp tests/ActionTests.cpp tests/FormatTests.cpp tests/ParamTests.cpp tests/StructureTests.cpp tests/WorkflowTests.cpp tests/EditTests.cpp tests/TapTests.cpp tests/EffectTests.cpp tests/MixingTests.cpp tests/NoticeTests.cpp tests/NamesTests.cpp tests/MusicGraphTests.cpp tests/MusicTests.cpp tests/SpatialTests.cpp tests/DialogueTests.cpp tests/CsvTests.cpp tests/RoomsTests.cpp tests/BankTests.cpp tests/SessionTests.cpp tests/PlayedNamesTests.cpp tests/SynthTests.cpp tests/SynthMixTests.cpp tests/ToolStateTests.cpp tests/Format2Golden.h tests/TestKit.h)
+    add_executable(mkaudio_tests tests/MixerTests.cpp tests/ActionTests.cpp tests/FormatTests.cpp tests/ParamTests.cpp tests/StructureTests.cpp tests/WorkflowTests.cpp tests/EditTests.cpp tests/TapTests.cpp tests/EffectTests.cpp tests/MixingTests.cpp tests/NoticeTests.cpp tests/NamesTests.cpp tests/MusicGraphTests.cpp tests/MusicTests.cpp tests/SpatialTests.cpp tests/DialogueTests.cpp tests/CsvTests.cpp tests/RoomsTests.cpp tests/BankTests.cpp tests/SessionTests.cpp tests/PlayedNamesTests.cpp tests/SynthTests.cpp tests/SynthMixTests.cpp tests/ToolStateTests.cpp tests/ValueMixTests.cpp tests/Format2Golden.h tests/TestKit.h)
     target_link_libraries(mkaudio_tests PRIVATE mkaudio)
     target_include_directories(mkaudio_tests SYSTEM PRIVATE ${MKAUDIO_MINIAUDIO_DIR} ${MKAUDIO_STB_DIR}) # some look inside
     target_compile_definitions(mkaudio_tests PRIVATE MKAUDIO_TESTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests")

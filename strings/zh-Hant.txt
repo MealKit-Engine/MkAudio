@@ -1478,3 +1478,15 @@ Make a sound event with New event, or drop .wav, .ogg, .mp3 or .flac files on th
 Import files from your computer... = 從電腦匯入檔案...
 Sound files = 聲音檔
 Only .wav, .ogg, .mp3 and .flac files can be added = 僅能新增 .wav、.ogg、.mp3 與 .flac 檔
+A game value moves its intensity (below, under Game values): it is on by itself. = 遊戲數值控制它的強度(見下方「遊戲數值」):它會自動開啟。
+What the game calls it: setGlobalParam, or a reaction of the Feedback table with this global parameter. = 遊戲中使用的名稱:setGlobalParam,或帶有此全域參數的 Feedback 表反應。
+What it is until the game says something. = 遊戲給出數值之前的值。
+How far it moves a second toward what the game says. 0: at once. = 每秒向遊戲給出的數值移動多少。0:立即。
+Only to listen here, the game sets its own. = 僅用於在此試聽,遊戲使用自己的值。
+Game values = 遊戲數值
+Bus %s = 匯流排 %s
+Snapshot %s = 快照 %s
+Move by a game value... = 由遊戲數值控制...
+A value of the game moves the volume, an effect or a send of a bus, or how much of a snapshot is heard: no code of the game's for the sound. = 遊戲中的數值控制匯流排的音量、效果、傳送,或快照的強度:聲音部分不需要撰寫遊戲程式碼。
+A bus = 匯流排
+A snapshot = 快照

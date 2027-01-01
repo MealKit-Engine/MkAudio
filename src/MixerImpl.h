@@ -190,6 +190,9 @@ struct Bus {
     BusDef now;          // its numbers with the snapshots
     std::unique_ptr<Chain> chain; // def.effects
     std::vector<ma_node*> to;     // where it goes: its parent, then the sends that play
+    std::vector<std::pair<std::string, float>> values; // def.params, where they are on their way to the game's values
+    float driven = 1.0f, drivenLowpass = 0.0f;          // what def.curves make of volume and lowpass (0: none)
+    std::vector<uint32_t> drivenTargets;                // by def.curves: which of Impl::setTargets (kMissing: volume, lowpass or nothing)
     std::unique_ptr<Tap> tap;     // only with sends
     std::vector<uint32_t> sendOut; // by def.sends: its output of the tap, 0 = it doesn't play
     std::vector<uint32_t> sendTo;  // and the bus it goes to
@@ -218,6 +221,8 @@ struct SnapshotState {
     float weight = 0.0f; // of the fade
     float intensity = 1.0f, amount = 1.0f; // setSnapshotIntensity, and where it is on its way there
     std::vector<uint32_t> targets; // by def.sets: which of Impl::setTargets (kMissing: there is none)
+    std::vector<std::pair<std::string, float>> values; // as Bus::values
+    bool driven = false; // a curve moves its intensity, and it has been looked at
     float strength() const { return weight * amount; }
 };
 
@@ -686,7 +691,8 @@ struct Mixer::Impl {
     float cheapFrom = kFarAway; // meters: sounds farther away are done less exactly
     std::vector<SnapshotState> snapshots;
     std::vector<SetTarget> setTargets; // each thing once
-    bool setsWritten = false; // a snapshot moved some of them
+    bool setsWritten = false; // a snapshot or a curve moved some of them
+    bool drivesSets = false;  // a curve of a bus has one of setTargets
     bool snapshotsGiven = false;
     std::string output; // Mixer::setOutput
     TapGate gate;
@@ -741,7 +747,7 @@ struct Mixer::Impl {
 
     // ---------------------------------------------------------------- Buses
     uint32_t bus(std::string_view name);
-    void applyBusVolume(Bus& b) { ma_sound_group_set_volume(&b.group, b.volume * b.mix * b.duck * b.snapshot * b.audition * vcaOf(b)); }
+    void applyBusVolume(Bus& b) { ma_sound_group_set_volume(&b.group, b.volume * b.mix * b.duck * b.snapshot * b.driven * b.audition * vcaOf(b)); }
     float vcaOf(const Bus& b) const {
         const auto at = vcaLevels.find(b.def.vca);
         return b.def.vca.empty() ? 1.0f : b.def.vcaVolume * (at == vcaLevels.end() ? 1.0f : at->second);
@@ -1041,6 +1047,13 @@ struct Mixer::Impl {
     void setSnapshots(std::vector<SnapshotDef> defs);
     void chooseOutput(); // turns the preset called `output` on, the others off
     void findTargets(); // after snapshots or buses changed
+    uint32_t targetIndex(const SetTarget& t);
+    bool resolveTarget(const BusDef& d, std::string_view what, SetTarget& t) const; // t.bus is given
+    // Curves of buses and snapshots
+    void drive(float dt);
+    void moveValues(const std::vector<ParamDef>& params, std::vector<std::pair<std::string, float>>& values, float dt) const;
+    float curveOf(const CurveDef& c, const std::vector<std::pair<std::string, float>>& values) const;
+    void resetMixParams();
     void writeSets();
     void setTarget(const SetTarget& target, float value);
     void setEffect(std::string_view bus, std::string_view effect, std::string_view key, float value);
@@ -1117,7 +1130,8 @@ struct Mixer::Impl {
     void changeMusic(const std::vector<MusicDef>& was); // after setMusic
 
     // ---------------------------------------------------------------- Tracks with sections (MixerSections.cpp)
-    float musicValue(const MusicDef& d, const std::string& param) const; // of a global parameter
+    float gameValue(const std::vector<ParamDef>& params, const std::string& param) const; // of a global parameter, declared in `params` or not
+    float musicValue(const MusicDef& d, const std::string& param) const { return gameValue(d.params, param); }
     float stemGain(const MusicDef& d, uint32_t index) const;
     static const MusicRun& runAt(const MusicState& g, uint64_t frame);
     static int64_t posIn(const MusicRun& r, uint64_t frame) { return r.from + static_cast<int64_t>(std::clamp(frame, r.start, r.end) - r.start); }

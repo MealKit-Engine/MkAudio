@@ -155,6 +155,11 @@ struct BusDef {
     // The VCA that holds this bus, and that fader's value ("vca NAME VOLUME" in the file). It turns the bus by it, on top of `volume`
     std::string vca;
     float vcaVolume = 1.0f;
+    // Game values that move the bus ("parameter" and "curve" lines, as in an event; the value is that of the global parameter, setGlobalParam).
+    // Targets: "volume" (times the mix volume), "lowpass" (Hz, 0 = off), "send.<bus>" (times the amount), "<effect>.<key>" and "<effect>.on" (the value
+    // itself), or a number of busKeys() (the value itself). Snapshots set from there
+    std::vector<ParamDef> params;
+    std::vector<CurveDef> curves;
 };
 // The numbers of a bus a snapshot can set (SnapshotSet::what). Not its volume: SnapshotBus has that
 struct BusKey {
@@ -181,6 +186,10 @@ struct SnapshotDef {
     int priority = 0;    // where a higher one sets the same, this one isn't heard. Equal ones: volumes multiply, the later one sets
     bool output = false; // an output preset (headphones, night): only setOutput turns it on, and it is applied after all others
     std::vector<SnapshotSet> sets;
+    // A curve to "intensity" (0..1) lets a game value move how much of it is heard: then it is always on (setSnapshot has no say), and what
+    // setSnapshotIntensity gave multiplies the curve. Not of an output preset
+    std::vector<ParamDef> params;
+    std::vector<CurveDef> curves;
 };
 
 // Music track ("music <name>" in the event file). Stems are clips of the same length played in sync (looping);
@@ -499,6 +508,7 @@ struct BusInfo {
     float compressorGain = 1.0f; // the same for the compressor, without its makeup gain
     std::vector<SendDef> sends;  // those that play, as they are now
     std::vector<EffectInfo> effects;
+    float driven = 1.0f; // what the curves of the bus make of its volume now (BusDef::curves)
 };
 // A sound with a subtitle played (same keys merge into one line and extend the time)
 struct Subtitle {
@@ -571,6 +581,8 @@ public:
     void parts(Handle handle, std::vector<PartInfo>& out) const;   // the clips that are mixed now
     void setGlobalParam(std::string_view name, float value); // parameters an event couldn't find on the sound (also music stem parameters)
     void setGlobalParam(std::string_view name, std::string_view state); // each event looks the state up in its own parameter
+    // Forgets the global parameters that curves of buses and snapshots go by, so the mix is that of their defaults again (a match is over)
+    void resetMixParams();
 
     // Dialogue: lines play one at a time. A line waits while another plays, the one with the higher EventDef::priority first; it interrupts a line
     // of lower priority, and is dropped after EventDef::lineWait seconds. Its subtitle shows when it starts, for as long as it lasts

@@ -444,6 +444,29 @@ std::filesystem::path pathOf(const std::string& utf8) { return std::filesystem::
 
 } // namespace
 
+// "parameter" and "curve" lines of a mixbus or snapshot block and the "<id>.<key>" lines of those parameters, read as those of an event
+void readValueItems(std::vector<ParamDef>& params, std::vector<CurveDef>& curves, const std::vector<EventLine>& lines, const char* what, const EventNote& note) {
+    EventDef parts;
+    ItemReader reader(parts, lines, note);
+    for (const EventLine& l : lines) {
+        const size_t dot = l.key.find('.');
+        if (dot == std::string_view::npos) continue;
+        const std::string_view id = l.key.substr(0, dot);
+        if (std::any_of(parts.params.begin(), parts.params.end(), [&](const ParamDef& p) { return p.name == id; })) reader.read(l);
+        else note(l.number, false, "'" + std::string(l.key) + "' ignored: this " + what + " has no parameter '" + std::string(id) + "'");
+    }
+    params = std::move(parts.params);
+    curves = std::move(parts.curves);
+}
+
+void writeValueItems(std::string& out, const std::vector<ParamDef>& params, const std::vector<CurveDef>& curves) {
+    if (params.empty() && curves.empty()) return;
+    EventDef parts;
+    parts.params = params;
+    parts.curves = curves;
+    writeItems(out, parts, nullptr);
+}
+
 const char* falloffName(Falloff f) { return f == Falloff::Inverse ? "inverse" : f == Falloff::Squared ? "squared" : "linear"; }
 const char* stealName(Steal s) { return s == Steal::Quietest ? "quietest" : s == Steal::None ? "none" : "oldest"; }
 const char* quantizeName(Quantize q) { return q == Quantize::Immediate ? "immediate" : q == Quantize::Beat ? "beat" : "bar"; }
@@ -487,7 +510,8 @@ bool parseEvents(std::string_view text, EventFile& out, std::vector<ParseMessage
         size_t bus;
         EventLine line;
     };
-    std::vector<BusLine> busLines; // "<effect>.<key>"
+    std::vector<BusLine> busLines; // "<effect>.<key>" and "<parameter>.<key>"
+    std::map<size_t, std::vector<EventLine>> busValues, snapshotValues; // "parameter" and "curve" lines, by block; of a snapshot its "<id>.<key>" too
     std::map<size_t, std::vector<EventLine>> musicLines; // by track
     std::unordered_set<std::string> names; // "<header> <name>" of every block so far
     bool ours = true; // not a file of another kind
@@ -578,6 +602,10 @@ bool parseEvents(std::string_view text, EventFile& out, std::vector<ParseMessage
             note(lineNo, true, "'" + key + "' before the first event, mixbus, snapshot or music");
             continue;
         }
+        if ((block == Block::Bus || block == Block::Snapshot) && (key == "parameter" || key == "curve" || (block == Block::Snapshot && key.find('.') != std::string::npos))) {
+            (block == Block::Bus ? busValues : snapshotValues)[block == Block::Bus ? out.buses.size() - 1 : out.snapshots.size() - 1].push_back(parts);
+            continue;
+        }
         if (block == Block::Bus && key.find('.') != std::string::npos) {
             busLines.push_back({out.buses.size() - 1, parts});
             continue;
@@ -590,6 +618,17 @@ bool parseEvents(std::string_view text, EventFile& out, std::vector<ParseMessage
         else if (r == 0) note(lineNo, true, "bad value for " + key + ": '" + value + "'");
     }
 
+    // Which dotted lines of a bus are a parameter's: those with the name of one that isn't an effect's
+    std::erase_if(busLines, [&](const BusLine& l) {
+        const auto values = busValues.find(l.bus);
+        if (values == busValues.end()) return false;
+        const std::string_view id = l.line.key.substr(0, l.line.key.find('.'));
+        const std::vector<EffectDef>& effects = out.buses[l.bus].effects;
+        if (std::any_of(effects.begin(), effects.end(), [&](const EffectDef& e) { return e.id == id; })) return false;
+        const bool declared = std::any_of(values->second.begin(), values->second.end(), [&](const EventLine& v) { return v.key == "parameter" && v.value == id; });
+        if (declared) values->second.push_back(l.line);
+        return declared;
+    });
     for (const BusLine& l : busLines) {
         std::vector<EffectDef>& effects = out.buses[l.bus].effects;
         const size_t dot = l.line.key.find('.');
@@ -603,6 +642,8 @@ bool parseEvents(std::string_view text, EventFile& out, std::vector<ParseMessage
 
     const EventNote noted = note;
     for (const auto& [track, lines] : musicLines) readMusicItems(out.music[track], lines, noted);
+    for (const auto& [i, lines] : busValues) readValueItems(out.buses[i].params, out.buses[i].curves, lines, "bus", noted);
+    for (const auto& [i, lines] : snapshotValues) readValueItems(out.snapshots[i].params, out.snapshots[i].curves, lines, "snapshot", noted);
 
     // Presets first, each after the one it is made from
     std::vector<size_t> presetLines(out.presets.size());
@@ -630,9 +671,9 @@ uint32_t eventsFormatOf(const EventFile& file) {
     if (!file.presets.empty() || !file.materials.empty() || !file.vcas.empty()) return 3;
     const BusDef bus;
     for (const BusDef& b : file.buses)
-        if (!b.vca.empty() || !b.effects.empty() || !b.sends.empty() || b.hdrWindow != bus.hdrWindow || b.hdrRelease != bus.hdrRelease || b.sub != bus.sub) return 3;
+        if (!b.params.empty() || !b.curves.empty() || !b.vca.empty() || !b.effects.empty() || !b.sends.empty() || b.hdrWindow != bus.hdrWindow || b.hdrRelease != bus.hdrRelease || b.sub != bus.sub) return 3;
     for (const SnapshotDef& s : file.snapshots)
-        if (s.priority != 0 || s.output || !s.sets.empty()) return 3;
+        if (s.priority != 0 || s.output || !s.sets.empty() || !s.params.empty() || !s.curves.empty()) return 3;
     for (const MusicDef& m : file.music)
         if (!m.markers.empty() || hasMusicItems(m)) return 3;
     const Key* const added = findKey("chance"); // the first key of format 3
@@ -688,6 +729,7 @@ std::string writeEvents(const EventFile& file) {
             writeEffectValues(out, e, defaultEffect(e.kind));
         }
         for (const SendDef& s : b.sends) out += "send " + s.bus + " " + exactNumber(s.amount) + "\n";
+        writeValueItems(out, b.params, b.curves);
     }
     static const SnapshotDef defaultSnapshot;
     for (const SnapshotDef& sn : file.snapshots) {
@@ -700,6 +742,7 @@ std::string writeEvents(const EventFile& file) {
             if (sb.lowpass != 0.0f) out += "lowpass " + sb.bus + " " + number(sb.lowpass) + "\n";
         }
         for (const SnapshotSet& set : sn.sets) out += "set " + set.bus + " " + set.what + " " + exactNumber(set.value) + "\n";
+        writeValueItems(out, sn.params, sn.curves);
     }
     static const MusicDef d;
     for (const MusicDef& mu : file.music) {

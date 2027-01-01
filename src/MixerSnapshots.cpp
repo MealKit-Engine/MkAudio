@@ -35,6 +35,8 @@ void Mixer::Impl::setSnapshots(std::vector<SnapshotDef> defs) {
                 s.weight = old.weight;
                 s.intensity = old.intensity;
                 s.amount = old.amount;
+                s.values = old.values;
+                s.driven = old.driven;
                 found = true;
             }
         if (found || ((!old.on || old.def.output) && old.intensity == 1.0f)) continue;
@@ -50,7 +52,10 @@ void Mixer::Impl::setSnapshots(std::vector<SnapshotDef> defs) {
     snapshotsGiven = true;
     chooseOutput();
     findTargets();
-    if (ready) writeSets();
+    if (ready) {
+        drive(0.0f);
+        writeSets();
+    }
 }
 
 void Mixer::Impl::chooseOutput() {
@@ -84,27 +89,131 @@ void Mixer::Impl::findTargets() {
             while (t.bus < buses.size() && buses[t.bus]->name != set.bus) ++t.bus;
             if (t.bus == buses.size() || !std::isfinite(set.value)) continue;
             const BusDef& d = buses[t.bus]->def;
-            const std::string_view what = set.what;
-            if (what.starts_with("send.")) {
-                while (t.index < d.sends.size() && d.sends[t.index].bus != what.substr(5)) ++t.index;
-                if (t.index == d.sends.size()) continue;
-                t.kind = SetTarget::Kind::Send;
-            } else if (const size_t dot = what.find('.'); dot != std::string_view::npos) {
-                while (t.index < d.effects.size() && d.effects[t.index].id != what.substr(0, dot)) ++t.index;
-                if (t.index == d.effects.size()) continue;
-                t.kind = SetTarget::Kind::On;
-                if (const std::string_view key = what.substr(dot + 1); key != "on") {
-                    t.kind = SetTarget::Kind::Effect;
-                    t.key = effectKeyNamed(d.effects[t.index].kind, key);
-                    if (t.key == kNoKey) continue;
-                }
-            } else if (t.number = busKeyNamed(what); !t.number) {
-                continue;
-            }
-            const auto known = std::find(setTargets.begin(), setTargets.end(), t);
-            s.targets[i] = static_cast<uint32_t>(known - setTargets.begin());
-            if (known == setTargets.end()) setTargets.push_back(t);
+            if (!resolveTarget(d, set.what, t)) continue;
+            s.targets[i] = targetIndex(t);
         }
+    }
+    drivesSets = false;
+    for (uint32_t i = 0; i < buses.size(); ++i) {
+        Bus& b = *buses[i];
+        b.drivenTargets.assign(b.def.curves.size(), kMissing);
+        for (size_t c = 0; c < b.def.curves.size(); ++c) {
+            const std::string& what = b.def.curves[c].target;
+            if (what == "volume" || what == "lowpass" || b.def.curves[c].points.empty()) continue;
+            SetTarget t;
+            t.bus = i;
+            if (!resolveTarget(b.def, what, t)) continue;
+            b.drivenTargets[c] = targetIndex(t);
+            drivesSets = true;
+        }
+    }
+}
+
+uint32_t Mixer::Impl::targetIndex(const SetTarget& t) {
+    const auto known = std::find(setTargets.begin(), setTargets.end(), t);
+    const auto index = static_cast<uint32_t>(known - setTargets.begin());
+    if (known == setTargets.end()) setTargets.push_back(t);
+    return index;
+}
+
+bool Mixer::Impl::resolveTarget(const BusDef& d, std::string_view what, SetTarget& t) const {
+    if (what.starts_with("send.")) {
+        while (t.index < d.sends.size() && d.sends[t.index].bus != what.substr(5)) ++t.index;
+        if (t.index == d.sends.size()) return false;
+        t.kind = SetTarget::Kind::Send;
+    } else if (const size_t dot = what.find('.'); dot != std::string_view::npos) {
+        while (t.index < d.effects.size() && d.effects[t.index].id != what.substr(0, dot)) ++t.index;
+        if (t.index == d.effects.size()) return false;
+        t.kind = SetTarget::Kind::On;
+        if (const std::string_view key = what.substr(dot + 1); key != "on") {
+            t.kind = SetTarget::Kind::Effect;
+            t.key = effectKeyNamed(d.effects[t.index].kind, key);
+            if (t.key == kNoKey) return false;
+        }
+    } else if (t.number = busKeyNamed(what); !t.number) {
+        return false;
+    }
+    return true;
+}
+
+// Where the parameters of a bus or snapshot are now: the game's values, at their speed
+void Mixer::Impl::moveValues(const std::vector<ParamDef>& params, std::vector<std::pair<std::string, float>>& values, float dt) const {
+    std::vector<std::pair<std::string, float>> next;
+    next.reserve(params.size());
+    for (const ParamDef& p : params) {
+        const float target = gameValue(params, p.name);
+        const auto at = std::find_if(values.begin(), values.end(), [&](const auto& v) { return v.first == p.name; });
+        float now = at == values.end() ? target : at->second;
+        if (p.speed > 0.0f) now += std::clamp(target - now, -p.speed * dt, p.speed * dt);
+        else now = target;
+        next.emplace_back(p.name, now);
+    }
+    values = std::move(next);
+}
+
+float Mixer::Impl::curveOf(const CurveDef& c, const std::vector<std::pair<std::string, float>>& values) const {
+    for (const auto& v : values)
+        if (v.first == c.from) return curveValue(c.points, v.second);
+    return curveValue(c.points, gameValue({}, c.from)); // not declared: the value as it is
+}
+
+void Mixer::Impl::drive(float dt) {
+    for (auto& bp : buses) {
+        Bus& b = *bp;
+        if (b.def.curves.empty()) {
+            if (b.driven != 1.0f || b.drivenLowpass != 0.0f) {
+                b.driven = 1.0f;
+                b.drivenLowpass = 0.0f;
+                applyBusVolume(b);
+            }
+            continue;
+        }
+        moveValues(b.def.params, b.values, dt);
+        b.driven = 1.0f;
+        b.drivenLowpass = 0.0f;
+        for (const CurveDef& c : b.def.curves) {
+            if (c.points.empty()) continue;
+            if (c.target == "volume") b.driven *= std::max(curveOf(c, b.values), 0.0f);
+            else if (c.target == "lowpass") {
+                const float hz = curveOf(c, b.values);
+                if (hz > 0.0f) b.drivenLowpass = b.drivenLowpass > 0.0f ? std::min(b.drivenLowpass, hz) : hz;
+            }
+        }
+    }
+    for (SnapshotState& s : snapshots) {
+        float value = 1.0f;
+        bool has = false;
+        if (!s.def.output && !s.def.curves.empty())
+            for (const CurveDef& c : s.def.curves)
+                if (c.target == "intensity" && !c.points.empty()) has = true;
+        if (!has) {
+            s.driven = false;
+            continue;
+        }
+        moveValues(s.def.params, s.values, dt);
+        for (const CurveDef& c : s.def.curves)
+            if (c.target == "intensity" && !c.points.empty()) value *= std::clamp(curveOf(c, s.values), 0.0f, 1.0f);
+        const float target = value * s.intensity, step = s.def.fade > 0.0f ? dt / s.def.fade : 1.0f;
+        if (!s.driven && s.weight == 0.0f) s.amount = target; // nothing is heard of it yet: it begins there
+        else if (!s.driven) s.amount *= s.weight;               // it was on already: from as much as is heard of it
+        s.amount += std::clamp(target - s.amount, -step, step);
+        s.weight = 1.0f;
+        s.driven = true;
+    }
+}
+
+void Mixer::Impl::resetMixParams() {
+    std::unordered_set<std::string_view> used;
+    for (const auto& b : buses)
+        for (const CurveDef& c : b->def.curves) used.insert(c.from);
+    for (const SnapshotState& s : snapshots)
+        for (const CurveDef& c : s.def.curves) used.insert(c.from);
+    std::erase_if(globals, [&](const GivenParam& g) { return used.contains(g.name); });
+    for (auto& b : buses) b->values.clear();
+    for (SnapshotState& s : snapshots) {
+        s.values.clear();
+        if (s.driven) s.weight = 0.0f; // begins anew
+        s.driven = false;
     }
 }
 
@@ -131,11 +240,11 @@ void Mixer::Impl::writeSets() {
     if (!setTargets.empty())
         for (const SnapshotState& s : snapshots)
             if (s.strength() > 0.0f && !s.targets.empty()) order.push_back(&s);
-    if (order.empty() && !setsWritten) {
+    if (order.empty() && !setsWritten && !drivesSets) {
         dropHdr();
         return;
     }
-    setsWritten = !order.empty();
+    setsWritten = !order.empty() || drivesSets;
     std::stable_sort(order.begin(), order.end(), [](const SnapshotState* a, const SnapshotState* b) {
         return a->def.output != b->def.output ? b->def.output : a->def.priority < b->def.priority;
     });
@@ -154,6 +263,14 @@ void Mixer::Impl::writeSets() {
             return {d.effects[t.index].values[t.key], key.min, key.max, key.log};
         }();
         float now = std::clamp(value, low, high);
+        if (drivesSets) { // a game value has it: snapshots go from there
+            const Bus& b = *buses[t.bus];
+            for (size_t c = 0; c < b.drivenTargets.size(); ++c) {
+                if (b.drivenTargets[c] != i) continue;
+                const float moved = curveOf(b.def.curves[c], b.values);
+                now = std::clamp(t.kind == SetTarget::Kind::Send ? now * moved : moved, low, high);
+            }
+        }
         for (const SnapshotState* s : order)
             for (size_t k = 0; k < s->targets.size(); ++k)
                 if (s->targets[k] == i) now = blend(now, std::clamp(s->def.sets[k].value, low, high), std::min(s->strength(), 1.0f), ratios);
@@ -220,6 +337,10 @@ void Mixer::setSnapshotIntensity(std::string_view name, float amount) {
     m->snapshots.back().intensity = m->snapshots.back().amount = amount;
 }
 
+void Mixer::resetMixParams() {
+    if (m->ready) m->resetMixParams();
+}
+
 void Mixer::setOutput(std::string_view name) {
     if (m->output == name) return;
     m->output = std::string(name);
@@ -234,7 +355,7 @@ void Mixer::setEffect(std::string_view bus, std::string_view effect, std::string
 
 void Mixer::snapshots(std::vector<SnapshotInfo>& out) const {
     out.clear();
-    for (const SnapshotState& s : m->snapshots) out.push_back({s.def.name, s.on, s.weight, s.intensity, s.def.priority, s.def.output});
+    for (const SnapshotState& s : m->snapshots) out.push_back({s.def.name, s.on, s.driven ? s.strength() : s.weight, s.intensity, s.def.priority, s.def.output});
 }
 
 } // namespace mkaudio

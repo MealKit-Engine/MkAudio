@@ -1217,6 +1217,8 @@ int updateSynthGolden();
 
 // --update-golden: records tests/golden/format3.golden, workflow.golden, mixing.golden, callbacks.golden, music.golden, spatial.golden, dialogue.golden, synth.golden and names_sounds.h again (never format 2's, that is how existing projects sound)
 // --mixing: only the tests of effects, sends and what comes with them
+void testValueMix(); // ValueMixTests.cpp
+
 int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "--update-golden") == 0)
         return updateGolden() || updateWorkflowGolden() || updateMixingGolden() || updateNoticeGolden() || updateNamesGolden() || updateMusicGolden() || updateSpatialGolden() || updateDialogueGolden() || updateSynthGolden() ? 1 : 0;
@@ -1396,6 +1398,7 @@ int main(int argc, char** argv) {
     std::remove(beepFile.c_str());
     std::remove(humFile.c_str());
 
+    testValueMix();
     std::printf("%s: %d check(s), %d failed\n", g_failed ? "FAIL" : "PASS", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

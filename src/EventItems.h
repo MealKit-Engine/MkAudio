@@ -54,6 +54,10 @@ bool hasItems(const EventDef& event);
 void applyItems(const EventDef& before, const EventDef* beforeBase, const EventDef& after, const EventDef* afterBase, EventDef& target, const EventDef* targetBase,
                 const std::function<void(const std::string& text)>& lost);
 
+// "parameter" and "curve" lines of a mixbus or snapshot block, with the "<id>.<key>" lines of the parameters (Events.cpp)
+void readValueItems(std::vector<ParamDef>& params, std::vector<CurveDef>& curves, const std::vector<EventLine>& lines, const char* what, const EventNote& note);
+void writeValueItems(std::string& out, const std::vector<ParamDef>& params, const std::vector<CurveDef>& curves);
+
 // A curve's target: what of the sound it moves, and the part or effect it is of (empty: the event). "send.<bus>" is one value, whatever dots the bus has
 struct CurveTarget {
     std::string_view part, value;

@@ -160,8 +160,32 @@ inline bool canSend(const EventFile& file, const std::string& from, const std::s
 // "drive" of the effect "grit": "grit.drive"
 inline bool isOf(const std::string& what, const std::string& effect) { return what.size() > effect.size() && what[effect.size()] == '.' && what.compare(0, effect.size(), effect) == 0; }
 
+// Curves of a bus (BusDef::curves) about an effect go where it goes, with their parameters; `to` empty: they are gone
+inline void moveCurves(EventFile& file, const std::string& bus, const std::string& id, const std::string& toBus, const std::string& to) {
+    BusDef* from = busIn(file, bus);
+    if (!from) return;
+    if (to.empty()) std::erase_if(from->curves, [&](const CurveDef& c) { return isOf(c.target, id); });
+    std::vector<CurveDef> moved;
+    std::vector<ParamDef> theirs;
+    for (CurveDef& c : from->curves) {
+        if (!isOf(c.target, id)) continue;
+        c.target = to + c.target.substr(id.size());
+        if (bus == toBus) continue;
+        moved.push_back(c);
+        for (const ParamDef& p : from->params)
+            if (p.name == c.from) theirs.push_back(p);
+    }
+    if (moved.empty()) return;
+    std::erase_if(from->curves, [&](const CurveDef& c) { return isOf(c.target, to) && std::any_of(moved.begin(), moved.end(), [&](const CurveDef& m) { return m.target == c.target; }); });
+    BusDef& target = makeBus(file, toBus); // `from` may move
+    for (const ParamDef& p : theirs)
+        if (std::none_of(target.params.begin(), target.params.end(), [&](const ParamDef& o) { return o.name == p.name; })) target.params.push_back(p);
+    target.curves.insert(target.curves.end(), moved.begin(), moved.end());
+}
+
 // The sets of all snapshots about this effect of the bus go on with another bus and id; `to` empty: they are gone
 inline void moveSets(EventFile& file, const std::string& bus, const std::string& id, const std::string& toBus, const std::string& to) {
+    moveCurves(file, bus, id, toBus, to);
     for (SnapshotDef& s : file.snapshots) {
         if (to.empty()) std::erase_if(s.sets, [&](const SnapshotSet& x) { return x.bus == bus && isOf(x.what, id); });
         for (SnapshotSet& x : s.sets)
@@ -251,6 +275,9 @@ inline bool freeOrder(EventFile& file, const std::string& bus) {
                         if (off) x.value = 0.0f;
                     }
         }
+        for (size_t i = 0; i < keys; ++i)
+            for (CurveDef& c : b->curves)
+                if (c.target == same[i].key) c.target = d.id + "." + same[i].name;
         made.push_back(std::move(d));
     };
     if (hasEq(*b)) make(EffectKind::Eq, "eq", kEq, std::size(kEq));

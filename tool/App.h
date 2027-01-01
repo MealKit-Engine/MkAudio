@@ -571,6 +571,9 @@ private:
     void drawMix();
     void drawSnapshot(size_t index, const SnapshotInfo* now);
     void drawSets(SnapshotDef& s);
+    void drawValues(); // what game values move buses and snapshots (BusDef::curves, SnapshotDef::curves)
+    // One bus or snapshot of it. bus: null for a snapshot
+    void drawValuesOf(std::vector<ParamDef>& params, std::vector<CurveDef>& curves, const BusDef* bus);
     void renameSnapshot(const std::string& from, const std::string& to);
     void drawOutput();
     void applyOutput();
@@ -978,6 +981,7 @@ private:
     std::string m_exportEvent;
     // Values for the parameters of the selected event, by name. One that isn't here has its default, or is measured (ParamDef::source)
     std::map<std::string, float> m_params;
+    std::map<std::string, float> m_gameValues; // what the Mix panel set to listen to curves of buses and snapshots
     static std::vector<ParamDef> previewParams(const EventDef& e);
     std::optional<float> givenParam(const ParamDef& p) const;
     float previewParam(const EventDef& e, const ParamDef& p) const;
