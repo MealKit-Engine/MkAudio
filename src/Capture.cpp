@@ -46,7 +46,8 @@ Capture::~Capture() {
 std::vector<std::string> Capture::devices() {
     std::vector<std::string> names;
     ma_context context;
-    if (ma_context_init(nullptr, 0, nullptr, &context) != MA_SUCCESS) return names;
+    const ma_context_config contextSettings = contextConfig(false);
+    if (ma_context_init(nullptr, 0, &contextSettings, &context) != MA_SUCCESS) return names;
     ma_device_info* playback = nullptr;
     ma_device_info* capture = nullptr;
     ma_uint32 playbackCount = 0, captureCount = 0;
@@ -67,7 +68,8 @@ bool Capture::open(const CaptureDesc& desc) {
     auto warn = [&](const std::string& text) {
         if (desc.log) desc.log(LogLevel::Warn, text);
     };
-    if (ma_context_init(nullptr, 0, nullptr, &m->context) != MA_SUCCESS) {
+    const ma_context_config contextSettings = contextConfig(true);
+    if (ma_context_init(nullptr, 0, &contextSettings, &m->context) != MA_SUCCESS) {
         warn("no audio system for the microphone");
         return false;
     }
