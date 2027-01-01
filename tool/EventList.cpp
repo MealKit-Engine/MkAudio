@@ -500,6 +500,8 @@ void App::drawEventMenu() {
         }
     }
     ImGui::Separator();
+    c.menuItem("Copy events", false, kIconCopy);
+    c.menuItem("Paste events");
     c.menuItem("Duplicate event", false, kIconCopy);
     c.menuItem("Delete event", false, kIconRemove);
 }
@@ -689,6 +691,12 @@ void App::drawEventList() {
         if (static_cast<int>(m_file.events.size()) == total) {
             m_listOrder.clear();
             drawFolder(root, m_filter[0] != 0);
+        }
+        if (ImGui::BeginPopupContextWindow("##listMenu", ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
+            drawNewEventMenu();
+            ImGui::Separator();
+            m_shell.commands.menuItem("Paste events");
+            ImGui::EndPopup();
         }
         if (const ImVec2 rest = ImGui::GetContentRegionAvail(); !root.inside.empty() && rest.y > 4.0f) { // below the rows: out of every folder
             ImGui::InvisibleButton("##rest", ImVec2(std::max(rest.x, 1.0f), rest.y));

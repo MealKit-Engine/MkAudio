@@ -762,6 +762,10 @@ void App::buildCommands(const std::string& userDir) {
          .section = trn("Edit"), .flags = mkkit::kRepeat},
         {.name = trn("New event"), .chord = kNew, .enabled = project, .run = [this] { newEvent(); }, .section = trn("Edit")},
         {.name = trn("Duplicate event"), .chord = kDuplicate, .enabled = eventShown, .run = [this] { duplicateEvent(); }, .section = trn("Edit")},
+        {.name = trn("Copy events"), .chord = ImGuiMod_Ctrl | ImGuiKey_C, .enabled = eventShown, .run = [this] { copyPicked(); }, .section = trn("Edit"),
+         .keysApply = [this] { return m_eventsFocused; }},
+        {.name = trn("Paste events"), .chord = ImGuiMod_Ctrl | ImGuiKey_V, .enabled = project, .run = [this] { pasteCopied(); }, .section = trn("Edit"),
+         .keysApply = [this] { return m_eventsFocused; }},
         {.name = trn("Delete event"), .chord = kDelete, .enabled = eventShown, .run = [this] { deleteEvent(); }, .section = trn("Edit"),
          .keysApply = [this] { return m_eventsFocused; }},
         {.name = trn("Select all events"), .chord = ImGuiMod_Ctrl | ImGuiKey_A, .enabled = project, .run = [this] { selectAllEvents(); }, .section = trn("Edit"),
@@ -949,6 +953,36 @@ void App::duplicateEvent() {
     m_also = std::move(copies);
 }
 
+void App::copyPicked() {
+    std::vector<std::string> names;
+    for (const int i : pickedEvents()) names.push_back(m_file.events[static_cast<size_t>(i)].name);
+    if (names.empty()) return;
+    ImGui::SetClipboardText(copyEvents(m_file, names, m_project).c_str());
+    notify(trf("Copied %d event(s): paste them here or into another project", static_cast<int>(names.size())));
+}
+
+void App::pasteCopied() {
+    const char* text = ImGui::GetClipboardText();
+    Pasted pasted;
+    if (!text || !pasteEvents(m_file, text, pathOf(assetsDir()), pasted)) {
+        notify(tr("The clipboard has no copied events"), true);
+        return;
+    }
+    scanClips();
+    m_filter[0] = 0;
+    select(pasted.events.back());
+    m_also.assign(pasted.events.begin(), pasted.events.end() - 1);
+    m_revealEvent = true;
+    notify(trf("Pasted %d event(s), %d clip file(s) copied", static_cast<int>(pasted.events.size()), pasted.clipsCopied));
+    const auto list = [](const std::vector<std::string>& names) {
+        std::string out;
+        for (size_t i = 0; i < names.size() && i < 4; ++i) out += (i ? ", " : "") + names[i];
+        return names.size() > 4 ? out + ", ..." : out;
+    };
+    if (!pasted.missing.empty()) m_notices.warn(trf("Clip files not found, so not copied: %s", list(pasted.missing).c_str()));
+    if (!pasted.different.empty()) m_notices.warn(trf("This project has other files of these names, which are kept: %s", list(pasted.different).c_str()));
+}
+
 void App::deleteEvent() {
     const std::vector<int> picked = pickedEvents();
     if (picked.empty()) return;
@@ -976,6 +1010,8 @@ void App::drawMenu() {
         ImGui::Separator();
         c.menuItem("New event");
         c.menuItem("Duplicate event");
+        c.menuItem("Copy events");
+        c.menuItem("Paste events");
         c.menuItem("Delete event");
         c.menuItem("Select all events");
         ImGui::Separator();

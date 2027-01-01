@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Clipboard.h"
 #include "Dialogue.h"
 #include "GameSession.h"
 #include "LiveDrops.h"
@@ -133,6 +134,8 @@ private:
     void drawNewEventMenu(); // what a new event starts as
     bool m_revealEvent = false, m_focusName = false; // scroll the list to the selected one, type its name
     void duplicateEvent();
+    void copyPicked(); // to the clipboard (Clipboard.h)
+    void pasteCopied();
     void deleteEvent();
     bool eventSelected() const;
     mkkit::Shell m_shell;

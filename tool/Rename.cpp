@@ -26,8 +26,8 @@ std::vector<std::string> App::fileUses(UseKind kind, const std::string& name) co
             } else {
                 for (const ActionDef& a : e.actions) used = used || ((a.kind == action || (action == ActionKind::Play && a.kind == ActionKind::Stop)) && a.target == name);
                 if (kind == UseKind::Event) {
-                    const std::string clip = std::string(kEventClip) + name;
-                    forEachClip(e, [&](const ClipRef& c) { used = used || c.name == clip; });
+                    const std::string wanted = std::string(kEventClip) + name;
+                    clip::eachClipName(e, [&](const ClipRef& c) { used = used || c.name == wanted; });
                 }
             }
             if (used) out.push_back(std::string(what) + " " + e.name);
