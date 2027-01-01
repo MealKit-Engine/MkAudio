@@ -239,8 +239,10 @@ void App::drawClips(EventDef& e) {
 
     // ---- Add
     ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x, form::kValueWidth * form::dpi()));
+    m_offerImport = !presetShown() && m_also.empty(); // only here: a file imported from outside goes to the selected event
     if (const std::string file = clipCombo("##addclip", tr("+ Add clip from assets/")); !file.empty())
         m_partOp = [this, file](EventDef& event) { m_partPicks = {addClip(event, addHolder(event), file)}; };
+    m_offerImport = false;
     dropPart(e, {}, e.clips.size() + root.size(), Part::Body, ImGui::GetItemRectMin().y);
     if (ImGui::Button(tr("Add event"))) ImGui::OpenPopup("##addEvent");
     ImGui::SetItemTooltip("%s", tr("Another event where a clip would be: one of several events at random, or one at its time on the timeline"));
