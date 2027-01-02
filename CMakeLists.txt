@@ -8,7 +8,7 @@
 #   MKAUDIO_OPUS_DIR        source folder of libopus 1.5.2 with a config.h: Ogg Opus clips, target mkaudio_opus (mkaudio/Opus.h)
 #   MKAUDIO_OPUS_TARGET     a target that is built from it already (MealKit has one)
 cmake_minimum_required(VERSION 3.25)
-project(mkaudio VERSION 0.31.3 LANGUAGES C CXX)
+project(mkaudio VERSION 0.31.4 LANGUAGES C CXX)
 
 # Built on its own with clang or GCC: compiles through ccache and links with lld, where they are installed. A host project sets its own.
 # Objects fit any folder this repository is checked out to (a git worktree, another machine), so paths are hashed relative to it and no
