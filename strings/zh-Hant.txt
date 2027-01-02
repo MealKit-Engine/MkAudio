@@ -1490,3 +1490,4 @@ Move by a game value... = 由遊戲數值控制...
 A value of the game moves the volume, an effect or a send of a bus, or how much of a snapshot is heard: no code of the game's for the sound. = 遊戲中的數值控制匯流排的音量、效果、傳送,或快照的強度:聲音部分不需要撰寫遊戲程式碼。
 A bus = 匯流排
 A snapshot = 快照
+Speed = 速度
