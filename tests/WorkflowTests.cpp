@@ -741,7 +741,15 @@ void testGroups() {
     CHECK(is({"01.wav", "02.wav"}, {{"01", {"01.wav"}}, {"02", {"02.wav"}}}));
     CHECK(is({"a/step1.wav", "b/step1.wav", "a/step2.wav", "b\\step.wav"}, {{"step", {"a/step1.wav", "a/step2.wav"}}, {"step_2", {"b\\step.wav", "b/step1.wav"}}}) ||
           is({"a/step1.wav", "b/step1.wav", "a/step2.wav", "b\\step.wav"}, {{"step", {"a/step1.wav", "a/step2.wav"}}, {"step_2", {"b/step1.wav", "b\\step.wav"}}}));
-    CHECK(is({"big hit (loud).wav", "\xEB\xB0\x9C.wav", "x/_7.wav"}, {{"big_hit_loud", {"big hit (loud).wav"}}, {"sound", {"\xEB\xB0\x9C.wav"}}, {"_7", {"x/_7.wav"}}}));
+    CHECK(is({"big hit (loud).wav", "\xEB\xB0\x9C.wav", "x/_7.wav"}, {{"big_hit_loud", {"big hit (loud).wav"}}, {"bal", {"\xEB\xB0\x9C.wav"}}, {"_7", {"x/_7.wav"}}}));
+    // Names are ASCII. Korean "balsori" (footstep) and "mun" (door), in whole syllables or as single letters (macOS); numbered files are one sound
+    CHECK(is({"\xEB\xB0\x9C\xEC\x86\x8C\xEB\xA6\xAC_1.wav", "\xEB\xB0\x9C\xEC\x86\x8C\xEB\xA6\xAC_2.wav", "door_\xEB\xAC\xB8.wav"},
+             {{"balsori", {"\xEB\xB0\x9C\xEC\x86\x8C\xEB\xA6\xAC_1.wav", "\xEB\xB0\x9C\xEC\x86\x8C\xEB\xA6\xAC_2.wav"}}, {"door_mun", {"door_\xEB\xAC\xB8.wav"}}}));
+    CHECK(is({"\xE1\x84\x86\xE1\x85\xAE\xE1\x86\xAB.wav", "(!).wav"}, {{"mun", {"\xE1\x84\x86\xE1\x85\xAE\xE1\x86\xAB.wav"}}, {"sound", {"(!).wav"}}}));
+    // Other writing: a name of its own for each, a valid one
+    const std::vector<ClipGroup> other = groupClips({"\xE9\x9F\xB3.wav", "\xE6\x89\x89.wav"});
+    CHECK(other.size() == 2 && other[0].name != other[1].name);
+    for (const ClipGroup& g : other) CHECK(g.name.rfind("sound_", 0) == 0 && validName(g.name));
     CHECK(groupClips({}).empty());
 }
 

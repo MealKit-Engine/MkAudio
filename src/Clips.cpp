@@ -96,14 +96,60 @@ private:
     std::unordered_map<std::string, uint32_t> m_next;
 };
 
+// The next character of UTF-8 text from `at` on. A byte that starts none is its own
+char32_t nextChar(std::string_view s, size_t& at) {
+    const auto byte = [&](size_t i) { return static_cast<uint8_t>(s[i]); };
+    const uint8_t first = byte(at++);
+    const int more = first >= 0xF0 ? 3 : first >= 0xE0 ? 2 : first >= 0xC0 ? 1 : 0;
+    char32_t c = more == 0 ? first : first & (0x3F >> more);
+    for (int i = 0; i < more && at < s.size() && (byte(at) & 0xC0) == 0x80; ++i) c = c << 6 | (byte(at++) & 0x3F);
+    return c;
+}
+
+// Names are ASCII: Korean is written in Latin letters (Revised Romanization, syllable by syllable), so that the name still says which
+// sound it is. Both ways a file name can hold it: whole syllables, or their letters one after another (names made on macOS)
+std::string romanized(std::string_view text) {
+    static constexpr const char* kInitial[] = {"g", "kk", "n", "d", "tt", "r", "m", "b", "pp", "s", "ss", "", "j", "jj", "ch", "k", "t", "p", "h"};
+    static constexpr const char* kVowel[] = {"a", "ae", "ya", "yae", "eo", "e", "yeo", "ye", "o", "wa", "wae", "oe", "yo", "u", "wo", "we", "wi", "yu", "eu", "ui", "i"};
+    static constexpr const char* kFinal[] = {"",   "k",  "k", "k", "n", "n", "n", "t", "l", "k", "m", "l", "l", "l",
+                                             "p", "l",  "m", "p", "p", "t", "t", "ng", "t", "t", "k", "t", "p", "t"};
+    std::string out;
+    for (size_t at = 0; at < text.size();) {
+        const size_t from = at;
+        const char32_t c = nextChar(text, at);
+        if (c >= 0xAC00 && c <= 0xD7A3) {
+            const uint32_t s = c - 0xAC00;
+            out += kInitial[s / 588];
+            out += kVowel[s / 28 % 21];
+            out += kFinal[s % 28];
+        } else if (c >= 0x1100 && c <= 0x1112) {
+            out += kInitial[c - 0x1100];
+        } else if (c >= 0x1161 && c <= 0x1175) {
+            out += kVowel[c - 0x1161];
+        } else if (c >= 0x11A8 && c <= 0x11C2) {
+            out += kFinal[c - 0x11A7];
+        } else {
+            out += text.substr(from, at - from);
+        }
+    }
+    return out;
+}
+
 std::string eventName(std::string_view wish) {
     std::string name;
-    for (const char c : wish) {
+    for (const char c : romanized(wish)) {
         if (validName(std::string_view(&c, 1))) name += c;
         else if (!name.empty() && name.back() != '_') name += '_';
     }
     while (!name.empty() && name.back() == '_') name.pop_back();
-    return name.empty() ? "sound" : name;
+    if (!name.empty()) return name;
+    // Other writing (kana, Chinese characters ...): a number made from the file's name, so two files get two names and the same file the same one
+    if (std::all_of(wish.begin(), wish.end(), [](char c) { return static_cast<uint8_t>(c) < 0x80; })) return "sound";
+    uint32_t hash = 2166136261u;
+    for (const char c : wish) hash = (hash ^ static_cast<uint8_t>(c)) * 16777619u;
+    name = "sound_";
+    for (int shift = 12; shift >= 0; shift -= 4) name += "0123456789abcdef"[hash >> shift & 0xF];
+    return name;
 }
 
 } // namespace
