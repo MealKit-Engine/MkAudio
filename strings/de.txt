@@ -1490,3 +1490,4 @@ Move by a game value... = Durch einen Spielwert bewegen...
 A value of the game moves the volume, an effect or a send of a bus, or how much of a snapshot is heard: no code of the game's for the sound. = Ein Wert des Spiels bewegt Lautstärke, Effekt oder Send eines Busses oder wie stark ein Snapshot zu hören ist: ohne Spielcode für den Sound.
 A bus = Ein Bus
 A snapshot = Ein Snapshot
+Speed = Tempo

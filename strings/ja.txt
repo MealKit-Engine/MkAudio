@@ -1490,3 +1490,4 @@ Move by a game value... = ゲームの値で動かす...
 A value of the game moves the volume, an effect or a send of a bus, or how much of a snapshot is heard: no code of the game's for the sound. = ゲームの値がバスの音量、エフェクト、センド、またはスナップショットの聞こえる量を動かします: 音のためのゲームコードは要りません。
 A bus = バス
 A snapshot = スナップショット
+Speed = 速さ
