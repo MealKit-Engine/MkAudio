@@ -1,2 +1,11 @@
-# Local patch of this Dear ImGui copy (the same as the engine's third_party/imgui); reapply after an update.
-patched RenderArrow (imgui_draw.cpp, "MealKit patch") draws a chevron
+# What tools/gen_notices.ps1 puts into THIRD_PARTY_NOTICES.txt for this library (the keys are described in that script).
+name Dear ImGui
+version v1.92.9b-docking (b48d1af)
+license MIT
+source https://github.com/ocornut/imgui
+licenseFile LICENSE.txt
+part ProggyClean font (built in) | imgui_draw.cpp#comment=Tristan Grimmer
+part ProggyForever font (built in) | imgui_draw.cpp#comment=Disco Hello
+part stb_rect_pack, stb_textedit, stb_truetype | imstb_truetype.h#from=This software is available under 2 licenses
+# Local patch of this Dear ImGui copy (the same as the engine's third_party/imgui); reapply after an update:
+# RenderArrow (imgui_draw.cpp, "MealKit patch") draws a chevron

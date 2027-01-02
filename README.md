@@ -452,6 +452,13 @@ The library includes no engine headers, so it can be used outside MealKit. MealK
 | [mkcontract](https://github.com/MealKit-Engine/MealKit-Contract) | see `third_party/mkcontract/VERSION.txt` | MIT | tool only: MealKit tool contract (live connection), copied with that repo's `tools/vendor.ps1` |
 | [MkKit](https://github.com/MealKit-Engine/MkKit) | see `third_party/mkkit/VERSION.txt` | MIT | tool only: suite theme, widgets, strings, copied with that repo's `tools/vendor.ps1` |
 
+## Third-party notices
+
+`THIRD_PARTY_NOTICES.txt` holds the licenses of everything the program links or ships; every package has it. It is written by
+`pwsh -NoProfile -File tools/gen_notices.ps1` from `third_party/<lib>/mealkit.txt` and the libraries' own license files, never by hand.
+A new library needs that `mealkit.txt`; the `mkaudio_notices` test fails without it, or when the file is out of date (also after copying in
+another version of MkKit or another library of ours).
+
 ## License
 
 MIT, see `LICENSE`.

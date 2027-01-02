@@ -1,0 +1,5 @@
+# What tools/gen_notices.ps1 puts into THIRD_PARTY_NOTICES.txt for this library (the keys are described in that script).
+name dr_libs (dr_mp3, dr_flac)
+version dr_mp3 0.7.5, dr_flac 0.13.5 (48837c8)
+license MIT-0
+source https://github.com/mackron/dr_libs

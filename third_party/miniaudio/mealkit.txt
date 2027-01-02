@@ -1,0 +1,5 @@
+# What tools/gen_notices.ps1 puts into THIRD_PARTY_NOTICES.txt for this library (the keys are described in that script).
+name miniaudio
+version 0.11.25+1df46ae
+license MIT-0
+source https://github.com/mackron/miniaudio
