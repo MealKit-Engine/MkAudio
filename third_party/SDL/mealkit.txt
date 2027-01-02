@@ -1,0 +1,16 @@
+# What tools/gen_notices.ps1 puts into THIRD_PARTY_NOTICES.txt for this library (the keys are described in that script).
+name SDL
+version 3.4.18
+license Zlib
+source https://github.com/libsdl-org/SDL
+licenseFile LICENSE.txt
+part HIDAPI (used under its BSD-style license) | src/hidapi/LICENSE-bsd.txt
+part yuv2rgb | src/video/yuv2rgb/LICENSE
+part Sun libm | src/libm/e_atan2.c#comment=Sun Microsystems
+part qsort by Gareth McCaughan | src/stdlib/SDL_qsort.c#comment=Gareth McCaughan, under
+part SDL_gfx rotation by Andreas Schiffler | src/video/SDL_rotate.c#comment=Schiffler
+part X11 keysym to Unicode table | src/events/imKStoUCS.c#comment=Jamey Sharp
+part Red Hat XDG user directories (Linux) | src/filesystem/unix/SDL_sysfilesystem.c#comment=Red Hat
+part Red Hat EDID parser (Linux) | src/video/x11/edid-parse.c#comment=Red Hat
+part XSETTINGS client (Linux) | src/video/x11/xsettings-client.c#comment=Red Hat
+part Wayland protocols (Linux) | wayland-protocols#protocols

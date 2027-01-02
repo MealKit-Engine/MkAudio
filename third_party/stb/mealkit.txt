@@ -1,0 +1,5 @@
+# What tools/gen_notices.ps1 puts into THIRD_PARTY_NOTICES.txt for this library (the keys are described in that script).
+name stb
+version stb_vorbis v1.22
+license MIT or public domain
+source https://github.com/nothings/stb

@@ -1,0 +1,5 @@
+# What tools/gen_notices.ps1 puts into THIRD_PARTY_NOTICES.txt for this library (the keys are described in that script).
+name Fluent UI System Icons
+version fonts/FluentSystemIcons-Regular.ttf (67e6dec1ee, 2026-11-13)
+license MIT
+source https://github.com/microsoft/fluentui-system-icons
